@@ -21,6 +21,13 @@ class TestBackendAPI(unittest.TestCase):
         self.assertEqual(data["status"], "online")
         self.assertIn("FitSense", data["platform"])
 
+    def test_mjs_assets_are_served_as_javascript_modules(self):
+        for path in ("/assets/webcam/voice_coach.mjs", "/js/camera_position.mjs"):
+            with self.subTest(path=path):
+                res = self.client.get(path)
+                self.assertEqual(res.status_code, 200)
+                self.assertIn("javascript", res.headers.get("content-type", ""))
+
     def test_auth_me_and_login(self):
         import uuid
         unique_email = f"user_{uuid.uuid4().hex[:8]}@fitsense.vn"
