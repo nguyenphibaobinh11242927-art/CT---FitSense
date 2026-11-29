@@ -91,6 +91,8 @@ class FitSenseApp {
   showAuthGate() {
     this._activeUserEmail = null;
     ProgressView.resetState();
+    Store.set("user", null);
+    CapybaraChat.setActiveUser(null);
     const gate = document.getElementById("auth-gate-screen");
     const appWrapper = document.getElementById("app-wrapper");
     if (gate) gate.style.display = "flex";
@@ -103,6 +105,8 @@ class FitSenseApp {
       ProgressView.resetState();
       this._activeUserEmail = nextEmail;
     }
+    Store.set("user", user);
+    CapybaraChat.setActiveUser(user);
     const gate = document.getElementById("auth-gate-screen");
     const appWrapper = document.getElementById("app-wrapper");
     if (gate) gate.style.display = "none";

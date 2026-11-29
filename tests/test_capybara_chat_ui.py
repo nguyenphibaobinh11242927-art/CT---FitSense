@@ -75,7 +75,8 @@ class TestCapybaraChatUI(unittest.TestCase):
         self.assertIn("createCapyAvatarElement", js)
         self.assertIn("resolveCapyMood", js)
         self.assertIn("playSuccessChime", js)
-        self.assertIn("fitsense_capy_chat_history", js)
+        self.assertIn("CapybaraStorage.readLocalHistory(this.activeUserKey)", js)
+        self.assertIn("CapybaraStorage.writeLocalHistory(this.activeUserKey, this.messages)", js)
 
     def test_capybara_companion_triggers_chat(self):
         """Đảm bảo khi click vào Capybara avatar, module khóa trạng thái và kích hoạt mở chat popup."""

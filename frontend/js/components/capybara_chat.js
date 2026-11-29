@@ -9,11 +9,11 @@
  */
 
 import { API } from "../api.js?v=3.0.0";
+import { Store } from "../state.js?v=3.0.0";
 import { Toast } from "./toast.js?v=3.0.0";
 import { createCapyAvatarElement, resolveCapyMood } from "./capybara_expressions.js?v=3.0.0";
 import { createActionCardElement, normalizeActionCard } from "./capybara_action_card.js?v=3.0.0";
-
-const STORAGE_KEY = "fitsense_capy_chat_history";
+import { CapybaraStorage } from "./capybara_storage.js?v=3.0.0";
 
 const DEFAULT_CHIPS = [
   {
@@ -50,6 +50,7 @@ export const CapybaraChat = {
   closeBtn: null,
   clearBtn: null,
   chipsContainer: null,
+  syncBanner: null,
   messagesContainer: null,
   form: null,
   input: null,
@@ -59,6 +60,11 @@ export const CapybaraChat = {
   isLoading: false,
   messages: [],
   chips: [...DEFAULT_CHIPS],
+  activeUserKey: null,
+  activeSessionToken: null,
+  _syncVersion: 0,
+  _storeUnsubscribe: null,
+  _listenersBound: false,
 
   init() {
     this.modal = document.getElementById("modal-capybara-chat");
@@ -67,6 +73,7 @@ export const CapybaraChat = {
     this.closeBtn = document.getElementById("btn-capy-chat-close");
     this.clearBtn = document.getElementById("btn-capy-clear-chat");
     this.chipsContainer = document.getElementById("capy-chips-list");
+    this.syncBanner = document.getElementById("capy-sync-status");
     this.messagesContainer = document.getElementById("capy-messages-container");
     this.form = document.getElementById("capy-chat-form");
     this.input = document.getElementById("capy-chat-input");
@@ -74,7 +81,22 @@ export const CapybaraChat = {
 
     if (!this.modal || !this.messagesContainer || !this.form) return;
 
-    this.setupEventListeners();
+    CapybaraStorage.cleanupLegacyGlobalKey();
+
+    if (!this._listenersBound) {
+      this.setupEventListeners();
+      this._listenersBound = true;
+    }
+
+    if (!this._storeUnsubscribe) {
+      this._storeUnsubscribe = Store.subscribe("user", (user) => {
+        this.setActiveUser(user);
+      });
+    }
+
+    this.activeUserKey = CapybaraStorage.normalizeUserKey(Store.get("user"));
+    this.activeSessionToken = API.auth.getSessionToken?.() || null;
+    this.setSyncWarning(null);
     this.loadMessages();
     this.renderChips();
     this.renderMessages();
@@ -99,6 +121,90 @@ export const CapybaraChat = {
       }
     }
     this.updateHeaderAvatar("happy");
+  },
+
+  setSyncWarning(message) {
+    if (!this.syncBanner) {
+      this.syncBanner = document.getElementById("capy-sync-status");
+    }
+    if (!this.syncBanner) return;
+    if (!message) {
+      this.syncBanner.textContent = "";
+      this.syncBanner.classList.add("hidden");
+      return;
+    }
+    this.syncBanner.textContent = `⚠️ ${message}`;
+    this.syncBanner.classList.remove("hidden");
+  },
+
+  _isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot) {
+    const currentToken = API.auth.getSessionToken?.() || null;
+    return (
+      Boolean(userKeySnapshot)
+      && Boolean(tokenSnapshot)
+      && this._syncVersion === versionSnapshot
+      && this.activeUserKey === userKeySnapshot
+      && this.activeSessionToken === tokenSnapshot
+      && currentToken === tokenSnapshot
+    );
+  },
+
+  setActiveUser(user) {
+    const nextKey = CapybaraStorage.normalizeUserKey(user);
+    const nextToken = nextKey ? (API.auth.getSessionToken?.() || null) : null;
+    CapybaraStorage.cancelPendingSync();
+    this._syncVersion += 1;
+    const version = this._syncVersion;
+    this.setSyncWarning(null);
+
+    if (!nextKey) {
+      this.activeUserKey = null;
+      this.activeSessionToken = null;
+      this.isLoading = false;
+      this.messages = [];
+      if (this.isOpen) this.close();
+      if (this.messagesContainer) {
+        this.messagesContainer.innerHTML = "";
+      }
+      return;
+    }
+
+    const userChanged = nextKey !== this.activeUserKey || nextToken !== this.activeSessionToken;
+    this.activeUserKey = nextKey;
+    this.activeSessionToken = nextToken;
+
+    if (userChanged || this.messages.length === 0) {
+      this.loadMessages();
+      this.renderMessages();
+    }
+
+    if (!nextToken) return;
+
+    // Hydrate from backend asynchronously without blocking Workout camera frames
+    CapybaraStorage.scheduleAsyncSync(async (signal) => {
+      if (!this._isSessionStillBound(nextKey, nextToken, version)) return;
+      const res = await API.capybara.getHistory({
+        sessionToken: nextToken,
+        expectedUser: nextKey,
+        signal,
+      });
+      if (!this._isSessionStillBound(nextKey, nextToken, version)) return;
+      if (res && res.authenticated && Array.isArray(res.messages) && res.messages.length > 0) {
+        this.messages = res.messages;
+        CapybaraStorage.writeLocalHistory(nextKey, this.messages);
+        this.setSyncWarning(null);
+        if (this.messagesContainer) {
+          this.renderMessages();
+          if (this.isOpen) this.scrollToBottom(false);
+        }
+      }
+    }, 120, {
+      onError: (err) => {
+        if (!this._isSessionStillBound(nextKey, nextToken, version)) return;
+        const msg = err?.message || "Không tải được lịch sử từ máy chủ. Đang hiển thị bản lưu cục bộ (localStorage).";
+        this.setSyncWarning(msg);
+      },
+    });
   },
 
   setupEventListeners() {
@@ -157,30 +263,25 @@ export const CapybaraChat = {
   },
 
   loadMessages() {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          let migrated = false;
-          this.messages = parsed.map((m) => {
-            if (m && m.role === "assistant" && typeof m.content === "string") {
-              const unified = m.content
-                .replace(/\bCapy(?:Heo)?\b(?!bara)/g, "Capybara")
-                .replace(/\bTớ là Capybara\b/g, "Mình là Capybara");
-              if (unified !== m.content) {
-                migrated = true;
-                return { ...m, content: unified };
-              }
-            }
-            return m;
-          });
-          if (migrated) this.saveMessages();
-          return;
+    const cached = CapybaraStorage.readLocalHistory(this.activeUserKey);
+    if (cached.length > 0) {
+      let migrated = false;
+      this.messages = cached.map((message) => {
+        if (message && message.role === "assistant" && typeof message.content === "string") {
+          const unified = message.content
+            .replace(/\bCapy(?:Heo)?\b(?!bara)/g, "Capybara")
+            .replace(/\bTớ là Capybara\b/g, "Mình là Capybara");
+          if (unified !== message.content) {
+            migrated = true;
+            return { ...message, content: unified };
+          }
         }
+        return message;
+      });
+      if (migrated) {
+        CapybaraStorage.writeLocalHistory(this.activeUserKey, this.messages);
       }
-    } catch (e) {
-      console.warn("Could not load Capybara chat history:", e);
+      return;
     }
 
     // Default warm welcome greeting from Capybara
@@ -196,16 +297,53 @@ export const CapybaraChat = {
     ];
   },
 
-  saveMessages() {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.messages));
-    } catch (e) {
-      console.warn("Could not save Capybara chat history:", e);
+  saveMessages(syncRemote = true) {
+    if (!this.activeUserKey) return;
+    const localOk = CapybaraStorage.writeLocalHistory(this.activeUserKey, this.messages);
+    if (!localOk) {
+      this.setSyncWarning("Không thể ghi cache trình duyệt (localStorage). Lịch sử có thể không giữ được sau khi tải lại trang.");
+    }
+
+    if (syncRemote) {
+      const userKeySnapshot = this.activeUserKey;
+      const tokenSnapshot = this.activeSessionToken || API.auth.getSessionToken?.() || null;
+      const versionSnapshot = this._syncVersion;
+      const messagesSnapshot = this.messages.slice();
+
+      if (!tokenSnapshot) {
+        this.setSyncWarning("Chưa có phiên xác thực máy chủ — dữ liệu hiện chỉ được lưu cục bộ trên trình duyệt.");
+        return;
+      }
+
+      CapybaraStorage.scheduleAsyncSync(async (signal) => {
+        if (!this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot)) return;
+        const res = await API.capybara.saveHistory(messagesSnapshot, {
+          sessionToken: tokenSnapshot,
+          expectedUser: userKeySnapshot,
+          signal,
+        });
+        if (!this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot)) return;
+        if (res && res.success) {
+          this.setSyncWarning(null);
+        }
+      }, 250, {
+        onError: (err) => {
+          if (!this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot)) return;
+          const warnMsg = err?.message || "Chưa đồng bộ được lịch sử lên máy chủ. Dữ liệu hiện chỉ còn ở local.";
+          this.setSyncWarning(warnMsg);
+          Toast.warning(warnMsg);
+        },
+      });
     }
   },
 
-  clearHistory() {
-    localStorage.removeItem(STORAGE_KEY);
+  async clearHistory() {
+    CapybaraStorage.cancelPendingSync();
+    const userKeySnapshot = this.activeUserKey;
+    const tokenSnapshot = this.activeSessionToken || API.auth.getSessionToken?.() || null;
+    const versionSnapshot = this._syncVersion;
+
+    CapybaraStorage.removeLocalHistory(userKeySnapshot);
     this.messages = [
       {
         role: "assistant",
@@ -216,11 +354,44 @@ export const CapybaraChat = {
         actionCard: null,
       },
     ];
-    this.saveMessages();
+    this.saveMessages(false);
     this.renderChips();
     this.renderMessages();
     this.updateHeaderAvatar("happy");
-    Toast.show("Đã làm mới đoạn chat cùng Capybara!", "info");
+    this.setSyncWarning(null);
+
+    if (!this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot)) {
+      if (userKeySnapshot) {
+        const msg = "Không thể xác nhận phiên đăng nhập hiện tại để xóa trên máy chủ; mới xóa ở bộ nhớ cục bộ.";
+        this.setSyncWarning(msg);
+        Toast.warning(msg);
+      }
+      return;
+    }
+
+    try {
+      const signal = CapybaraStorage.createRequestSignal();
+      const res = await API.capybara.clearHistory({
+        sessionToken: tokenSnapshot,
+        expectedUser: userKeySnapshot,
+        signal,
+      });
+      if (!this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot)) return;
+      if (res && res.success) {
+        this.setSyncWarning(null);
+        Toast.info("Đã làm mới đoạn chat cùng Capybara!");
+      } else {
+        const msg = "Máy chủ chưa xác nhận xóa lịch sử trò chuyện.";
+        this.setSyncWarning(msg);
+        Toast.warning(msg);
+      }
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+      if (!this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot)) return;
+      const msg = err?.message || "Đã xóa trên máy này nhưng chưa xóa được lịch sử trên máy chủ.";
+      this.setSyncWarning(msg);
+      Toast.warning(msg);
+    }
   },
 
   renderChips() {
@@ -428,9 +599,9 @@ export const CapybaraChat = {
     this.sendMessage(text);
   },
 
-  async requestChatReply(text) {
+  async requestChatReply(text, options) {
     try {
-      return await API.capybara.chat(text);
+      return await API.capybara.chat(text, options);
     } catch (err) {
       if (err && (err.status === 404 || err.status === 405)) {
         return this.buildLocalFallbackReply(text);
@@ -568,12 +739,17 @@ export const CapybaraChat = {
     const text = String(rawText || "").trim().slice(0, 1000);
     if (!text || this.isLoading) return;
 
+    const userKeySnapshot = this.activeUserKey;
+    const tokenSnapshot = this.activeSessionToken || API.auth.getSessionToken?.() || null;
+    const versionSnapshot = this._syncVersion;
+
+    // 1. Add user message (persist locally immediately; remote sync happens after chat reply)
     this.messages.push({
       role: "user",
       content: text,
       time: this.getCurrentTime(),
     });
-    this.saveMessages();
+    this.saveMessages(false);
     this.renderMessages();
     this.scrollToBottom();
 
@@ -582,8 +758,15 @@ export const CapybaraChat = {
     this.showTypingIndicator();
 
     try {
-      const res = await this.requestChatReply(text);
+      const res = await this.requestChatReply(text, {
+        sessionToken: tokenSnapshot,
+        expectedUser: userKeySnapshot,
+      });
       this.removeTypingIndicator();
+
+      if (userKeySnapshot && !this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot)) {
+        return;
+      }
 
       const actionCard = normalizeActionCard(res);
       const mood = resolveCapyMood({
@@ -606,13 +789,30 @@ export const CapybaraChat = {
         actionCard,
       });
 
-      this.saveMessages();
+      if (userKeySnapshot && res.persisted === false) {
+        const warnMsg = res.persistence_error || "Không thể lưu lịch sử lên máy chủ. Dữ liệu hiện chỉ còn ở local.";
+        this.setSyncWarning(warnMsg);
+        Toast.warning(warnMsg);
+        this.saveMessages(false);
+      } else if (userKeySnapshot && actionCard) {
+        // Persist client-enriched ActionCard metadata to backend history
+        this.saveMessages(true);
+      } else {
+        if (userKeySnapshot && res.persisted) {
+          this.setSyncWarning(null);
+        }
+        this.saveMessages(false);
+      }
       this.renderMessages();
       this.updateHeaderAvatar(mood);
       this.scrollToBottom();
     } catch (err) {
+      if (err?.name === "AbortError") return;
       console.error("Capybara chat error:", err);
       this.removeTypingIndicator();
+      if (userKeySnapshot && !this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot)) {
+        return;
+      }
       this.messages.push({
         role: "assistant",
         content: "Capybara đang gặp chút trục trặc mạng nhỏ, nhưng đừng lo bạn cứ nghỉ ngơi một chút rồi thử lại nhé! 🦫✨",
@@ -621,7 +821,12 @@ export const CapybaraChat = {
         emotion: "worried",
         actionCard: null,
       });
-      this.saveMessages();
+      if (userKeySnapshot) {
+        const msg = err?.message || "Mất kết nối máy chủ — tin nhắn mới chỉ được lưu cục bộ (localStorage).";
+        this.setSyncWarning(msg);
+        Toast.warning(msg);
+      }
+      this.saveMessages(false);
       this.renderMessages();
       this.updateHeaderAvatar("worried");
       this.scrollToBottom();
