@@ -116,3 +116,19 @@ test("restarts after silence but requires opt-in after a microphone permission e
   controller.toggle();
   assert.equal(attempts.length, 3);
 });
+
+test("whenIdle waits for the active workout recognizer to finish after blocking", async () => {
+  const {controller, attempts} = recognitionHarness();
+  controller.toggle();
+  let idle = false;
+  const wait = controller.whenIdle().then(() => { idle = true; });
+
+  controller.setBlocked("Micro đang được Capybara sử dụng");
+  await Promise.resolve();
+  assert.equal(attempts[0].aborted, true);
+  assert.equal(idle, false);
+
+  attempts[0].onend();
+  await wait;
+  assert.equal(idle, true);
+});

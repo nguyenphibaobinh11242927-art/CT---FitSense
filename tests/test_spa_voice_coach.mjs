@@ -11,6 +11,7 @@ function workoutView({voices = [], sendAngle, sessionApi = {}, timers = {}} = {}
     stop() { calls.push("stop"); },
   };
   const source = readFileSync(new URL("../frontend/js/views/workout.js", import.meta.url), "utf8")
+    .replace(/import\.meta\.url/g, '"http://localhost/js/views/workout.js"')
     .replace(/^import .*;\r?$/gm, "").replace("export const WorkoutView", "const WorkoutView");
   const view = runInNewContext(source + "\nWorkoutView", {
     API: {session: {sendAngle, ...sessionApi}},

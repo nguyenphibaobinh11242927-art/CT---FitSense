@@ -45,7 +45,18 @@ async def add_no_cache_header(request, call_next):
     path = request.url.path
     if path.endswith(".mjs"):
         response.headers["Content-Type"] = "text/javascript"
-    if path.endswith((".js", ".mjs", ".css", ".html")) or path == "/" or "/api/" in path:
+    is_versioned_static_asset = (
+        path.endswith((".js", ".mjs", ".css", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".woff", ".woff2", ".wasm", ".task"))
+        and bool(request.query_params.get("v"))
+        and not path.startswith("/api/")
+    )
+    if is_versioned_static_asset:
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        if "Pragma" in response.headers:
+            del response.headers["Pragma"]
+        if "Expires" in response.headers:
+            del response.headers["Expires"]
+    elif path.endswith((".js", ".mjs", ".css", ".html")) or path == "/" or "/api/" in path:
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"

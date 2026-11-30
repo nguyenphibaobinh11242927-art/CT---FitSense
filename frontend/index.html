@@ -15,12 +15,11 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
 
   <!-- Core Stylesheets with Cache-Buster -->
-  <link rel="stylesheet" href="/css/style.css?v=3.0.0" />
+  <link rel="stylesheet" href="/css/style.css?v=3.0.1" />
   <link rel="stylesheet" href="/css/workout.css?v=3.0.0" />
 
   <!-- Google Identity Services SDK -->
   <script src="https://accounts.google.com/gsi/client" async defer></script>
-  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
 </head>
 <body>
 
@@ -830,6 +829,8 @@
           </div>
         </div>
         <div class="capy-chat-header-actions">
+          <button type="button" class="capy-chat-mute-btn" id="capy-chat-mute-btn"
+            title="Tắt âm thanh Capy" aria-label="Tắt âm thanh Capy" aria-pressed="false">🔊</button>
           <button type="button" class="btn-clear-chat" id="btn-capy-clear-chat" title="Xóa lịch sử chat và bắt đầu lại">
             <span class="clear-icon">🗑️</span> <span class="clear-text">Làm mới</span>
           </button>
@@ -855,8 +856,18 @@
 
       <!-- Chat Input Form -->
       <div class="capy-input-container">
+        <div class="capy-chat-voice-status" id="capy-chat-voice-status" role="status" aria-live="polite">
+          Micro cần HTTPS hoặc localhost. Âm thanh không được gửi lên FitSense.
+        </div>
         <form id="capy-chat-form" class="capy-chat-form" onsubmit="return false;">
-          <input type="text" id="capy-chat-input" class="capy-chat-input" maxlength="1000" placeholder="Nhắn tin cho Capybara (ví dụ: đau gối khi squat, dời lịch thứ 4 sang thứ 5)..." autocomplete="off" />
+          <button type="button" class="capy-chat-mic-btn" id="capy-chat-mic-btn"
+            title="Bắt đầu nhận diện giọng nói tiếng Việt" aria-label="Bắt đầu nhận diện giọng nói" aria-pressed="false">
+            <span aria-hidden="true">🎙️</span>
+            <span class="capy-chat-mic-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+          </button>
+          <button type="button" class="capy-chat-read-btn" id="capy-chat-read-btn"
+            title="Đọc phản hồi gần nhất" aria-label="Đọc phản hồi gần nhất">🗣️</button>
+          <input type="text" id="capy-chat-input" class="capy-chat-input" maxlength="1000" placeholder="Nhắn tin hoặc bấm micro để nói..." autocomplete="off" aria-label="Tin nhắn cho Capybara" />
           <button type="submit" id="capy-chat-send-btn" class="capy-chat-send-btn" title="Gửi tin nhắn">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor">
               <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>
@@ -868,6 +879,6 @@
   </div>
 
   <!-- Main ES6 Application Script with Cache-Busting Version -->
-  <script type="module" src="/js/app.js?v=3.0.0"></script>
+  <script type="module" src="/js/app.js?v=3.0.1"></script>
 </body>
 </html>

@@ -7,13 +7,13 @@ import { API } from "./api.js?v=3.0.0";
 import { Store } from "./state.js?v=3.0.0";
 import { Toast } from "./components/toast.js?v=3.0.0";
 import { Capybara } from "./components/capybara.js?v=3.0.0";
-import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.0";
+import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.1";
 
 import { DashboardView } from "./views/dashboard.js?v=3.0.0";
 import { PlannerView } from "./views/planner.js?v=3.0.0";
 import { LibraryView } from "./views/library.js?v=3.0.0";
-import { WorkoutView } from "./views/workout.js?v=3.0.0";
-import { ProgressView } from "./views/progress.js?v=3.0.0";
+import { WorkoutView } from "./views/workout.js?v=3.0.1";
+import { ProgressView } from "./views/progress.js?v=3.0.1";
 import { ProfileView } from "./views/profile.js?v=3.0.0";
 
 const VIEWS = {

@@ -28,6 +28,36 @@ class TestBackendAPI(unittest.TestCase):
                 self.assertEqual(res.status_code, 200)
                 self.assertIn("javascript", res.headers.get("content-type", ""))
 
+    def test_pose_worker_is_served_as_a_versioned_javascript_asset(self):
+        response = self.client.get("/js/workers/pose_landmarker.worker.js?v=3.0.1")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.headers.get("content-type", "").split(";", 1)[0],
+            "application/javascript",
+        )
+        self.assertEqual(
+            response.headers.get("cache-control"),
+            "public, max-age=31536000, immutable",
+        )
+
+    def test_only_versioned_static_assets_receive_immutable_cache_headers(self):
+        versioned_asset = self.client.get("/js/app.js?v=3.0.0")
+        unversioned_asset = self.client.get("/js/app.js")
+        api_response = self.client.get("/api/health")
+
+        self.assertEqual(
+            versioned_asset.headers.get("cache-control"),
+            "public, max-age=31536000, immutable",
+        )
+        self.assertEqual(
+            unversioned_asset.headers.get("cache-control"),
+            "no-cache, no-store, must-revalidate",
+        )
+        self.assertEqual(
+            api_response.headers.get("cache-control"),
+            "no-cache, no-store, must-revalidate",
+        )
+
     def test_auth_me_and_login(self):
         import uuid
         unique_email = f"user_{uuid.uuid4().hex[:8]}@fitsense.vn"

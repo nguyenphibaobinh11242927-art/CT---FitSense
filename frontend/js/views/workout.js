@@ -7,7 +7,7 @@ import { API } from "../api.js";
 import { Toast } from "../components/toast.js";
 import { createVoiceCoach } from "/assets/webcam/voice_coach.mjs?v=voice-feedback-3";
 import { createCameraPositionMonitor, POSITION_MESSAGES } from "../camera_position.mjs?v=3.0.1";
-import { createVoiceCommands } from "../voice_commands.mjs?v=3.0.1";
+import { createVoiceCommands } from "../voice_commands.mjs?v=3.0.2";
 
 // Helper: Calculate joint angle in degrees from three 2D/3D points [0, 180]
 function angleAt(a, b, c) {
@@ -85,7 +85,7 @@ const DEFAULT_SESSION_EXERCISES = [
 
 // Singleton detector & model bytes
 let poseDetectorInstance = null;
-let isDetectorLoading = false;
+let poseDetectorPromise = null;
 let cachedModelBytes = null;
 
 async function loadModelBuffer() {
@@ -112,43 +112,146 @@ async function loadModelBuffer() {
   return null;
 }
 
+async function createMainThreadDetector(modelBytes) {
+  const { FilesetResolver, PoseLandmarker } = await import("/assets/webcam/vendor/mediapipe/vision_bundle.mjs");
+  const wasmUrl = new URL("/assets/webcam/vendor/mediapipe/wasm", window.location.origin).href;
+  const wasmFiles = await FilesetResolver.forVisionTasks(wasmUrl);
+
+  let detector;
+  try {
+    detector = await PoseLandmarker.createFromOptions(wasmFiles, {
+      baseOptions: { modelAssetBuffer: modelBytes.slice(), delegate: "GPU" },
+      runningMode: "VIDEO",
+      numPoses: 1,
+    });
+  } catch (gpuError) {
+    console.warn("GPU delegate unavailable on the main thread; falling back to CPU:", gpuError);
+    detector = await PoseLandmarker.createFromOptions(wasmFiles, {
+      baseOptions: { modelAssetBuffer: modelBytes.slice() },
+      runningMode: "VIDEO",
+      numPoses: 1,
+    });
+  }
+  return { kind: "main", detector };
+}
+
+async function createWorkerDetector(modelBytes) {
+  const worker = new Worker(
+    new URL("../workers/pose_landmarker.worker.js?v=3.0.1", import.meta.url),
+    { type: "module", name: "fitsense-pose-landmarker" }
+  );
+  const modelBuffer = modelBytes.slice().buffer;
+  const wasmUrl = new URL("/assets/webcam/vendor/mediapipe/wasm", window.location.origin).href;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const initTimer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      worker.terminate();
+      reject(new Error("Pose worker initialization timed out."));
+    }, 45000);
+    const detector = {
+      kind: "worker",
+      worker,
+      pending: false,
+      latestResult: null,
+      nextFrameId: 0,
+      failed: false,
+      fallback: async (reason) => {
+        if (detector.failed) return;
+        detector.failed = true;
+        detector.pending = false;
+        worker.terminate();
+        console.error("Pose worker failed; switching to throttled main-thread inference:", reason);
+        try {
+          const fallback = await createMainThreadDetector(modelBytes);
+          if (poseDetectorInstance === detector) poseDetectorInstance = fallback;
+          const status = document.getElementById("tech-ai-status");
+          if (status) status.textContent = "AI xử lý dự phòng trên luồng giao diện (hiệu năng giảm).";
+        } catch (error) {
+          console.error("Pose inference fallback failed:", error);
+          const status = document.getElementById("tech-ai-status");
+          if (status) status.textContent = "Không khởi tạo được AI Pose. Hãy tải lại trang hoặc kiểm tra trình duyệt.";
+        }
+      },
+    };
+
+    worker.onmessage = ({ data }) => {
+      if (data?.type === "ready" && !settled) {
+        settled = true;
+        clearTimeout(initTimer);
+        resolve(detector);
+      } else if (data?.type === "error" && !settled) {
+        settled = true;
+        clearTimeout(initTimer);
+        worker.terminate();
+        reject(new Error(data.message || "Pose worker initialization failed."));
+      } else if (data?.type === "result") {
+        detector.pending = false;
+        detector.latestResult = {
+          id: data.id,
+          landmarks: data.landmarks,
+        };
+      } else if (data?.type === "frame-error") {
+        void detector.fallback(new Error(data.message || "Pose worker inference failed."));
+      }
+    };
+    worker.onerror = (event) => {
+      event.preventDefault?.();
+      if (!settled) {
+        settled = true;
+        clearTimeout(initTimer);
+        worker.terminate();
+        reject(new Error(event.message || "Could not start the pose worker."));
+      } else {
+        void detector.fallback(new Error(event.message || "Pose worker crashed."));
+      }
+    };
+
+    try {
+      worker.postMessage({ type: "init", modelBuffer, wasmUrl }, [modelBuffer]);
+    } catch (error) {
+      settled = true;
+      clearTimeout(initTimer);
+      worker.terminate();
+      reject(error);
+    }
+  });
+}
+
 async function getPoseDetector() {
   if (poseDetectorInstance) return poseDetectorInstance;
-  if (isDetectorLoading) return null;
-  isDetectorLoading = true;
+  if (poseDetectorPromise) return poseDetectorPromise;
 
-  try {
-    const { FilesetResolver, PoseLandmarker } = await import("/assets/webcam/vendor/mediapipe/vision_bundle.mjs");
-    const wasmUrl = new URL("/assets/webcam/vendor/mediapipe/wasm", window.location.origin).href;
-    const wasmFiles = await FilesetResolver.forVisionTasks(wasmUrl);
-
+  poseDetectorPromise = (async () => {
     const modelBytes = await loadModelBuffer();
     if (!modelBytes) throw new Error("Could not load pose landmarker model.");
 
-    let detector = null;
-    try {
-      detector = await PoseLandmarker.createFromOptions(wasmFiles, {
-        baseOptions: { modelAssetBuffer: modelBytes.slice(), delegate: "GPU" },
-        runningMode: "VIDEO",
-        numPoses: 1,
-      });
-    } catch (gpuErr) {
-      console.warn("GPU delegate not supported, fallback to CPU:", gpuErr);
-      detector = await PoseLandmarker.createFromOptions(wasmFiles, {
-        baseOptions: { modelAssetBuffer: modelBytes.slice() },
-        runningMode: "VIDEO",
-        numPoses: 1,
-      });
+    if (typeof Worker === "function" &&
+        typeof createImageBitmap === "function" &&
+        typeof OffscreenCanvas === "function") {
+      try {
+        poseDetectorInstance = await createWorkerDetector(modelBytes);
+        console.log("⚡ MediaPipe PoseLandmarker initialized in a Worker.");
+        return poseDetectorInstance;
+      } catch (workerError) {
+        console.warn("Pose worker unavailable; falling back to main-thread inference:", workerError);
+      }
     }
 
-    poseDetectorInstance = detector;
-    console.log("⚡ MediaPipe PoseLandmarker initialized successfully!");
+    poseDetectorInstance = await createMainThreadDetector(modelBytes);
+    console.warn("PoseLandmarker is running on the main thread; browser lacks Worker/OffscreenCanvas support.");
+    const status = document.getElementById("tech-ai-status");
+    if (status) status.textContent = "AI xử lý dự phòng trên luồng giao diện (hiệu năng giảm).";
     return poseDetectorInstance;
-  } catch (err) {
-    console.error("PoseLandmarker init error:", err);
-    return null;
-  } finally {
-    isDetectorLoading = false;
+  })();
+
+  try {
+    return await poseDetectorPromise;
+  } catch (error) {
+    poseDetectorPromise = null;
+    throw error;
   }
 }
 
@@ -195,6 +298,8 @@ export const WorkoutView = {
   videoFileName: "",
   voiceCoach: null,
   voiceCommands: null,
+  capyVoiceLocked: false,
+  _voiceLockListenerBound: false,
   voiceCommandStatus: "Bật micro rồi nói “Bắt đầu”, “Dừng lại”, “Nghỉ hiệp” hoặc “Bài tiếp theo”.",
   voiceCommandFeedback: "",
   hudActionPending: false,
@@ -305,6 +410,17 @@ export const WorkoutView = {
         onEnabledChange: () => this.updateVoiceCommandUI(),
       });
       window.addEventListener("pagehide", () => this.voiceCommands.stop());
+    }
+    if (!this._voiceLockListenerBound) {
+      document.addEventListener("capy:voice-assistant-lock", (event) => {
+        const detail = event.detail || {};
+        this.capyVoiceLocked = Boolean(detail.locked);
+        this.syncVoiceCommandBlock();
+        if (this.capyVoiceLocked) {
+          detail.waitUntil?.(this.voiceCommands?.whenIdle?.());
+        }
+      });
+      this._voiceLockListenerBound = true;
     }
     this.positionMonitor ??= createCameraPositionMonitor({
       onChange: warning => {
@@ -545,7 +661,7 @@ export const WorkoutView = {
                 <div style="display: flex; align-items: center; gap: 0.6rem;">
                   <span style="font-size: 0.95rem;">⚙️</span>
                   <strong style="font-size: 0.85rem; color: var(--text-primary);">Thông số Kỹ thuật AI Thời gian thực (Live Joints)</strong>
-                  <span class="badge badge-beginner" style="font-size: 0.72rem; padding: 0.15rem 0.55rem;" id="tech-fps-badge">FPS: —</span>
+                  <span class="badge badge-beginner" style="font-size: 0.72rem; padding: 0.15rem 0.55rem;" id="tech-fps-badge">Video: — · AI: —</span>
                 </div>
                 <div style="font-size: 0.82rem; color: var(--accent-cyan); font-weight: 600;" id="tech-ai-status">
                   Sẵn sàng bật camera hoặc tải video.
@@ -677,9 +793,6 @@ export const WorkoutView = {
     this.videoEl = container.querySelector("#hud-video");
     this.canvasEl = container.querySelector("#hud-canvas");
     this.ctx = this.canvasEl?.getContext("2d");
-
-    // Pre-warm detector in background
-    getPoseDetector().catch((e) => console.debug("Detector warming:", e));
 
     this.bindEvents();
     this.renderUpNextListUI();
@@ -1672,7 +1785,7 @@ export const WorkoutView = {
     if (btnSidebarUpload) btnSidebarUpload.textContent = "📁 Tải Video";
     if (liveText) liveText.textContent = "AI VISION READY";
     if (statusText) statusText.textContent = "Sẵn sàng bật camera hoặc tải video.";
-    if (fpsBadge) fpsBadge.textContent = "FPS: —";
+    if (fpsBadge) fpsBadge.textContent = "Video: — · AI: —";
 
     this.resetTechnicalMetrics();
   },
@@ -1692,19 +1805,27 @@ export const WorkoutView = {
     const DISPATCH_INTERVAL_MS = 120; // Throttled calls to backend FSM
     this.frameCount = 0;
     this.lastFpsTime = performance.now();
+    let inferenceFrameCount = 0;
 
-    // SCRUM-18 Performance Optimizations: Adaptive Frame Budgeting & Cached Pose
-    let detectCostMs = 0;
-    let skipNextDetection = false;
-    const DETECT_BUDGET_MS = 24; // ms target per inference
+    const INFERENCE_INTERVAL_MS = 50;
     let cachedPose = null;
     let cachedPoints = [];
     let cachedAngles = null;
     let cachedDetectedAngle = null;
     let lastVideoTime = null;
+    let lastInferenceAt = 0;
+    let lastProcessedResultId = 0;
     let lastVideoFrameAt = performance.now();
     let pendingTrackingLoss = false;
     let trackingLossSent = false;
+    const fpsBadge = document.getElementById("tech-fps-badge");
+    const cameraModeButton = document.getElementById("btn-mode-camera");
+
+    getPoseDetector().catch((error) => {
+      console.error("PoseLandmarker initialization failed:", error);
+      const status = document.getElementById("tech-ai-status");
+      if (status) status.textContent = "Không khởi tạo được AI Pose. Hãy tải lại trang hoặc kiểm tra trình duyệt.";
+    });
 
     const sendTrackedAngle = (angle, now, landmarkType) => {
       if (angle === null) {
@@ -1740,8 +1861,11 @@ export const WorkoutView = {
       lastVideoFrameAt = now;
 
       if (v.readyState >= 2 && !v.paused && !v.ended) {
-        const w = v.videoWidth || 640;
-        const h = v.videoHeight || 480;
+        const sourceWidth = v.videoWidth || 640;
+        const sourceHeight = v.videoHeight || 480;
+        const scale = Math.min(1, 640 / sourceWidth, 480 / sourceHeight);
+        const w = Math.round(sourceWidth * scale);
+        const h = Math.round(sourceHeight * scale);
 
         if (canvas.width !== w || canvas.height !== h) {
           canvas.width = w;
@@ -1751,63 +1875,95 @@ export const WorkoutView = {
         // 1. Draw video frame directly onto canvas
         ctx.drawImage(v, 0, 0, w, h);
 
-        // 2. Compute FPS
+        // Count rendered source frames separately from completed AI inferences.
         this.frameCount++;
-        if (now - this.lastFpsTime >= 1000) {
-          const fps = ((this.frameCount * 1000) / (now - this.lastFpsTime)).toFixed(1);
-          const fpsBadge = document.getElementById("tech-fps-badge");
-          if (fpsBadge) fpsBadge.textContent = `FPS: ${fps}`;
-          this.frameCount = 0;
-          this.lastFpsTime = now;
+
+        // Inference is capped at 20 FPS and transferred to a Worker where supported.
+        const detector = poseDetectorInstance;
+        let poseResult = null;
+        let hasPoseResult = false;
+        if (detector?.kind === "worker") {
+          const result = detector.latestResult;
+          if (result && result.id > lastProcessedResultId) {
+            lastProcessedResultId = result.id;
+            poseResult = result.landmarks;
+            hasPoseResult = true;
+          }
+          if (!detector.failed && !detector.pending && now - lastInferenceAt >= INFERENCE_INTERVAL_MS) {
+            detector.pending = true;
+            lastInferenceAt = now;
+            const id = ++detector.nextFrameId;
+            const bitmapOptions = scale < 1
+              ? { resizeWidth: w, resizeHeight: h, resizeQuality: "medium" }
+              : undefined;
+            const bitmapPromise = bitmapOptions
+              ? createImageBitmap(v, bitmapOptions).catch(() => createImageBitmap(v))
+              : createImageBitmap(v);
+            bitmapPromise.then((bitmap) => {
+              if (poseDetectorInstance !== detector || detector.failed) {
+                bitmap.close();
+                detector.pending = false;
+                return;
+              }
+              try {
+                detector.worker.postMessage({
+                  type: "frame",
+                  id,
+                  timestamp: now,
+                  bitmap,
+                }, [bitmap]);
+              } catch (error) {
+                bitmap.close();
+                void detector.fallback(error);
+              }
+            }).catch((error) => {
+              detector.pending = false;
+              void detector.fallback(error);
+            });
+          }
+        } else if (detector?.kind === "main" && now - lastInferenceAt >= INFERENCE_INTERVAL_MS) {
+          lastInferenceAt = now;
+          try {
+            poseResult = detector.detector.detectForVideo(v, now)?.landmarks?.[0] || null;
+            hasPoseResult = true;
+          } catch (error) {
+            console.error("Main-thread pose inference failed:", error);
+            sendTrackedAngle(null, now, "knee");
+          }
         }
 
-        // 3. Pose Detection with Adaptive Frame Budgeting (SCRUM-18)
-        if (poseDetectorInstance) {
-          try {
-            const shouldDetect = detectCostMs <= DETECT_BUDGET_MS || !skipNextDetection;
-            skipNextDetection = !skipNextDetection;
-
-            if (shouldDetect) {
-              const detectStart = performance.now();
-              const results = poseDetectorInstance.detectForVideo(v, now);
-              const currentDetectCost = performance.now() - detectStart;
-              detectCostMs = detectCostMs === 0
-                ? currentDetectCost
-                : 0.85 * detectCostMs + 0.15 * currentDetectCost;
-
-              const pose = results?.landmarks?.[0] || null;
-              if (this.videoSourceType === "camera" &&
-                  document.getElementById("btn-mode-camera")?.classList.contains("active")) {
-                this.positionMonitor?.update(pose, this.exerciseId, w, h, now);
-              }
-
-              if (pose && pose.length >= 29) {
-                cachedPose = pose;
-                // Convert landmarks to pixel points with smoothing to eliminate micro-jitter
-                const newPoints = pose.map((p) => ((p.visibility ?? 1) >= 0.35 ? { x: p.x * w, y: p.y * h } : null));
-                if (cachedPoints.length === newPoints.length) {
-                  cachedPoints = newPoints.map((np, idx) => {
-                    if (!np) return null;
-                    const cp = cachedPoints[idx];
-                    if (!cp) return np;
-                    return { x: 0.75 * np.x + 0.25 * cp.x, y: 0.75 * np.y + 0.25 * cp.y };
-                  });
-                } else {
-                  cachedPoints = newPoints;
-                }
-
-                cachedAngles = this.updateTechnicalMetrics(cachedPoints);
-
-                cachedDetectedAngle = this.measureTrackedAngle(pose, w, h, usesElbowAngle(this.exerciseId));
-              } else {
-                cachedPose = null;
-                cachedPoints = [];
-                cachedAngles = null;
-                cachedDetectedAngle = null;
-              }
-              sendTrackedAngle(cachedDetectedAngle, now, usesElbowAngle(this.exerciseId) ? "elbow" : "knee");
+        if (hasPoseResult) {
+          inferenceFrameCount++;
+          const pose = poseResult;
+          if (this.videoSourceType === "camera" && cameraModeButton?.classList.contains("active")) {
+            this.positionMonitor?.update(pose, this.exerciseId, w, h, now);
+          }
+          if (pose && pose.length >= 29) {
+            cachedPose = pose;
+            const newPoints = pose.map((p) => ((p.visibility ?? 1) >= 0.35 ? { x: p.x * w, y: p.y * h } : null));
+            if (cachedPoints.length === newPoints.length) {
+              cachedPoints = newPoints.map((np, idx) => {
+                if (!np) return null;
+                const cp = cachedPoints[idx];
+                if (!cp) return np;
+                return { x: 0.75 * np.x + 0.25 * cp.x, y: 0.75 * np.y + 0.25 * cp.y };
+              });
+            } else {
+              cachedPoints = newPoints;
             }
+            cachedAngles = this.updateTechnicalMetrics(cachedPoints);
+            cachedDetectedAngle = this.measureTrackedAngle(pose, w, h, usesElbowAngle(this.exerciseId));
+          } else {
+            cachedPose = null;
+            cachedPoints = [];
+            cachedAngles = null;
+            cachedDetectedAngle = null;
+          }
+          sendTrackedAngle(cachedDetectedAngle, now, usesElbowAngle(this.exerciseId) ? "elbow" : "knee");
+        }
 
+        if (detector) {
+          try {
             if (cachedPose && cachedPoints.length >= 29) {
               const points = cachedPoints;
               const pose = cachedPose;
@@ -1883,21 +2039,28 @@ export const WorkoutView = {
                 ctx.restore();
               }
 
-            } else {
+            } else if (hasPoseResult) {
               this.evaluatePosePositioning(null, [], w, h, false, null, null, now);
-              if (this.videoSourceType === "camera" &&
-                  document.getElementById("btn-mode-camera")?.classList.contains("active")) {
+              if (this.videoSourceType === "camera" && cameraModeButton?.classList.contains("active")) {
                 this.positionMonitor?.update(null, this.exerciseId, w, h, now);
               }
               this.resetXGesture();
             }
           } catch (detErr) {
+            console.error("Pose overlay update failed:", detErr);
             sendTrackedAngle(null, now, "knee");
           }
-        } else {
-          // Detector still loading
-          getPoseDetector().catch(() => {});
         }
+      }
+
+      const fpsElapsed = now - this.lastFpsTime;
+      if (fpsElapsed >= 1000) {
+        const videoFps = (this.frameCount * 1000 / fpsElapsed).toFixed(1);
+        const inferenceFps = (inferenceFrameCount * 1000 / fpsElapsed).toFixed(1);
+        if (fpsBadge) fpsBadge.textContent = `Video: ${videoFps} FPS · AI: ${inferenceFps} FPS`;
+        this.frameCount = 0;
+        inferenceFrameCount = 0;
+        this.lastFpsTime = now;
       }
 
       this.animationLoopId = requestAnimationFrame(step);
@@ -2401,7 +2564,8 @@ export const WorkoutView = {
   syncVoiceCommandBlock() {
     const playing = this.voiceCoach?.busy || this.statusSpeech || this.activeRestBeeps > 0;
     this.voiceCommands?.setBlocked(
-      playing ? "Đang chờ âm thanh FitSense phát xong…"
+      this.capyVoiceLocked ? "Micro đang được Capybara sử dụng…"
+        : playing ? "Đang chờ âm thanh FitSense phát xong…"
         : this.hudActionPending || this.modeRequest ? "Đang cập nhật buổi tập…" : "",
     );
   },

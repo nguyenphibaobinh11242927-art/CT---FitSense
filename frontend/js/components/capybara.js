@@ -115,7 +115,7 @@ export const Capybara = {
         } else if (elapsed < 350 && dragDistance < 6) {
           // Plain click on Capybara: Open Capybara AI Chat Dialog (SCRUM-31)!
           this.setChatOpen(true);
-          import("./capybara_chat.js?v=3.0.0").then((m) => m.CapybaraChat?.open());
+          import("./capybara_chat.js?v=3.0.1").then((m) => m.CapybaraChat?.open());
         }
       };
 
