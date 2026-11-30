@@ -1,13 +1,27 @@
 """Lưu lịch FastAPI theo tài khoản và tuần, không dùng chung với Streamlit."""
 from datetime import date, timedelta
+from functools import wraps
 from hashlib import sha256
 from pathlib import Path
 import json
 import os
 import tempfile
+from threading import RLock
 from src.capybara_actions import validate_schedule
 
 STORE = Path(__file__).resolve().parents[1] / 'data' / 'private' / 'api_weekly_plans'
+
+
+PLAN_LOCK = RLock()
+
+
+def synchronized_plan(operation):
+    @wraps(operation)
+    def wrapped(*args, **kwargs):
+        with PLAN_LOCK:
+            return operation(*args, **kwargs)
+
+    return wrapped
 
 
 def plan_path(email, today=None):

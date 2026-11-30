@@ -1,8 +1,7 @@
 """Các thao tác lịch tập độc lập với AI và giao diện."""
 from copy import deepcopy
-import re
-from src.exercise_library import normalize, resolve_exercise, LEVELS, MUSCLES, EQUIPMENT
-from src.planner_generation import DEFAULT_DAYS
+from src.exercise_library import resolve_exercise, LEVELS, MUSCLES, EQUIPMENT
+from src.adaptive_weekly_plan import DAYS as DEFAULT_DAYS
 
 
 class ActionError(ValueError):
@@ -26,22 +25,6 @@ def _day(schedule, name):
         if day['day'] == name:
             return day
     raise ActionError('Ngày tập không hợp lệ.')
-
-
-def parse_action(message):
-    """Chỉ thực hiện câu lệnh rõ ràng; không suy đoán từ câu phủ định."""
-    text = ' '.join(normalize(message).strip(' .!?').split())
-    injury = re.fullmatch(r'(?:toi |minh |em )?(?:bi |dang )?dau (?:khop |dau )?(goi|co tay)(?: (?:nen )?(?:hay )?doi bai tap(?: cho toi)?)?', text)
-    if injury:
-        return 'injury', {'injury': {'goi': 'knee', 'co tay': 'wrist'}[injury[1]]}
-    move = re.fullmatch(r'(?:hay )?(?:doi|doi lich|doi buoi tap|doi lich tap|doi buoi|chuyen|chuyen lich|chuyen lich tap|doi lich tap|doi lich buoi tap) (thu [2-7]|chu nhat) (?:sang|voi|qua) (thu [2-7]|chu nhat)', text)
-    # normalize converts both “dời” and “đổi” to “doi”
-    if move:
-        names = {normalize(d): d for d in DEFAULT_DAYS}
-        return 'move', {'source_day': names[move[1]], 'target_day': names[move[2]]}
-    if re.fullmatch(r'(?:(?:hom nay )?(?:toi |minh )?(?:cam thay )?(?:kha |rat )?met[, ]+)?(?:hay )?giam (?:tai(?: tap luyen)?|cuong do(?: tap luyen)?)(?: cho toi)?(?: hom nay)?', text):
-        return 'deload', {}
-    return None, {}
 
 
 def _replacement(original, catalog, limits, equipment):
@@ -104,16 +87,21 @@ def move_workout_day(schedule, source_day, target_day):
         raise ActionError('Không thay đổi buổi tập đã hoàn thành.')
     old_source, old_target = deepcopy(source), deepcopy(target)
     # Giữ định danh ngày, hoán đổi toàn bộ nội dung kế hoạch
-    source.clear(); source.update({**old_target, 'day': source_day})
-    target.clear(); target.update({**old_source, 'day': target_day})
+    source.clear()
+    source.update({**old_target, 'day': source_day})
+    target.clear()
+    target.update({**old_source, 'day': target_day})
     return plan, [{'target_day': source_day, 'old_day': old_source, 'new_day': deepcopy(source)},
                   {'target_day': target_day, 'old_day': old_target, 'new_day': deepcopy(target)}]
 
 
-def apply_instant_deload(schedule, today_index):
+def apply_instant_deload(schedule, today_index, percentage=0.30):
     validate_schedule(schedule)
     if not 0 <= today_index < 7:
         raise ActionError('Ngày tập không hợp lệ.')
+    percent = round(percentage * 100) if isinstance(percentage, (int, float)) and 0.05 <= percentage <= 0.90 else None
+    if percent is None:
+        raise ActionError('Tỷ lệ giảm tải phải nằm trong khoảng 5–90%.')
     plan, diff = deepcopy(schedule), []
     day = _day(plan, DEFAULT_DAYS[today_index])
     if day.get('is_rest') or _completed(day) or day.get('instant_deload_applied'):
@@ -124,7 +112,7 @@ def apply_instant_deload(schedule, today_index):
             continue
         if int(reps) < 1:
             continue
-        new = max(1, int(reps) * 7 // 10)
+        new = max(1, int(reps) * (100 - percent) // 100)
         if new != int(reps):
             old = deepcopy(exercise)
             exercise['reps'] = str(new) if isinstance(reps, str) else new

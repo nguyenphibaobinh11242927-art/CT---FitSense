@@ -6,16 +6,20 @@ Also serves modern client-side frontend (HTML5/CSS3/ES6 JS) and static assets.
 """
 
 from pathlib import Path
+import mimetypes
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from backend.routers import auth, profile, exercises, planner, session, progress, capybara, capybara_actions
+from backend.routers import auth, profile, exercises, planner, session, progress, capybara
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 FRONTEND_DIR = ROOT_DIR / "frontend"
 ASSETS_DIR = ROOT_DIR / "assets"
 MODELS_DIR = ROOT_DIR / "models"
+
+# Windows MIME registries may map .mjs to text/plain, which browsers reject for modules.
+mimetypes.add_type("text/javascript", ".mjs")
 
 app = FastAPI(
     title="FitSense Calisthenics Platform",
@@ -39,7 +43,9 @@ app.add_middleware(
 async def add_no_cache_header(request, call_next):
     response = await call_next(request)
     path = request.url.path
-    if path.endswith((".js", ".css", ".html")) or path == "/" or "/api/" in path:
+    if path.endswith(".mjs"):
+        response.headers["Content-Type"] = "text/javascript"
+    if path.endswith((".js", ".mjs", ".css", ".html")) or path == "/" or "/api/" in path:
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
@@ -53,7 +59,6 @@ app.include_router(planner.router)
 app.include_router(session.router)
 app.include_router(progress.router)
 app.include_router(capybara.router)
-app.include_router(capybara_actions.router)
 
 
 @app.get("/api/health", tags=["System"])
