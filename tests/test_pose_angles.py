@@ -1,5 +1,4 @@
 import unittest
-import pytest
 
 from src.pose_tracking import joint_angle
 
@@ -16,10 +15,12 @@ class JointAngleTests(unittest.TestCase):
         self.assertIsNone(joint_angle((2, 2), (1, 1), (1, 1)))
 
 
-@pytest.mark.parametrize("a,b,c,expected", [
-    ((1, 0), (0, 0), (2, 0), 0),
-    ((1, 0), (0, 0), (1, 1), 45),
-    ((1, 0), (0, 0), (-1, 1), 135),
-])
-def test_scrum24_joint_geometry(a, b, c, expected):
-    assert joint_angle(a, b, c) == pytest.approx(expected)
+class TestScrum24Boundaries(unittest.TestCase):
+    def test_joint_geometry(self):
+        for endpoint, angle in (((2, 0), 0), ((1, 1), 45), ((-1, 1), 135)):
+            with self.subTest(endpoint=endpoint):
+                self.assertAlmostEqual(joint_angle((1, 0), (0, 0), endpoint), angle)
+
+
+if __name__ == "__main__":
+    unittest.main()

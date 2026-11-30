@@ -7,6 +7,7 @@ import { API } from "./api.js?v=3.0.0";
 import { Store } from "./state.js?v=3.0.0";
 import { Toast } from "./components/toast.js?v=3.0.0";
 import { Capybara } from "./components/capybara.js?v=3.0.0";
+import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.0";
 
 import { DashboardView } from "./views/dashboard.js?v=3.0.0";
 import { PlannerView } from "./views/planner.js?v=3.0.0";
@@ -46,8 +47,14 @@ class FitSenseApp {
     // Close Modals when clicking backdrop or close buttons
     this.setupModals();
 
+    // Initialize Capybara AI Chat Component (SCRUM-31)
+    CapybaraChat.init();
+
     // Global helper methods for cross-view navigation
     window.navigateTo = (viewName, forceRefresh = false) => this.switchView(viewName, true, forceRefresh);
+    window.App = {
+      navigate: (viewName, forceRefresh = true) => this.switchView(viewName, true, forceRefresh),
+    };
     window.startWorkoutSession = (
       exId,
       exName,
@@ -82,6 +89,10 @@ class FitSenseApp {
   }
 
   showAuthGate() {
+    this._activeUserEmail = null;
+    ProgressView.resetState();
+    Store.set("user", null);
+    CapybaraChat.setActiveUser(null);
     const gate = document.getElementById("auth-gate-screen");
     const appWrapper = document.getElementById("app-wrapper");
     if (gate) gate.style.display = "flex";
@@ -89,6 +100,13 @@ class FitSenseApp {
   }
 
   async showApp(user) {
+    const nextEmail = user?.email || null;
+    if (this._activeUserEmail !== nextEmail) {
+      ProgressView.resetState();
+      this._activeUserEmail = nextEmail;
+    }
+    Store.set("user", user);
+    CapybaraChat.setActiveUser(user);
     const gate = document.getElementById("auth-gate-screen");
     const appWrapper = document.getElementById("app-wrapper");
     if (gate) gate.style.display = "none";
