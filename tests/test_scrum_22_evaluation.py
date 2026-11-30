@@ -17,9 +17,11 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from fastapi import Response
 from fastapi.testclient import TestClient
 
 from backend.main import app
+from backend.routers.auth import issue_client_session
 import src.evaluation_view as evaluation_view
 import src.profile as profile_mod
 
@@ -43,6 +45,7 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
             return profile_mod.save_profile(identifier, profile, directory=self._tmp_profiles)
 
         for patcher in (
+            patch.dict(auth_mod.SESSION_TOKENS, clear=True),
             patch.object(auth_mod, "USERS_FILE", tmp_users),
             patch.object(auth_mod, "load_profile", side_effect=_tmp_load),
             patch.object(auth_mod, "save_profile", side_effect=_tmp_save),
@@ -414,7 +417,7 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
 
         from backend.routers.auth import CURRENT_SESSION
         orig_email = CURRENT_SESSION.get("user_email")
-        CURRENT_SESSION["user_email"] = test_email
+        self.client.headers["X-FitSense-Session"] = issue_client_session(test_email, Response())
         try:
             res = self.client.post("/api/progress/evaluate", json={
                 "session_id": "test-session",
@@ -534,11 +537,10 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
     def test_auto_apply_initializes_schedule_prevents_compounding_and_skips_empty(self):
         """17. Kiểm tra auto_apply khởi tạo lịch khi chưa mở Planner, không cộng dồn khi gửi lại, và từ chối session_id='none'."""
         from backend.routers.planner import USER_SCHEDULES
-        from backend.routers.auth import CURRENT_SESSION
         import backend.routers.progress as progress_mod
         test_email = "fresh_auto_apply_user@fitsense.vn"
         USER_SCHEDULES.pop(test_email, None)
-        CURRENT_SESSION["user_email"] = test_email
+        self.client.headers["X-FitSense-Session"] = issue_client_session(test_email, Response())
 
         # 1. session_id='none' -> 400 Bad Request, không lưu EVALUATION_HISTORY ảo và không đụng USER_SCHEDULES
         res_empty = self.client.post("/api/progress/evaluate", json={
@@ -645,9 +647,8 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
         """21. Chống trùng WORKOUT_HISTORY, chống cộng dồn khi session_id=None, maintenance không sửa ngày completed và swap xóa baseline."""
         import backend.routers.progress as progress_mod
         from backend.routers.planner import USER_SCHEDULES
-        from backend.routers.auth import CURRENT_SESSION
         test_email = "edge_auto_apply@fitsense.vn"
-        CURRENT_SESSION["user_email"] = test_email
+        self.client.headers["X-FitSense-Session"] = issue_client_session(test_email, Response())
 
         # 1. Gửi 2 lần cùng session_id mới chưa có trong WORKOUT_HISTORY -> chỉ tạo đúng 1 bản ghi w-custom
         for rpe_val in (6, 7):

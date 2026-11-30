@@ -132,7 +132,7 @@ class TestCapybaraHistoryAPI(unittest.TestCase):
             patch.object(
                 capybara_router,
                 "respond_to_message",
-                side_effect=lambda msg: CapybaraReply(
+                side_effect=lambda msg, *, today=None: CapybaraReply(
                     reply=f"Capy đã nhận: {msg} 🦫✨",
                     intent="INJURY_REPORT" if "đau" in msg.lower() else "QA_FITNESS_APP",
                     action="swap_exercise_for_injury" if "đau" in msg.lower() else None,

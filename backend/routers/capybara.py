@@ -2,12 +2,16 @@
 
 import logging
 import random
-from typing import Annotated, Any
+from datetime import date
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Header, HTTPException, Request
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, computed_field
 
+from backend import weekly_action_storage
+from backend.routers import planner, progress
 from backend.routers.auth import resolve_authenticated_session
+from src.capybara_actions import ActionError, apply_instant_deload, move_workout_day, swap_exercise_for_injury
 from src.capybara_agent import CapybaraReply, respond_to_message
 from src.capybara_history import (
     append_chat_exchange,
@@ -19,6 +23,9 @@ from src.capybara_history import (
 )
 from src.capybara_widget import CAPY_SVG_HAPPY, CAPY_SVG_SAD
 from backend.routers.progress import HAS_WORKED_OUT_TODAY
+from src.planner_generation import planner_profile_filters
+from src.profile import load_profile
+from src.workout_planner import WorkoutPlanError
 
 logger = logging.getLogger("fitsense.capybara")
 router = APIRouter(prefix="/api/capybara", tags=["Capybara Mascot"])
@@ -61,6 +68,23 @@ class CapybaraChatRequest(BaseModel):
 class CapybaraChatResponse(CapybaraReply):
     persisted: bool = True
     persistence_error: str | None = None
+    applied: bool | None = None
+    diff: dict[str, Any] | None = None
+    action_result: dict[str, Any] | None = None
+
+    @computed_field
+    @property
+    def action_required(self) -> bool:
+        return self.action is not None
+
+    @computed_field
+    @property
+    def mood(self) -> Literal["happy", "worried", "thinking"]:
+        if self.intent == "INJURY_REPORT":
+            return "worried"
+        if self.intent == "RESCHEDULE_DELOAD":
+            return "thinking"
+        return "happy"
 
 
 class CapybaraHistorySaveRequest(BaseModel):
@@ -99,6 +123,56 @@ def _resolve_client_user(
     return email
 
 
+def _apply_chat_action(email: str, reply: CapybaraReply, today: date) -> dict[str, Any]:
+    params = reply.params
+    with weekly_action_storage.PLAN_LOCK:
+        try:
+            schedule = planner.get_user_schedule(email)
+            if reply.action == "swap_exercise_for_injury":
+                equipment, limits = planner_profile_filters(load_profile(email) or {})
+                updated, changes = swap_exercise_for_injury(
+                    schedule, params.joint, planner.get_catalog(), today.weekday(), equipment, limits
+                )
+            elif reply.action == "move_workout_day":
+                updated, changes = move_workout_day(schedule, params.from_day, params.to_day)
+            elif reply.action == "apply_instant_deload":
+                updated, changes = apply_instant_deload(schedule, today.weekday(), params.percentage)
+            else:
+                raise ActionError("Capybara chưa hỗ trợ thao tác này.")
+
+            if changes:
+                weekly_action_storage.save_plan(email, updated, today)
+                planner.USER_SCHEDULES[email] = updated
+                progress.clear_auto_applied_baselines(email)
+        except (ActionError, WorkoutPlanError) as exc:
+            return {"applied": False, "reply": f"{exc} 🦫✨"}
+        except (OSError, ValueError, HTTPException):
+            logger.exception("Could not update Capybara schedule for %s", user_history_key(email)[:16])
+            return {"applied": False, "reply": "Capy chưa lưu được lịch tập. Bạn thử lại nhé. 🦫✨"}
+
+    if not changes:
+        return {"applied": False, "reply": "Lịch tập chưa có thay đổi nào. 🦫✨"}
+
+    visible_change = next((change for change in changes if change.get("status") != "paused"), None)
+    details = None
+    if visible_change:
+        details = {"target_day": params.to_day or visible_change["target_day"]}
+        if visible_change.get("status") == "replaced":
+            details["old_exercise"] = visible_change["old_exercise"]["name"]
+            details["new_exercise"] = visible_change["new_exercise"]["name"]
+
+    paused = sum(change.get("status") == "paused" for change in changes)
+    message = "Capy đã cập nhật lịch tập."
+    if paused:
+        message += f" Có {paused} bài tập được tạm ngừng vì chưa tìm được bài thay phù hợp."
+    return {
+        "applied": True,
+        "diff": {"changes": changes},
+        "action_result": details,
+        "reply": f"{message} 🦫✨",
+    }
+
+
 @router.post("/chat", response_model=CapybaraChatResponse)
 def chat_with_capybara(
     payload: CapybaraChatRequest,
@@ -106,13 +180,20 @@ def chat_with_capybara(
     x_fitsense_user: Annotated[str | None, Header(alias="X-FitSense-User")] = None,
 ) -> CapybaraChatResponse:
     email = _resolve_client_user(request, expected_user=x_fitsense_user, require_auth=False)
-    reply = respond_to_message(payload.message)
+    today = date.today()
+    reply = respond_to_message(payload.message, today=today)
+    result = reply.model_dump()
+    if reply.action:
+        if email:
+            result.update(_apply_chat_action(email, reply, today))
+        else:
+            result.update(applied=False, reply="Bạn đăng nhập để Capy cập nhật lịch tập nhé. 🦫✨")
     persisted = False
     persistence_error: str | None = None
 
     if email:
         try:
-            append_chat_exchange(email, payload.message, reply.model_dump())
+            append_chat_exchange(email, payload.message, result)
             persisted = True
         except OSError:
             logger.exception(
@@ -125,7 +206,7 @@ def chat_with_capybara(
             )
 
     return CapybaraChatResponse(
-        **reply.model_dump(),
+        **result,
         persisted=persisted,
         persistence_error=persistence_error,
     )

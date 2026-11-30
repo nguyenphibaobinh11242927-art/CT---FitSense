@@ -769,6 +769,7 @@ export const CapybaraChat = {
       }
 
       const actionCard = normalizeActionCard(res);
+      if (res?.applied === true) document.dispatchEvent(new Event("capy:plan-updated"));
       const mood = resolveCapyMood({
         mood: res?.mood ?? res?.emotion,
         intent: res?.intent,
