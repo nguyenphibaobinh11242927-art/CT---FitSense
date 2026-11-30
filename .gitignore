@@ -21,6 +21,9 @@ data/private/
 uploads/
 docs_private/
 docs/
+!docs/
+docs/*
+!docs/SCRUM-25-adaptive-deload.md
 
 # Editor and OS
 .idea/

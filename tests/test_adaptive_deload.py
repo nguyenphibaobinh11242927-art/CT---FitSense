@@ -1,0 +1,165 @@
+"""Unit tests for adaptive deload recommendations and minimum workout streaks."""
+
+from copy import deepcopy
+from datetime import date, datetime, timedelta
+import math
+import unittest
+
+from src.adaptive_deload import (
+    apply_deload_to_exercises,
+    compute_completion_ratio,
+    evaluate_adaptive_deload,
+    evaluate_minimum_streak,
+    evaluate_post_workout,
+)
+
+
+class CompletionRatioTests(unittest.TestCase):
+    def test_completion_ratio_clamps_and_requires_positive_plan(self):
+        self.assertEqual(compute_completion_ratio(5, 10), 0.5)
+        self.assertEqual(compute_completion_ratio(0, 10), 0.0)
+        self.assertEqual(compute_completion_ratio(12, 10), 1.0)
+        with self.assertRaises(ValueError):
+            compute_completion_ratio(1, 0)
+
+    def test_completion_ratio_rejects_invalid_numeric_inputs(self):
+        for actual, planned in ((-1, 10), (1, -10), (math.inf, 10), (1, math.nan), (True, 10)):
+            with self.subTest(actual=actual, planned=planned):
+                with self.assertRaises((TypeError, ValueError)):
+                    compute_completion_ratio(actual, planned)
+
+
+class AdaptiveDeloadTests(unittest.TestCase):
+    def test_thresholds_are_strict_and_rpe_is_inclusive(self):
+        exercises = [{"name": "Squat", "reps": 12}]
+        below_threshold = evaluate_adaptive_deload(0.69, 8.9, exercises)
+        at_threshold = evaluate_adaptive_deload(0.70, 8, exercises)
+        high_rpe = evaluate_adaptive_deload(0.70, 9, exercises)
+
+        self.assertTrue(below_threshold["should_deload"])
+        self.assertEqual(below_threshold["factor"], 0.85)
+        self.assertEqual(below_threshold["reasons"], ["completion_below_70_percent"])
+        self.assertFalse(at_threshold["should_deload"])
+        self.assertEqual(at_threshold["factor"], 1.0)
+        self.assertEqual(high_rpe["reasons"], ["rpe_at_least_9"])
+
+    def test_deload_scales_supported_load_fields_without_mutation(self):
+        exercises = [{
+            "name": "Weighted hold",
+            "weight_kg": 10.1,
+            "reps": 12,
+            "target_reps": 1,
+            "duration_sec": 10,
+            "hold_sec": 5,
+            "hold_seconds": 6,
+            "metadata": {"source": "plan"},
+        }]
+        original = deepcopy(exercises)
+
+        adjusted = apply_deload_to_exercises(exercises)
+
+        self.assertEqual(exercises, original)
+        self.assertIsNot(adjusted, exercises)
+        self.assertIsNot(adjusted[0], exercises[0])
+        self.assertEqual(adjusted[0]["weight_kg"], 8.5)
+        self.assertEqual(adjusted[0]["reps"], 10)
+        self.assertEqual(adjusted[0]["target_reps"], 1)
+        self.assertEqual(adjusted[0]["duration_sec"], 9)
+        self.assertEqual(adjusted[0]["hold_sec"], 5)
+        self.assertEqual(adjusted[0]["hold_seconds"], 5)
+
+    def test_non_deload_proposal_returns_an_independent_copy(self):
+        exercises = [{"name": "Push-up", "reps": 10, "metadata": {"tags": ["push"]}}]
+        proposal = evaluate_adaptive_deload(0.70, 8, exercises)
+
+        proposal["adjusted_exercises"][0]["metadata"]["tags"].append("changed")
+
+        self.assertEqual(exercises[0]["metadata"]["tags"], ["push"])
+        self.assertFalse(proposal["should_deload"])
+        self.assertEqual(proposal["reasons"], [])
+
+    def test_deload_rejects_invalid_inputs_and_exercise_fields(self):
+        for ratio, rpe in ((-0.1, 5), (1.1, 5), (0.5, 0), (0.5, 11), (math.nan, 5)):
+            with self.subTest(ratio=ratio, rpe=rpe):
+                with self.assertRaises((TypeError, ValueError)):
+                    evaluate_adaptive_deload(ratio, rpe, [])
+        for exercises in ([None], [{"reps": True}], [{"weight_kg": math.inf}], [{"hold_sec": -1}]):
+            with self.subTest(exercises=exercises):
+                with self.assertRaises((TypeError, ValueError)):
+                    apply_deload_to_exercises(exercises)
+
+
+class MinimumStreakTests(unittest.TestCase):
+    def test_completion_and_active_time_qualify_at_inclusive_boundaries(self):
+        day = date(2026, 11, 30)
+        self.assertTrue(evaluate_minimum_streak(0.50, 0, 0, None, day)["qualified"])
+        self.assertTrue(evaluate_minimum_streak(0.49, 10, 0, None, day)["qualified"])
+        self.assertFalse(evaluate_minimum_streak(0.49, 9.99, 0, None, day)["qualified"])
+
+    def test_first_day_same_day_and_consecutive_day(self):
+        day = date(2026, 11, 30)
+        first = evaluate_minimum_streak(0.50, 0, 0, None, day)
+        repeated = evaluate_minimum_streak(0.50, 0, 3, day, day)
+        consecutive = evaluate_minimum_streak(0.50, 0, 3, day, day + timedelta(days=1))
+
+        self.assertEqual(first["new_streak"], 1)
+        self.assertEqual(repeated["new_streak"], 3)
+        self.assertEqual(repeated["status"], "already_qualified_today")
+        self.assertEqual(consecutive["new_streak"], 4)
+
+    def test_gaps_restart_or_expire_streak_without_qualifying(self):
+        day = date(2026, 11, 30)
+        restarted = evaluate_minimum_streak(0.50, 0, 6, day, day + timedelta(days=2))
+        expired = evaluate_minimum_streak(0.49, 0, 6, day, day + timedelta(days=2))
+        retained = evaluate_minimum_streak(0.49, 0, 6, day, day + timedelta(days=1))
+
+        self.assertEqual(restarted["new_streak"], 1)
+        self.assertEqual(restarted["status"], "streak_restarted")
+        self.assertEqual(expired["new_streak"], 0)
+        self.assertEqual(expired["last_qualified_date"], day)
+        self.assertEqual(retained["new_streak"], 6)
+
+    def test_streak_rejects_invalid_dates_counts_and_ranges(self):
+        day = date(2026, 11, 30)
+        invalid_cases = (
+            (1.1, 0, 0, None, day),
+            (0.5, -1, 0, None, day),
+            (0.5, 0, -1, None, day),
+            (0.5, 0, True, None, day),
+            (0.5, 0, 0, day + timedelta(days=1), day),
+            (0.5, 0, 0, None, datetime(2026, 11, 30)),
+        )
+        for args in invalid_cases:
+            with self.subTest(args=args):
+                with self.assertRaises((TypeError, ValueError)):
+                    evaluate_minimum_streak(*args)
+
+
+class PostWorkoutEvaluationTests(unittest.TestCase):
+    def test_combined_evaluation_returns_expected_proposal_and_streak(self):
+        day = date(2026, 11, 30)
+        exercises = [{"name": "Squat", "reps": 10}]
+
+        result = evaluate_post_workout(
+            actual_volume=6,
+            planned_volume=10,
+            rpe=9,
+            active_minutes=10,
+            current_streak=2,
+            last_qualified_date=day - timedelta(days=1),
+            current_date=day,
+            exercises=exercises,
+        )
+
+        self.assertEqual(result["completion_ratio"], 0.6)
+        self.assertEqual(
+            result["deload_proposal"]["reasons"],
+            ["completion_below_70_percent", "rpe_at_least_9"],
+        )
+        self.assertTrue(result["streak_result"]["qualified"])
+        self.assertEqual(result["streak_result"]["new_streak"], 3)
+        self.assertEqual(exercises[0]["reps"], 10)
+
+
+if __name__ == "__main__":
+    unittest.main()
