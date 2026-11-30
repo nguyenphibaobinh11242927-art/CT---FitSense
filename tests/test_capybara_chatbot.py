@@ -177,6 +177,8 @@ def test_chat_endpoint_preserves_dispatcher_contract_offline(monkeypatch):
     response = client.post("/api/capybara/chat", json={"message": "Dời thứ 4 sang thứ 5"})
     assert response.status_code == 200
     assert response.json() == {
+        "persisted": False, "persistence_error": None,
+        "action_required": True, "mood": "thinking",
         "intent": "RESCHEDULE_DELOAD", "action": "move_workout_day",
         "params": {"joint": None, "from_day": "Thứ 4", "to_day": "Thứ 5", "percentage": None},
         "reply": "Capy hiểu rồi, bạn muốn dời buổi Thứ 4 sang Thứ 5. 🦫✨",
