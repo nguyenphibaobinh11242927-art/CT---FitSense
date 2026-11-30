@@ -239,16 +239,14 @@ def build_progress_analytics(
 
 
 def qualifies_for_streak(completion_rate: Any, duration_seconds: Any) -> bool:
+    """Chỉ ghi nhận Streak khi tỷ lệ hoàn thành đạt ít nhất 50%."""
     try:
-        complete_enough = not isinstance(completion_rate, bool) and 50 <= float(completion_rate) <= 100
+        return (
+            not isinstance(completion_rate, bool)
+            and 50 <= float(completion_rate) <= 100
+        )
     except (TypeError, ValueError, OverflowError):
-        complete_enough = False
-    try:
-        duration = float(duration_seconds)
-        active_long_enough = 600 <= duration < float("inf")
-    except (TypeError, ValueError, OverflowError):
-        active_long_enough = False
-    return complete_enough or active_long_enough
+        return False
 
 
 def compute_streak(history: list[dict[str, Any]], reference_date: date | None = None) -> dict[str, Any]:

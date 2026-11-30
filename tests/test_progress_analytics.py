@@ -237,12 +237,19 @@ class TestWorkoutStreak(unittest.TestCase):
                 self.assertEqual(result["current_streak_days"], int(qualified))
                 self.assertEqual(result["has_worked_out_today"], qualified)
 
-    def test_duration_is_an_independent_threshold(self):
+    def test_duration_cannot_override_completion_threshold(self):
         for field in ("duration_sec", "duration_seconds"):
-            for duration, qualified in ((599, False), (600, True), ("600", True), (None, False)):
-                with self.subTest(field=field, duration=duration):
-                    history = [{"actual_date": self.today.isoformat(), "completion_rate": 49, field: duration}]
-                    self.assertEqual(compute_streak(history, self.today)["has_worked_out_today"], qualified)
+            for duration in (0, 599, 600, 601, "600", 1200, None):
+                for rate, qualified in ((49, False), (49.99, False), (50, True)):
+                    with self.subTest(field=field, duration=duration, rate=rate):
+                        history = [{
+                            "actual_date": self.today.isoformat(),
+                            "completion_rate": rate,
+                            field: duration
+                        }]
+                        result = compute_streak(history, self.today)
+                        self.assertEqual(result["current_streak_days"], int(qualified))
+                        self.assertEqual(result["has_worked_out_today"], qualified)
 
     def test_consecutive_days_and_duplicates(self):
         history = [
