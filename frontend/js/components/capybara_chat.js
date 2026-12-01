@@ -14,6 +14,7 @@ import { Toast } from "./toast.js?v=3.0.0";
 import { createCapyAvatarElement, resolveCapyMood } from "./capybara_expressions.js?v=3.0.0";
 import { createActionCardElement, normalizeActionCard } from "./capybara_action_card.js?v=3.0.0";
 import { CapybaraStorage } from "./capybara_storage.js?v=3.0.0";
+import { VoiceAssistant } from "./voice_assistant.js?v=3.0.1";
 
 const DEFAULT_CHIPS = [
   {
@@ -55,6 +56,16 @@ export const CapybaraChat = {
   form: null,
   input: null,
   sendBtn: null,
+  micBtn: null,
+  muteBtn: null,
+  readBtn: null,
+  voiceStatus: null,
+  voiceAssistant: null,
+  voiceCapture: null,
+  _voiceLocks: new Set(),
+  _micStartPending: false,
+  _speechLockPending: false,
+  _speechRequest: 0,
   audioCtx: null,
   isOpen: false,
   isLoading: false,
@@ -78,8 +89,13 @@ export const CapybaraChat = {
     this.form = document.getElementById("capy-chat-form");
     this.input = document.getElementById("capy-chat-input");
     this.sendBtn = document.getElementById("capy-chat-send-btn");
+    this.micBtn = document.getElementById("capy-chat-mic-btn");
+    this.muteBtn = document.getElementById("capy-chat-mute-btn");
+    this.readBtn = document.getElementById("capy-chat-read-btn");
+    this.voiceStatus = document.getElementById("capy-chat-voice-status");
 
     if (!this.modal || !this.messagesContainer || !this.form) return;
+    if (!this.voiceAssistant) this.setupVoiceAssistant();
 
     CapybaraStorage.cleanupLegacyGlobalKey();
 
@@ -152,15 +168,19 @@ export const CapybaraChat = {
   setActiveUser(user) {
     const nextKey = CapybaraStorage.normalizeUserKey(user);
     const nextToken = nextKey ? (API.auth.getSessionToken?.() || null) : null;
+    const userChanged = nextKey !== this.activeUserKey || nextToken !== this.activeSessionToken;
     CapybaraStorage.cancelPendingSync();
-    this._syncVersion += 1;
+    if (userChanged) this._syncVersion += 1;
     const version = this._syncVersion;
     this.setSyncWarning(null);
 
     if (!nextKey) {
+      this.stopVoice();
       this.activeUserKey = null;
       this.activeSessionToken = null;
       this.isLoading = false;
+      if (this.sendBtn) this.sendBtn.disabled = false;
+      if (this.micBtn) this.micBtn.disabled = false;
       this.messages = [];
       if (this.isOpen) this.close();
       if (this.messagesContainer) {
@@ -169,7 +189,12 @@ export const CapybaraChat = {
       return;
     }
 
-    const userChanged = nextKey !== this.activeUserKey || nextToken !== this.activeSessionToken;
+    if (userChanged) {
+      this.stopVoice();
+      this.isLoading = false;
+      if (this.sendBtn) this.sendBtn.disabled = false;
+      if (this.micBtn) this.micBtn.disabled = false;
+    }
     this.activeUserKey = nextKey;
     this.activeSessionToken = nextToken;
 
@@ -225,6 +250,169 @@ export const CapybaraChat = {
       e.preventDefault();
       this.handleFormSubmit();
     });
+    this.micBtn?.addEventListener("click", () => { void this.toggleMicrophone(); });
+    this.muteBtn?.addEventListener("click", () => {
+      const muted = this.voiceAssistant?.toggleMute();
+      if (muted) {
+        this._speechRequest += 1;
+        this._speechLockPending = false;
+        void this._setVoiceLock("speech", false);
+      }
+    });
+    this.readBtn?.addEventListener("click", () => {
+      if (this.voiceAssistant?.muted) {
+        this.setVoiceStatus("Bật âm thanh để nghe Capybara đọc.");
+        return;
+      }
+      const lastReply = this.messages.findLast((message) => message.role === "assistant");
+      if (lastReply) void this.speakReply(lastReply.content);
+    });
+  },
+
+  setupVoiceAssistant() {
+    this.voiceAssistant = new VoiceAssistant({
+      interimResults: true,
+      onInterim: (text) => {
+        if (!this.input) return;
+        this.input.value = text;
+        this.input.classList.add("is-interim");
+      },
+      onTranscript: (text) => {
+        const capture = this.voiceCapture;
+        this.voiceCapture = null;
+        if (!capture || !this.isOpen || this.isLoading ||
+            capture.version !== this._syncVersion ||
+            capture.token !== (API.auth.getSessionToken?.() || null)) return;
+        if (!this.input) return;
+        this.input.value = text;
+        this.input.classList.remove("is-interim");
+        this.input.dispatchEvent(new Event("input", { bubbles: true }));
+        void this.sendMessage(text, { fromVoice: true });
+      },
+      onStatus: (message) => this.setVoiceStatus(message),
+      onPermissionChange: (permission) => {
+        if (permission === "denied") {
+          this.setVoiceStatus("Quyền micro đang bị chặn. Hãy cho phép micro trong cài đặt trình duyệt.");
+        }
+      },
+      onListeningChange: (listening) => {
+        this._micStartPending = false;
+        this.micBtn?.classList.toggle("is-listening", listening);
+        this.micBtn?.setAttribute("aria-pressed", String(listening));
+        this.micBtn?.setAttribute("aria-label", listening ? "Dừng nhận diện giọng nói" : "Bắt đầu nhận diện giọng nói");
+        this.micBtn?.setAttribute("title", listening ? "Dừng nhận diện giọng nói" : "Bắt đầu nhận diện giọng nói tiếng Việt");
+        if (!listening) this.voiceCapture = null;
+      },
+      onRecognitionEnd: () => {
+        this.voiceCapture = null;
+        void this._setVoiceLock("recognition", false);
+      },
+      onMuteChange: (muted) => {
+        this.muteBtn?.setAttribute("aria-pressed", String(muted));
+        this.muteBtn?.setAttribute("aria-label", muted ? "Bật âm thanh Capy" : "Tắt âm thanh Capy");
+        this.muteBtn?.setAttribute("title", muted ? "Bật âm thanh Capy" : "Tắt âm thanh Capy");
+        if (this.muteBtn) this.muteBtn.textContent = muted ? "🔇" : "🔊";
+      },
+      onSpeakingChange: (speaking) => {
+        if (speaking || !this._speechLockPending) return;
+        this._speechLockPending = false;
+        void this._setVoiceLock("speech", false);
+      },
+    });
+    window.addEventListener("pagehide", () => this.voiceAssistant?.dispose(), { once: true });
+  },
+
+  setVoiceStatus(message) {
+    if (this.voiceStatus) this.voiceStatus.textContent = message;
+  },
+
+  async _setVoiceLock(reason, active) {
+    const wasLocked = this._voiceLocks.size > 0;
+    if (active) this._voiceLocks.add(reason);
+    else this._voiceLocks.delete(reason);
+    const locked = this._voiceLocks.size > 0;
+    if (locked === wasLocked) return;
+
+    const pending = [];
+    document.dispatchEvent(new CustomEvent("capy:voice-assistant-lock", {
+      detail: {
+        locked,
+        waitUntil(promise) {
+          pending.push(Promise.resolve(promise));
+        },
+      },
+    }));
+    if (locked) await Promise.all(pending);
+  },
+
+  stopVoice() {
+    this.voiceCapture = null;
+    this._speechRequest += 1;
+    this._speechLockPending = false;
+    if (this.voiceAssistant?.listening) this.voiceAssistant.cancelListening();
+    else void this._setVoiceLock("recognition", false);
+    if (this.voiceAssistant?.speaking) this.voiceAssistant.cancelSpeech();
+    void this._setVoiceLock("speech", false);
+    if (this.voiceStatus) this.voiceStatus.textContent = "";
+  },
+
+  async toggleMicrophone() {
+    if (!this.voiceAssistant) return;
+    if (this.voiceAssistant.listening) {
+      this.voiceAssistant.toggleListening();
+      return;
+    }
+    if (this._micStartPending) return;
+    this._micStartPending = true;
+    if (this.micBtn) this.micBtn.disabled = true;
+    let started = false;
+    try {
+      this.voiceAssistant.unlockAudio();
+      await this._setVoiceLock("recognition", true);
+      if (!this.isOpen) {
+        await this._setVoiceLock("recognition", false);
+        return;
+      }
+      this.voiceCapture = {
+        version: this._syncVersion,
+        token: API.auth.getSessionToken?.() || null,
+      };
+      started = this.voiceAssistant.toggleListening();
+      if (!started) {
+        this.voiceCapture = null;
+        await this._setVoiceLock("recognition", false);
+      }
+    } catch (error) {
+      this.voiceCapture = null;
+      await this._setVoiceLock("recognition", false);
+      this.setVoiceStatus(error?.message || "Không thể mở micro khẩu lệnh của Capy.");
+    } finally {
+      if (!started) this._micStartPending = false;
+      if (this.micBtn) this.micBtn.disabled = false;
+    }
+  },
+
+  async speakReply(text) {
+    if (!this.voiceAssistant || this.voiceAssistant.muted) return;
+    const request = ++this._speechRequest;
+    this._speechLockPending = true;
+    try {
+      await this._setVoiceLock("speech", true);
+    } catch (error) {
+      this._speechLockPending = false;
+      await this._setVoiceLock("speech", false);
+      this.setVoiceStatus(error?.message || "Không thể phát giọng đọc lúc này.");
+      return;
+    }
+    if (request !== this._speechRequest || this.voiceAssistant.muted) {
+      this._speechLockPending = false;
+      await this._setVoiceLock("speech", false);
+      return;
+    }
+    if (!this.voiceAssistant.speak(text)) {
+      this._speechLockPending = false;
+      await this._setVoiceLock("speech", false);
+    }
   },
 
   open() {
@@ -234,7 +422,7 @@ export const CapybaraChat = {
     this.modal.classList.add("active");
 
     // Lock companion wandering & speech bubble while chat is open
-    import("./capybara.js?v=3.0.0").then((m) => {
+    import("./capybara.js?v=3.0.1").then((m) => {
       m.Capybara?.setChatOpen?.(true);
     });
 
@@ -250,9 +438,10 @@ export const CapybaraChat = {
     if (!this.modal) return;
     this.isOpen = false;
     this.modal.classList.remove("active");
+    this.stopVoice();
 
     // Unlock companion & restore speech bubble cycle cleanly
-    import("./capybara.js?v=3.0.0").then((m) => {
+    import("./capybara.js?v=3.0.1").then((m) => {
       m.Capybara?.setChatOpen?.(false);
     });
   },
@@ -735,9 +924,11 @@ export const CapybaraChat = {
     };
   },
 
-  async sendMessage(rawText) {
+  async sendMessage(rawText, { fromVoice = false } = {}) {
     const text = String(rawText || "").trim().slice(0, 1000);
     if (!text || this.isLoading) return;
+    this.voiceAssistant?.unlockAudio();
+    if (!fromVoice) this.stopVoice();
 
     const userKeySnapshot = this.activeUserKey;
     const tokenSnapshot = this.activeSessionToken || API.auth.getSessionToken?.() || null;
@@ -755,6 +946,7 @@ export const CapybaraChat = {
 
     this.isLoading = true;
     if (this.sendBtn) this.sendBtn.disabled = true;
+    if (this.micBtn) this.micBtn.disabled = true;
     this.showTypingIndicator();
 
     try {
@@ -764,7 +956,8 @@ export const CapybaraChat = {
       });
       this.removeTypingIndicator();
 
-      if (userKeySnapshot && !this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot)) {
+      if (this._syncVersion !== versionSnapshot
+        || (userKeySnapshot && !this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot))) {
         return;
       }
 
@@ -777,10 +970,7 @@ export const CapybaraChat = {
         reply: res?.reply,
       });
 
-      if (actionCard) {
-        this.playSuccessChime();
-      }
-
+      if (actionCard) this.playSuccessChime();
       this.messages.push({
         role: "assistant",
         content: res?.reply || "Capybara nghe bạn rồi! 🦫✨",
@@ -789,6 +979,7 @@ export const CapybaraChat = {
         emotion: mood,
         actionCard,
       });
+      void this.speakReply(res?.reply || "Capybara nghe bạn rồi!");
 
       if (userKeySnapshot && res.persisted === false) {
         const warnMsg = res.persistence_error || "Không thể lưu lịch sử lên máy chủ. Dữ liệu hiện chỉ còn ở local.";
@@ -811,7 +1002,8 @@ export const CapybaraChat = {
       if (err?.name === "AbortError") return;
       console.error("Capybara chat error:", err);
       this.removeTypingIndicator();
-      if (userKeySnapshot && !this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot)) {
+      if (this._syncVersion !== versionSnapshot
+        || (userKeySnapshot && !this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot))) {
         return;
       }
       this.messages.push({
@@ -832,51 +1024,17 @@ export const CapybaraChat = {
       this.updateHeaderAvatar("worried");
       this.scrollToBottom();
     } finally {
-      this.isLoading = false;
-      if (this.sendBtn) this.sendBtn.disabled = false;
-      this.input?.focus();
+      if (this._syncVersion === versionSnapshot) {
+        this.isLoading = false;
+        if (this.sendBtn) this.sendBtn.disabled = false;
+        if (this.micBtn) this.micBtn.disabled = false;
+        if (this.isOpen) this.input?.focus();
+      }
     }
   },
 
   playSuccessChime() {
-    try {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (!AudioCtx) return;
-      if (!this.audioCtx || this.audioCtx.state === "closed") {
-        this.audioCtx = new AudioCtx();
-      }
-      const ctx = this.audioCtx;
-      if (ctx.state === "suspended") {
-        ctx.resume().catch(() => {});
-      }
-
-      const now = ctx.currentTime;
-      const freqs = [523.25, 659.25, 783.99];
-      freqs.forEach((freq, idx) => {
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-
-        osc.type = "sine";
-        osc.frequency.setValueAtTime(freq, now + idx * 0.1);
-
-        gain.gain.setValueAtTime(0, now + idx * 0.1);
-        gain.gain.linearRampToValueAtTime(0.16, now + idx * 0.1 + 0.025);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.1 + 0.28);
-
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-
-        osc.onended = () => {
-          osc.disconnect();
-          gain.disconnect();
-        };
-
-        osc.start(now + idx * 0.1);
-        osc.stop(now + idx * 0.1 + 0.3);
-      });
-    } catch (e) {
-      console.warn("Could not play Capybara chime:", e);
-    }
+    this.voiceAssistant?.playCue("schedule_done");
   },
 
   formatMessageContent(content) {

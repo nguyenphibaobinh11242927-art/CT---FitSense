@@ -2333,6 +2333,25 @@ input[type="file"]::file-selector-button:hover {
   gap: 0.75rem;
 }
 
+.capy-chat-mute-btn,
+.capy-chat-read-btn {
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--border-color);
+  border-radius: 50%;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  cursor: pointer;
+  font-size: 1rem;
+}
+
+.capy-chat-mute-btn:focus-visible,
+.capy-chat-read-btn:focus-visible,
+.capy-chat-mic-btn:focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
 .btn-clear-chat {
   background: var(--bg-surface, rgba(255, 255, 255, 0.04));
   border: 1px solid var(--border-color);
@@ -2929,6 +2948,13 @@ input[type="file"]::file-selector-button:hover {
   flex-shrink: 0;
 }
 
+.capy-chat-voice-status {
+  min-height: 1rem;
+  margin: 0 0 0.45rem 0.35rem;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
 .capy-chat-form {
   display: flex;
   align-items: center;
@@ -2938,6 +2964,74 @@ input[type="file"]::file-selector-button:hover {
   border-radius: 28px;
   padding: 0.35rem 0.5rem 0.35rem 1.1rem;
   transition: all var(--transition-fast);
+}
+
+.capy-chat-mic-btn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.capy-chat-mic-btn.is-listening {
+  background: rgba(239, 68, 68, 0.15);
+  color: #ef4444;
+}
+
+.capy-chat-mic-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.capy-chat-mic-wave {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  opacity: 0;
+}
+
+.capy-chat-mic-wave i {
+  width: 2px;
+  height: 7px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.capy-chat-mic-btn.is-listening > span:first-child {
+  opacity: 0;
+}
+
+.capy-chat-mic-btn.is-listening .capy-chat-mic-wave {
+  opacity: 1;
+}
+
+.capy-chat-mic-btn.is-listening .capy-chat-mic-wave i {
+  animation: capyVoiceWave 0.75s ease-in-out infinite alternate;
+}
+
+.capy-chat-mic-btn.is-listening .capy-chat-mic-wave i:nth-child(2),
+.capy-chat-mic-btn.is-listening .capy-chat-mic-wave i:nth-child(4) {
+  animation-delay: 0.18s;
+}
+
+.capy-chat-mic-btn.is-listening .capy-chat-mic-wave i:nth-child(3) {
+  animation-delay: 0.36s;
+}
+
+@keyframes capyVoiceWave {
+  from { transform: scaleY(0.55); }
+  to { transform: scaleY(2.2); }
 }
 
 .capy-chat-form:focus-within {

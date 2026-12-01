@@ -26,6 +26,8 @@ export const Capybara = {
   currentX: 0, // Translation offset X from default bottom-right
   currentY: 0, // Translation offset Y from default bottom-right
   isFacingLeft: false,
+  elementWidth: null,
+  resizeObserver: null,
 
   async init() {
     this.element = document.getElementById("capybara-companion");
@@ -46,6 +48,16 @@ export const Capybara = {
 
     // Setup Drag-and-Drop & Avatar Click handlers
     this.setupInteractions();
+    if (typeof ResizeObserver === "function") {
+      this.resizeObserver?.disconnect();
+      this.resizeObserver = new ResizeObserver((entries) => {
+        const width = entries[0]?.contentRect?.width;
+        if (!Number.isFinite(width) || width <= 0) return;
+        this.elementWidth = width;
+        this.updateBubbleDirection();
+      });
+      this.resizeObserver.observe(this.element);
+    }
 
     // Bubble click (outside 'x'): cycle to next tip
     this.bubbleEl?.addEventListener("click", (e) => {
@@ -115,7 +127,7 @@ export const Capybara = {
         } else if (elapsed < 350 && dragDistance < 6) {
           // Plain click on Capybara: Open Capybara AI Chat Dialog (SCRUM-31)!
           this.setChatOpen(true);
-          import("./capybara_chat.js?v=3.0.0").then((m) => m.CapybaraChat?.open());
+          import("./capybara_chat.js?v=3.0.1").then((m) => m.CapybaraChat?.open());
         }
       };
 
@@ -199,12 +211,11 @@ export const Capybara = {
 
   updateBubbleDirection() {
     if (!this.element) return;
-    const rect = this.element.getBoundingClientRect();
-    if (rect.left < 340) {
-      this.element.classList.add("bubble-right");
-    } else {
-      this.element.classList.remove("bubble-right");
-    }
+    if (this.elementWidth === null && this.resizeObserver) return;
+    const left = this.elementWidth === null
+      ? this.element.getBoundingClientRect().left
+      : window.innerWidth - 28 - this.elementWidth + this.currentX;
+    this.element.classList.toggle("bubble-right", left < 340);
   },
 
   clampWithinScreen() {

@@ -6,6 +6,7 @@ import {runInNewContext} from "node:vm";
 // Exercise the actual SPA methods with simulated landmarks and DOM, not a webcam.
 function setup() {
   const source = readFileSync(new URL("../frontend/js/views/workout.js", import.meta.url), "utf8")
+    .replace(/import\.meta\.url/g, '"http://localhost/js/views/workout.js"')
     .replace(/^import .*;\r?$/gm, "")
     .replace("export const WorkoutView", "const WorkoutView");
   const timers = [];
