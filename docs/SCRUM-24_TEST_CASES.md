@@ -15,70 +15,54 @@
 
 ## 2. Automated test cases
 
-Each parameter row below is a distinct test case. Preconditions: fresh FSM or isolated history unless specified; no physical camera required. Steps: invoke the named test with listed input and compare the assertions. PASS = actually executed successfully; BLOCKED = not executed due to missing dependencies. N = normal, E = edge, X = exception. Test files are under `tests/`.
+Each parameter row below is a distinct case. Preconditions: fresh FSM or isolated history unless specified; no physical camera is needed for these automated tests. PASS means executed successfully. N = normal, E = edge, X = exception. Test names below match the current test source.
 
-| ID | Type | Input / steps | Expected | Actual / status | Pytest function |
+| ID | Type | Input / steps | Expected | Actual / status | Test |
 |---|---|---|---|---|---|
-| D01 | E | 170,145,89,120,160 | 1 rep | 1 / PASS | `test_rep_counter.py::test_scrum24_depth_boundary` |
-| D02 | E | 170,145,90,120,160 | 1 rep | 1 / PASS | same |
-| D03 | E | 170,145,91,120,160 | 0 reps | 0 / PASS | same |
-| D04 | X | angle -1 | ValueError; count 0 | as expected / PASS | `test_scrum24_invalid_angle` |
-| D05 | X | angle 181 | ValueError; count 0 | as expected / PASS | same |
-| D06 | X | angle NaN | ValueError; count 0 | as expected / PASS | same |
-| C01 | X | None,None,90,120,160; then 145,90,120,160 | no false rep; next complete attempt counts 1 | as expected / PASS | `test_scrum24_camera_absent_at_start` |
-| X01 | E | wrists distance 14.9; width 100; y=40 in torso (20,80) | true | true / PASS | `test_gestures.py::test_scrum24_x_distance_boundary` |
-| X02 | E | distance 15; same torso | false | false / PASS | same |
-| X03 | E | distance 15.1; same torso | false | false / PASS | same |
-| X04 | E | wrist y=20 (shoulder boundary) | false | false / PASS | `test_scrum24_x_invalid_geometry` |
-| X05 | E | wrist y=80 (hip boundary) | false | false / PASS | same |
-| X06 | X | body width=0 | false | false / PASS | same |
-| X07 | X | 2 detected frames; lose head; then 3 detected frames; repeat | reset; trigger once; remain locked | as expected / PASS | `test_scrum24_x_head_loss_and_single_trigger` |
-| S01 | N | rate 0% today | streak 0 | 0 / PASS | `test_progress_analytics.py::test_scrum24_streak_threshold` |
-| S02 | E | 49% | 0 | 0 / PASS | same |
-| S03 | E | 49.99% | 0 | 0 / PASS | same |
-| S04 | E | 50% | 1 | 1 / PASS | same |
-| S05 | E | 51% | 1 | 1 / PASS | same |
-| S06 | N | 100% | 1 | 1 / PASS | same |
-| S07 | X | missing rate (None) | 0 | 0 / PASS | same |
-| S08 | X | 101% | 0 | 0 / PASS | same |
-| S09 | X | -1% | 0 | 0 / PASS | same |
-| S10 | E | dates today, duplicate today, yesterday, -3,-4,-5 days, future and invalid; advance reference date | current 2; longest 3; then current 3 and 0 | as expected / PASS | `test_scrum24_streak_consecutive_duplicate_and_gap` |
-| S11 | X | empty history; missing date/rate | all streak values zero/false | as expected / PASS | `test_scrum24_streak_empty_and_missing_data` |
-| S12 | E | abandoned session 50% | current 1 | 1 / PASS | `test_scrum24_streak_partial_session_qualifies` |
-| S13 | E | router stats, completed 49% with stale true flag, then abandoned 50% | current 0 then 1 | as expected / PASS | `test_scrum24_stats_reads_qualifying_history` |
-| S14 | E | record_workout 49 then 50% | stats 0 then 1 | not run / BLOCKED | `test_backend_api.py::test_scrum24_stats_uses_rate_not_completed_status` |
-| S15 | E | submit evaluation 49%, RPE7, no auto-apply | stored 49%, streak 0 | not run / BLOCKED | `test_scrum24_evaluation_keeps_actual_rate` |
-| G01 | E | A(1,0),B(0,0),C(2,0) | 0° | not run / BLOCKED | `test_pose_angles.py::test_scrum24_joint_geometry` |
-| G02 | N | A(1,0),B(0,0),C(1,1) | 45° | not run / BLOCKED | same |
-| G03 | N | A(1,0),B(0,0),C(-1,1) | 135° | not run / BLOCKED | same |
+| D01-D03 | E | 170,145,89/90/91,120,160 | 1/1/0 reps | PASS | `test_rep_counter.py::TestScrum24Boundaries::test_depth_boundary` |
+| D04-D06 | X | Knee angles -1, 181, NaN | ValueError; count remains 0 | PASS | `test_rep_counter.py::TestScrum24Boundaries::test_invalid_angle` |
+| C01 | X | None,None,90,120,160; then 145,90,120,160 | No phantom rep; next complete attempt counts once | PASS | `test_rep_counter.py::TestScrum24Boundaries::test_camera_absent_at_start` |
+| C02 | X | Lose tracking during each partial-rep position | Partial rep discarded; prior total preserved; fresh complete rep counts | PASS | `test_rep_counter.py::RepCounterFSMTests::test_tracking_loss_discards_partial_rep_and_preserves_total` |
+| X01-X03 | E | Wrist distance 14.9/15/15.1; body width 100 | true/false/false | PASS | `test_gestures.py::TestScrum24Boundaries::test_x_distance_boundary` |
+| X04-X06 | E/X | Wrist at shoulder/hip boundary; body width 0 | All false | PASS | `test_gestures.py::TestScrum24Boundaries::test_x_invalid_geometry` |
+| X07 | X | 2 detected frames; lose head; detect X for 3 frames; repeat | Head loss resets; one trigger; remains locked | PASS | `test_gestures.py::TestScrum24Boundaries::test_x_head_loss_and_single_trigger` |
+| X08 | E | Hold X until 1500 ms | Triggers at threshold, not before | PASS | `test_gestures.py::StopGestureFSMTests::test_timed_x_hold_triggers_at_1500_ms` |
+| S01-S06 | N/E/X | Completion rates 0, 49.99, 50, 100, 101, None | Only [50,100] qualifies | PASS | `test_progress_analytics.py::TestWorkoutStreak::test_completion_threshold` |
+| S07 | E | Rate <50 with duration 599/600/601/1200/3600 sec; rate >=50 with short or long duration | Duration never overrides rate; qualifying rate counts | PASS | `test_progress_analytics.py::TestWorkoutStreak::test_duration_cannot_override_completion_threshold`; `test_scrum24_streak_regression.py::test_scrum24_duration_never_overrides_completion` |
+| S08 | X | Missing/invalid rate with long duration | Does not qualify | PASS | `test_scrum24_streak_regression.py::test_scrum24_duration_only_missing_rate` |
+| S09 | E | Multiple sub-threshold sessions; sub-threshold day between qualifying days | No accumulation and no streak bridging | PASS | `test_scrum24_streak_regression.py::test_scrum24_duration_does_not_accumulate_into_streak`; `test_scrum24_duration_cannot_bridge_gap` |
+| S10 | E | Duplicate qualifying dates, consecutive days, gaps, future/invalid dates; advance reference date | Same day counted once; current/longest streak correct | PASS | `test_progress_analytics.py::TestWorkoutStreak::test_consecutive_days_and_duplicates` |
+| S11 | X | Empty history or missing date/rate | Zero streak; has_worked_out_today false | PASS | `test_progress_analytics.py::TestWorkoutStreak::test_missing_values_do_not_create_a_streak` |
+| S12 | E | Abandoned session at 50%; duplicate 50% records same day | Day qualifies once | PASS | `test_progress_analytics.py::TestWorkoutStreak::test_partial_session_qualifies`; `test_scrum24_streak_regression.py::test_scrum24_partial_50_counts_once_even_with_short_duration` |
+| S13 | E | Submit evaluation at 100% for workout recorded at 49%, then record 50% workout | Evaluation does not overwrite 49%; stats remain 0 then become 1 | PASS | `test_backend_api.py::test_scrum24_streak_preserves_actual_completion_rate` |
+| S14 | E | Call `/api/progress/stats` with 49% + 600/1200 sec and 50% + 30 sec | 0/0/1 current streak and worked-today results | PASS | `test_scrum24_streak_regression.py::test_scrum24_stats_endpoint_duration_gate` |
+| G01-G03 | N/E | Joint points yield 0°, 45°, 135° | Expected angle | PASS | `test_pose_angles.py::TestScrum24Boundaries::test_joint_geometry` |
 
-Existing regression coverage retained: `test_tracking_loss_discards_partial_rep_and_preserves_total`, `test_incomplete_reps`, `test_stop_gesture`, `test_timed_x_hold_triggers_at_1500_ms`, `test_timed_x_hold_preserves_short_gap_and_resets_long_gap`, `test_reset_after_stop`, `test_coincident_points`, `test_tracking_loss_and_explicit_pause_require_a_fresh_attempt`, `test_fastapi_voice_events_use_completed_attempts_and_tracking_grace`. The latter geometry/API files were blocked in this environment.
+Existing related regression tests also pass in the targeted run: `test_incomplete_reps`, `test_stop_gesture`, `test_reset_after_stop`, `test_coincident_points`, `test_tracking_loss_and_explicit_pause_require_a_fresh_attempt`, and `test_fastapi_voice_events_use_completed_attempts_and_tracking_grace`.
 
-## 3. Manual webcam test cases (NOT RUN)
+## 3. Manual webcam and end-to-end test cases
 
-Preconditions: launch `python run_server.py`; visit localhost:8000; sign in if needed, allow webcam, select squat in AI mode, start a set. Save screenshots or video and record actual result before marking PASS.
+Preconditions: launch `python run_server.py`; visit localhost:8000; sign in if needed, allow webcam, select squat in AI mode, start a set. The reviewer confirmed all six cases passed on 2026-12-01; individual measurements or screenshots were not included in this report.
 
-| ID | Steps | Expected | Actual / status |
+| ID | Steps | Expected | Actual / reviewer status |
 |---|---|---|---|
-| M01 | Perform one valid squat; cover camera during next descent; uncover while low and return upright; perform fresh complete squat | first count preserved; interrupted attempt not counted; fresh rep increments once | NOT RUN |
-| M02 | Cover camera completely, then leave and re-enter frame | tracking warning/pause; no phantom rep; recover when upright | NOT RUN |
-| M03 | Perform shallow squat, then a full squat within comfortable range | shallow does not count; appropriate feedback; full squat counts | NOT RUN |
-| M04 | Hold X less than 1.5 s, release; hold X >= 1.5 s while active | no early trigger; one stop/transition; no duplicate rep after stop | NOT RUN; confirm set vs entire session with M06 |
-| M05 | Attempt X with wrist/head occlusion or outside active set | no unintended stop | NOT RUN; browser may differ from Python |
-| M06 | Finish manual sessions below 50% and at 50%; inspect Progress | first does not qualify; second qualifies once for that day | NOT RUN |
+| M01 | Perform one valid squat; cover camera during next descent; uncover while low and return upright; perform fresh complete squat | first count preserved; interrupted attempt not counted; fresh rep increments once | PASS (reviewer-confirmed) |
+| M02 | Cover camera completely, then leave and re-enter frame | tracking warning/pause; no phantom rep; recover when upright | PASS (reviewer-confirmed) |
+| M03 | Perform shallow squat, then a full squat within comfortable range | shallow does not count; appropriate feedback; full squat counts | PASS (reviewer-confirmed) |
+| M04 | Hold X less than 1.5 s, release; hold X >= 1.5 s while active | no early trigger; one transition to rest for the current set; no duplicate rep after stop | PASS (reviewer-confirmed) |
+| M05 | Attempt X with wrist/head occlusion or outside active set | no unintended stop | PASS (reviewer-confirmed) |
+| M06 | Finish manual sessions below 50% and at 50%; inspect Progress | first does not qualify; second qualifies once for that day | PASS (reviewer-confirmed) |
 
 ## 4. Execution evidence
 
-Environment: Python 3.13, pytest available; Streamlit and MediaPipe absent. Dependency installation attempted but DNS/network unavailable. No mocks were used to bypass these collection errors in the regression run.
+Environment: Python 3.14, pytest available. Results below were run after merging `main`; no mocks were used to bypass collection errors.
 
 | Run | Result |
 |---|---|
-| Full baseline `python -m pytest -q` | 8 collection errors (7 Streamlit, 1 MediaPipe) |
-| Baseline available subset | 111 passed, 94 subtests passed |
-| Updated available subset | 138 passed, 94 subtests passed |
-| Updated targeted three modules (rep, gesture, progress) | 55 passed, 4 subtests passed |
-| Full updated `python -m pytest -q` | same 8 collection errors |
-| New SCRUM-24 cases | 27 PASS, 5 BLOCKED; manual 0/6 run |
+| `python -m pytest -q -k scrum24` | 32 passed, 304 deselected, 15 unittest subtests passed |
+| Targeted FSM, geometry, analytics, streak-regression and API modules (command below) | 78 passed, 7 deselected, 69 unittest subtests passed |
+| Full `python -m pytest -q` | 336 passed, 171 unittest subtests passed |
+| Manual webcam/end-to-end cases | 6/6 PASS (reviewer-confirmed 2026-12-01) |
 
 To reproduce on Windows PowerShell in repository root (activate project environment first):
 
@@ -87,16 +71,12 @@ python -m pip install -r requirements.txt
 python -m pip install pytest
 python -m pytest -v -k scrum24
 python -m pytest -q
-```
-
-The available-subset run excludes only the eight collection-blocked files:
-
-```powershell
-python -m pytest -q --ignore=tests/test_backend_api.py --ignore=tests/test_fitsense_ui.py --ignore=tests/test_planner_fitai.py --ignore=tests/test_pose_angles.py --ignore=tests/test_pose_handoff.py --ignore=tests/test_scrum_19_hud.py --ignore=tests/test_session_fsm.py --ignore=tests/test_session_handoff.py
+python -m pytest -q tests/test_rep_counter.py tests/test_gestures.py tests/test_progress_analytics.py tests/test_pose_angles.py tests/test_scrum24_streak_regression.py tests/test_backend_api.py -k "not planner and not auth and not profile and not exercises"
 ```
 
 ## 5. DoD and open issues
 
-- Detailed Test Cases: complete. Automated tests: added to existing files, no existing tests deleted. Available regression: PASS.
-- Full Python regression, blocked geometry/API cases and actual webcam: pending; **DoD is not yet fully verified**. Run on a machine with project dependencies and webcam. If full suite reports failures, distinguish existing failures from regressions; do not weaken assertions solely to pass.
-- M06 review: confirm 50% rule aggregation and X behavior mismatch; existing browser detection is not verified by Python tests. Existing global in-memory history, capybara imported flag and legacy Streamlit state are not redesigned in this task.
+- Automated SCRUM-24 geometry, FSM and streak tests: PASS in the recorded targeted runs above.
+- Documentation reflects current test names and results. Full Python regression passes, and the reviewer confirmed all six manual cases passed; SCRUM-24 DoD is met for the behavior tested.
+- Browser X uses 35% shoulder width and completes the current set (rest timer), unlike the Python FSM's 15% body-width geometry and stop lock. The manual PASS records the observed browser behavior; if the product requirement is to stop the entire session or match Python geometry, clarify and track that as a follow-up.
+- Existing global in-memory history and legacy Streamlit state are outside this task's scope.
