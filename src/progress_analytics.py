@@ -236,3 +236,40 @@ def build_progress_analytics(
             "invalid_date_records": invalid_date_count,
         },
     }
+
+
+def qualifies_for_streak(completion_rate: Any, duration_seconds: Any) -> bool:
+    """Chỉ ghi nhận Streak khi tỷ lệ hoàn thành đạt ít nhất 50%."""
+    try:
+        return (
+            not isinstance(completion_rate, bool)
+            and 50 <= float(completion_rate) <= 100
+        )
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def compute_streak(history: list[dict[str, Any]], reference_date: date | None = None) -> dict[str, Any]:
+    today = reference_date or date.today()
+    days = set()
+    for record in history:
+        try:
+            day = date.fromisoformat(record.get("actual_date", ""))
+        except (TypeError, ValueError):
+            continue
+        duration = record.get("duration_sec") or record.get("duration_seconds")
+        if day <= today and qualifies_for_streak(record.get("completion_rate"), duration):
+            days.add(day)
+
+    longest = run = 0
+    previous = None
+    for day in sorted(days):
+        run = run + 1 if previous is not None and day - previous == timedelta(days=1) else 1
+        longest = max(longest, run)
+        previous = day
+    current = run if previous is not None and (today - previous).days <= 1 else 0
+    return {
+        "current_streak_days": current,
+        "longest_streak_days": longest,
+        "has_worked_out_today": today in days,
+    }

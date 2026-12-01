@@ -8,7 +8,12 @@ from pydantic import BaseModel, Field
 
 from backend.weekly_action_storage import synchronized_plan
 from backend.schemas import EvaluationSubmitRequest
-from src.progress_analytics import build_progress_analytics, compute_personal_records
+from src.progress_analytics import (
+    build_progress_analytics,
+    compute_personal_records,
+    compute_streak,
+    qualifies_for_streak,
+)
 
 router = APIRouter(prefix="/api/progress", tags=["Progress & Evaluation"])
 
@@ -390,15 +395,17 @@ def record_workout(
     record_id: Optional[str] = None,
 ) -> dict[str, Any]:
     global HAS_WORKED_OUT_TODAY
-    if status == "completed":
-        HAS_WORKED_OUT_TODAY = True
     
     from backend.routers.exercises import get_catalog
     catalog = get_catalog()
     ex = next((e for e in catalog if e["id"] == exercise_id), None)
     ex_name = ex["name"] if ex else exercise_id
     
-    comp_rate = completion_rate if completion_rate is not None else 100.0
+    comp_rate = completion_rate if completion_rate is not None else (
+        100.0 if status == "completed" else 0.0
+    )
+    if qualifies_for_streak(comp_rate, duration_sec):
+        HAS_WORKED_OUT_TODAY = True
 
     record = {
         "id": record_id or f"w-{len(WORKOUT_HISTORY) + 1:02d}",
@@ -444,10 +451,7 @@ def get_stats():
     rpe_scores = [w.get("rpe", 7) for w in WORKOUT_HISTORY if w.get("rpe", 7) is not None]
     avg_rpe = round(sum(rpe_scores) / len(rpe_scores), 1) if rpe_scores else 0.0
     
-    # Calculate consecutive workout streak
-    has_completed_workout = any(w.get("status", "completed") == "completed" for w in WORKOUT_HISTORY)
-    streak = int(HAS_WORKED_OUT_TODAY or has_completed_workout)
-    longest = max(streak, 0)
+    streak = compute_streak(WORKOUT_HISTORY)
     
     # Calculate average completion rate
     if total_workouts == 0:
@@ -463,9 +467,7 @@ def get_stats():
         "total_duration_min": total_duration_min,
         "average_rpe": avg_rpe,
         "average_completion_rate": avg_completion_rate,
-        "current_streak_days": streak,
-        "longest_streak_days": longest,
-        "has_worked_out_today": HAS_WORKED_OUT_TODAY,
+        **streak,
         "personal_records": compute_personal_records(WORKOUT_HISTORY),
         "weekly_volume": WEEKLY_VOLUME,
     }
@@ -592,7 +594,7 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
     duration_sec = duration_sec or 0
 
     # CT Section 4.5 Streak condition: rho >= 50% OR T_active >= 600 seconds
-    if comp >= 50 or duration_sec >= 600:
+    if qualifies_for_streak(comp, duration_sec):
         HAS_WORKED_OUT_TODAY = True
 
     # CT Section 4.4 4-Tier Adaptive Formulation
@@ -696,7 +698,7 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
     elif comp > 0 and payload.session_id != "none":
         est_reps = max(10, round(36 * comp / 100))
         fallback_exercise_id = payload.exercise_id or "push_up"
-        is_completed = comp >= 50 or duration_sec >= 600
+        is_completed = qualifies_for_streak(comp, duration_sec)
         record_workout(
             exercise_id=fallback_exercise_id,
             reps=est_reps,

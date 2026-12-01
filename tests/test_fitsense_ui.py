@@ -64,9 +64,9 @@ class TestFitSenseUIModules(unittest.TestCase):
         self.assertGreater(st.session_state["user_profile"]["bmi"], 0)
 
     def test_streak_minimum_threshold(self):
-        """Kiểm tra thông số điều kiện tối thiểu 70% để duy trì streak và khởi tạo bằng 0."""
+        """Kiểm tra thông số điều kiện tối thiểu 50% để duy trì streak và khởi tạo bằng 0."""
         streak = st.session_state["streak_info"]
-        self.assertEqual(streak["min_threshold_pct"], 70)
+        self.assertEqual(streak["min_threshold_pct"], 50)
         self.assertEqual(streak["current_streak"], 0)
 
     def test_muscle_recovery_matrix_coverage(self):
