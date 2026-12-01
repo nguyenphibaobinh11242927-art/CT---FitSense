@@ -367,6 +367,7 @@ export const CapybaraChat = {
     if (this.micBtn) this.micBtn.disabled = true;
     let started = false;
     try {
+      this.voiceAssistant.unlockAudio();
       await this._setVoiceLock("recognition", true);
       if (!this.isOpen) {
         await this._setVoiceLock("recognition", false);

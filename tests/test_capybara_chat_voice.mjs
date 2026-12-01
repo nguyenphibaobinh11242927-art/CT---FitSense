@@ -53,6 +53,23 @@ test("final Vietnamese transcript submits once through the active chat flow", as
   dialog.stopVoice();
 });
 
+test("microphone unlocks audio synchronously before awaiting the voice lock", async () => {
+  const { dialog } = createDialog();
+  const calls = [];
+  let releaseLock;
+  dialog.voiceAssistant.unlockAudio = () => calls.push("unlock");
+  dialog.voiceAssistant.toggleListening = () => true;
+  dialog._setVoiceLock = (_reason, active) => {
+    calls.push(`lock:${active}`);
+    return active ? new Promise((resolve) => { releaseLock = resolve; }) : Promise.resolve();
+  };
+
+  const starting = dialog.toggleMicrophone();
+  assert.deepEqual(calls, ["unlock", "lock:true"]);
+  releaseLock();
+  await starting;
+});
+
 test("cancelled and previous-session captures do not submit", async () => {
   API.auth.setSessionToken("first-token");
   const { dialog, sent } = createDialog();

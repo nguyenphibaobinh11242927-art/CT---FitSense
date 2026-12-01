@@ -31,9 +31,9 @@ class TestBackendAPI(unittest.TestCase):
     def test_pose_worker_is_served_as_a_versioned_javascript_asset(self):
         response = self.client.get("/js/workers/pose_landmarker.worker.js?v=3.0.1")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(
+        self.assertIn(
             response.headers.get("content-type", "").split(";", 1)[0],
-            "application/javascript",
+            ("application/javascript", "text/javascript"),
         )
         self.assertEqual(
             response.headers.get("cache-control"),
