@@ -2,7 +2,7 @@
 from datetime import date, timedelta
 import unittest
 
-from src.progress_analytics import build_progress_analytics, compute_personal_records
+from src.progress_analytics import build_progress_analytics, compute_personal_records, compute_streak
 
 
 class TestProgressAnalytics(unittest.TestCase):
@@ -225,6 +225,53 @@ class TestProgressAnalytics(unittest.TestCase):
         res_week = build_progress_analytics(self.sample_history, timeframe="week", reference_date=self.ref_date)
         self.assertEqual(res_week["personal_records"]["Standard Push-up"], "18 reps")
         self.assertEqual(res_week["personal_records"]["Plank Tĩnh"], "1p 15s")
+
+
+class TestWorkoutStreak(unittest.TestCase):
+    today = date(2026, 11, 19)
+
+    def test_completion_threshold(self):
+        for rate, qualified in ((0, False), (49.99, False), (50, True), (100, True), (101, False), (None, False)):
+            with self.subTest(rate=rate):
+                result = compute_streak([{"actual_date": self.today.isoformat(), "completion_rate": rate}], self.today)
+                self.assertEqual(result["current_streak_days"], int(qualified))
+                self.assertEqual(result["has_worked_out_today"], qualified)
+
+    def test_duration_cannot_override_completion_threshold(self):
+        for field in ("duration_sec", "duration_seconds"):
+            for duration in (0, 599, 600, 601, "600", 1200, None):
+                for rate, qualified in ((49, False), (49.99, False), (50, True)):
+                    with self.subTest(field=field, duration=duration, rate=rate):
+                        history = [{
+                            "actual_date": self.today.isoformat(),
+                            "completion_rate": rate,
+                            field: duration
+                        }]
+                        result = compute_streak(history, self.today)
+                        self.assertEqual(result["current_streak_days"], int(qualified))
+                        self.assertEqual(result["has_worked_out_today"], qualified)
+
+    def test_consecutive_days_and_duplicates(self):
+        history = [
+            {"actual_date": (self.today - timedelta(days=n)).isoformat(), "completion_rate": 50}
+            for n in (0, 0, 1, 3, 4, 5, -1)
+        ]
+        history.append({"actual_date": "invalid", "completion_rate": 100})
+        self.assertEqual(compute_streak(history, self.today), {
+            "current_streak_days": 2, "longest_streak_days": 3, "has_worked_out_today": True,
+        })
+        self.assertEqual(compute_streak(history, self.today + timedelta(days=1))["current_streak_days"], 3)
+        self.assertEqual(compute_streak(history, self.today + timedelta(days=3))["current_streak_days"], 0)
+
+    def test_missing_values_do_not_create_a_streak(self):
+        self.assertEqual(compute_streak([{}, {"actual_date": self.today.isoformat()}], self.today), {
+            "current_streak_days": 0, "longest_streak_days": 0, "has_worked_out_today": False,
+        })
+
+    def test_partial_session_qualifies(self):
+        history = [{"actual_date": self.today.isoformat(), "completion_rate": 50, "status": "abandoned"}]
+        self.assertEqual(compute_streak(history, self.today)["current_streak_days"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

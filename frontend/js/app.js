@@ -6,13 +6,14 @@
 import { API } from "./api.js?v=3.0.0";
 import { Store } from "./state.js?v=3.0.0";
 import { Toast } from "./components/toast.js?v=3.0.0";
-import { Capybara } from "./components/capybara.js?v=3.0.0";
+import { Capybara } from "./components/capybara.js?v=3.0.1";
+import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.1";
 
 import { DashboardView } from "./views/dashboard.js?v=3.0.0";
 import { PlannerView } from "./views/planner.js?v=3.0.0";
 import { LibraryView } from "./views/library.js?v=3.0.0";
-import { WorkoutView } from "./views/workout.js?v=3.0.0";
-import { ProgressView } from "./views/progress.js?v=3.0.0";
+import { WorkoutView } from "./views/workout.js?v=3.0.3";
+import { ProgressView } from "./views/progress.js?v=3.0.1";
 import { ProfileView } from "./views/profile.js?v=3.0.0";
 
 const VIEWS = {
@@ -46,8 +47,18 @@ class FitSenseApp {
     // Close Modals when clicking backdrop or close buttons
     this.setupModals();
 
+    // Initialize Capybara AI Chat Component (SCRUM-31)
+    CapybaraChat.init();
+    document.addEventListener("capy:plan-updated", () => {
+      PlannerView.scheduleData = null;
+      if (this.currentView === "planner") void PlannerView.render(true);
+    });
+
     // Global helper methods for cross-view navigation
     window.navigateTo = (viewName, forceRefresh = false) => this.switchView(viewName, true, forceRefresh);
+    window.App = {
+      navigate: (viewName, forceRefresh = true) => this.switchView(viewName, true, forceRefresh),
+    };
     window.startWorkoutSession = (
       exId,
       exName,
@@ -62,8 +73,9 @@ class FitSenseApp {
       const selectedPrescription = Array.isArray(exerciseListOrPrescription)
         ? prescription
         : exerciseListOrPrescription || prescription;
-      this.switchView("workout");
-      WorkoutView.startSession(exId, exName, reps, day, exerciseList, selectedPrescription);
+      void this.switchView("workout")
+        .then(() => WorkoutView.startSession(exId, exName, reps, day, exerciseList, selectedPrescription))
+        .catch((error) => console.error("Could not start workout session:", error));
     };
 
     // Check Authentication Status:
@@ -82,6 +94,10 @@ class FitSenseApp {
   }
 
   showAuthGate() {
+    this._activeUserEmail = null;
+    ProgressView.resetState();
+    Store.set("user", null);
+    CapybaraChat.setActiveUser(null);
     const gate = document.getElementById("auth-gate-screen");
     const appWrapper = document.getElementById("app-wrapper");
     if (gate) gate.style.display = "flex";
@@ -89,6 +105,13 @@ class FitSenseApp {
   }
 
   async showApp(user) {
+    const nextEmail = user?.email || null;
+    if (this._activeUserEmail !== nextEmail) {
+      ProgressView.resetState();
+      this._activeUserEmail = nextEmail;
+    }
+    Store.set("user", user);
+    CapybaraChat.setActiveUser(user);
     const gate = document.getElementById("auth-gate-screen");
     const appWrapper = document.getElementById("app-wrapper");
     if (gate) gate.style.display = "none";
@@ -107,24 +130,8 @@ class FitSenseApp {
     const initialHash = window.location.hash.replace("#", "") || "dashboard";
     await this.switchView(VIEWS[initialHash] ? initialHash : "dashboard");
 
-    // Pre-warm other tabs silently in background so switching tabs is 0ms instantaneous
-    this.prewarmAllViews();
-
     // Check and show daily welcome popup
     await this.checkAndShowDailyWelcome();
-  }
-
-  prewarmAllViews() {
-    const order = ["workout", "planner", "library", "progress", "profile", "dashboard"];
-    order.forEach((viewKey, idx) => {
-      if (viewKey === this.currentView) return;
-      setTimeout(() => {
-        const sec = document.getElementById(`view-${viewKey}`);
-        if (sec && sec.children.length === 0 && VIEWS[viewKey]) {
-          VIEWS[viewKey].render(false).catch(() => {});
-        }
-      }, 150 + idx * 180);
-    });
   }
 
   async checkAndShowDailyWelcome() {
@@ -301,9 +308,8 @@ class FitSenseApp {
       targetSection.classList.add("active");
     }
 
-    // Fast scroll reset without locking smooth animation hitch
     if (window.scrollY > 40) {
-      window.scrollTo(0, 0);
+      requestAnimationFrame(() => window.scrollTo(0, 0));
     }
 
     // Yield one frame so the browser paints the newly switched tab at 0ms before running any render logic

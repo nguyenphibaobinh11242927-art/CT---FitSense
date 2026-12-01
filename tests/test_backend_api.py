@@ -5,7 +5,7 @@ import json
 from unittest.mock import patch
 from fastapi.testclient import TestClient
 from backend.main import app
-from backend.routers import planner, progress, session
+from backend.routers import auth, planner, progress, session
 from src.school_ai import FitAIServiceError
 
 
@@ -20,6 +20,43 @@ class TestBackendAPI(unittest.TestCase):
         data = res.json()
         self.assertEqual(data["status"], "online")
         self.assertIn("FitSense", data["platform"])
+
+    def test_mjs_assets_are_served_as_javascript_modules(self):
+        for path in ("/assets/webcam/voice_coach.mjs", "/js/camera_position.mjs"):
+            with self.subTest(path=path):
+                res = self.client.get(path)
+                self.assertEqual(res.status_code, 200)
+                self.assertIn("javascript", res.headers.get("content-type", ""))
+
+    def test_pose_worker_is_served_as_a_versioned_javascript_asset(self):
+        response = self.client.get("/js/workers/pose_landmarker.worker.js?v=3.0.1")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            response.headers.get("content-type", "").split(";", 1)[0],
+            ("application/javascript", "text/javascript"),
+        )
+        self.assertEqual(
+            response.headers.get("cache-control"),
+            "public, max-age=31536000, immutable",
+        )
+
+    def test_only_versioned_static_assets_receive_immutable_cache_headers(self):
+        versioned_asset = self.client.get("/js/app.js?v=3.0.0")
+        unversioned_asset = self.client.get("/js/app.js")
+        api_response = self.client.get("/api/health")
+
+        self.assertEqual(
+            versioned_asset.headers.get("cache-control"),
+            "public, max-age=31536000, immutable",
+        )
+        self.assertEqual(
+            unversioned_asset.headers.get("cache-control"),
+            "no-cache, no-store, must-revalidate",
+        )
+        self.assertEqual(
+            api_response.headers.get("cache-control"),
+            "no-cache, no-store, must-revalidate",
+        )
 
     def test_auth_me_and_login(self):
         import uuid
@@ -214,6 +251,8 @@ class TestBackendAPI(unittest.TestCase):
 
     def test_fastapi_plan_preserves_saved_schedule_on_error_and_keeps_catalog_ids(self):
         email = "planner-audit@example.invalid"
+        token = "planner-audit-test-token"
+        headers = {"X-FitSense-Session": token}
         saved = [{"day": "Thứ 2", "focus": "Lịch đã lưu", "exercises": []}]
         profile = {
             "goal": "Sức bền & Tim mạch", "fitness_level": "Beginner",
@@ -228,7 +267,7 @@ class TestBackendAPI(unittest.TestCase):
             for day in range(1, 8)
         ]}
         with (
-            patch.dict(planner.CURRENT_SESSION, {"user_email": email}),
+            patch.dict(auth.SESSION_TOKENS, {token: {"user_email": email, "is_logged_in": True}}),
             patch.dict(planner.USER_SCHEDULES, {email: saved}),
             patch.object(planner, "load_profile", return_value=profile),
             patch.object(planner, "complete_with_school_ai", side_effect=[
@@ -236,22 +275,22 @@ class TestBackendAPI(unittest.TestCase):
             ]),
         ):
             for status in (503, 422):
-                rejected = self.client.post("/api/planner/generate", json={})
+                rejected = self.client.post("/api/planner/generate", json={}, headers=headers)
                 self.assertEqual(rejected.status_code, status)
                 self.assertIs(planner.USER_SCHEDULES[email], saved)
-            generated = self.client.post("/api/planner/generate", json={})
+            generated = self.client.post("/api/planner/generate", json={}, headers=headers)
             self.assertEqual(generated.status_code, 200, generated.text)
             exercise = generated.json()["schedule"][0]["exercises"][0]
             self.assertEqual((exercise["id"], exercise["hold_seconds"], exercise["rest_sec"]), ("wall_push_up", 3, 0))
             self.assertEqual(exercise["ai_alternative"]["id"], "push_up")
-            self.assertEqual(self.client.get("/api/planner/week").json()["schedule"][0]["exercises"][1]["id"],
+            self.assertEqual(self.client.get("/api/planner/week", headers=headers).json()["schedule"][0]["exercises"][1]["id"],
                              "wall_push_up")
 
             swap = {"day": "Thứ 2", "current_exercise_id": "wall_push_up", "exercise_index": 1}
             for excluded in ("squat", "incline_push_up"):
-                response = self.client.post("/api/planner/swap", json={**swap, "new_exercise_id": excluded})
+                response = self.client.post("/api/planner/swap", json={**swap, "new_exercise_id": excluded}, headers=headers)
                 self.assertEqual(response.status_code, 422, response.text)
-            response = self.client.post("/api/planner/swap", json={**swap, "new_exercise_id": "push_up"})
+            response = self.client.post("/api/planner/swap", json={**swap, "new_exercise_id": "push_up"}, headers=headers)
             self.assertEqual(response.status_code, 200, response.text)
             first, second = response.json()["day"]["exercises"]
             self.assertEqual(first["id"], "wall_push_up")
@@ -422,7 +461,10 @@ class TestBackendAPI(unittest.TestCase):
         self.assertTrue(len(prof_data["schedule_changes"]) > 0)
 
         # Verify that squat in schedule was replaced with a knee-safe exercise
-        res_sched = self.client.get("/api/planner/week")
+        email = auth.CURRENT_SESSION.get("user_email") or "knee_user@fitsense.vn"
+        token = "planner-knee-restriction-test-token"
+        with patch.dict(auth.SESSION_TOKENS, {token: {"user_email": email, "is_logged_in": True}}):
+            res_sched = self.client.get("/api/planner/week", headers={"X-FitSense-Session": token})
         self.assertEqual(res_sched.status_code, 200)
         all_exercises = [ex for d in res_sched.json()["schedule"] for ex in d.get("exercises", [])]
         ex_ids = [ex.get("id") for ex in all_exercises]
@@ -547,6 +589,24 @@ class TestBackendAPI(unittest.TestCase):
         self.assertIn("mood", data)
         self.assertIn("quote", data)
         self.assertIn("<svg", data["svg"])
+
+
+def test_scrum24_streak_preserves_actual_completion_rate(monkeypatch):
+    from backend.routers import progress
+    from backend.schemas import EvaluationSubmitRequest
+
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
+    monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+    workout = progress.record_workout("squat", 49, 60, 7, completion_rate=49)
+    progress.submit_evaluation(
+        EvaluationSubmitRequest(session_id=workout["id"], completion_rate=100, rpe=7, auto_apply=False)
+    )
+    assert progress.WORKOUT_HISTORY[0]["completion_rate"] == 49
+    assert progress.get_stats()["current_streak_days"] == 0
+
+    progress.record_workout("squat", 50, 60, 7, completion_rate=50)
+    assert progress.get_stats()["current_streak_days"] == 1
 
 
 if __name__ == "__main__":

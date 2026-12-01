@@ -64,7 +64,7 @@ export const PlannerView = {
     container.innerHTML = `
       <div class="view-header">
         <div class="view-title-group">
-          <h2>📅 Kế hoạch Tuần & Trợ lý AI</h2>
+          <h2>📅 Kế hoạch Tuần & Trợ lý AI <span class="badge badge-primary" style="font-size: 0.82rem; vertical-align: middle; margin-left: 0.5rem; font-weight: 600;">Tuần ${this.scheduleData.week_number || 1}</span></h2>
           <p>Lịch phân bổ nhóm cơ tối ưu phục hồi sinh học và rèn luyện Calisthenics chuẩn khoa học.</p>
         </div>
         <div class="planner-toolbar">
@@ -82,6 +82,9 @@ export const PlannerView = {
           </select>
           <button class="btn btn-primary" id="btn-generate-ai" title="AI tự động phân tích và tạo lịch tập tối ưu">
             🤖 Tạo lịch bằng AI
+          </button>
+          <button class="btn btn-emerald" id="btn-next-week" title="Xoay chuyển giáo án và bước sang tuần mới (tránh xung đột nhóm cơ)">
+            🗓️ Sang tuần mới (Tuần ${(this.scheduleData.week_number || 1) + 1})
           </button>
           <button class="btn btn-outline" id="btn-reset-planner" title="Khôi phục về giáo án chuẩn ban đầu">
             🔄 Đặt lại mẫu
@@ -137,7 +140,7 @@ export const PlannerView = {
               ${activeDay.focus}
             </div>
           </div>
-          ${activeDay.is_rest 
+          ${activeDay.exercises?.some(ex => ex.paused) ? `<span class="badge">⚠️ Có bài tạm ngừng; hãy đổi bài trước khi tập.</span>` : activeDay.is_rest
             ? `<span class="badge badge-beginner" style="font-size: 0.9rem; padding: 0.4rem 0.9rem;">🛌 Nghỉ ngơi hồi phục (Rest Day)</span>`
             : (isTodayActive 
                 ? `<button class="btn btn-emerald btn-sm" id="btn-start-day-workout">🚀 Bắt đầu tập buổi hôm nay (${activeDay.day})</button>`
@@ -166,7 +169,7 @@ export const PlannerView = {
               <div class="planner-ex-card">
                 <div class="ex-card-top">
                   <div>
-                    <div class="ex-card-title">${ex.name}</div>
+                    <div class="ex-card-title">${ex.name}${ex.paused ? " – Tạm ngừng" : ""}</div>
                     <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.2rem;">
                       Thiết bị: ${ex.equipment || "Bodyweight"}
                     </div>
@@ -192,7 +195,7 @@ export const PlannerView = {
                   <button class="btn btn-outline btn-sm btn-swap-exercise" data-ex-index="${exIdx}" ${ex.id ? "" : "disabled"}>
                     🔄 Đổi bài tập
                   </button>
-                  <button class="btn btn-primary btn-sm btn-start-planner-ex" data-ex-index="${exIdx}" ${ex.id ? "" : 'disabled title="Chọn bài có trong thư viện để mở HUD"'}>
+                  <button class="btn btn-primary btn-sm btn-start-planner-ex" data-ex-index="${exIdx}" ${ex.id && !activeDay.exercises.some(item => item.paused) ? "" : 'disabled title="Buổi tập có bài tạm ngừng hoặc bài không có trong thư viện"'}>
                     ▶️ Tập bài này
                   </button>
                 </div>
@@ -313,6 +316,9 @@ export const PlannerView = {
       try {
         const result = await API.planner.generate(this.generationGoal || undefined);
         Toast.success(result.message || "Tạo lịch tập thành công!");
+        document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+          detail: {message: result.message || "Đã tạo lịch tập mới."},
+        }));
         this.scheduleData = await API.planner.getWeek();
         this.renderContent();
       } catch (e) {
@@ -338,10 +344,39 @@ export const PlannerView = {
         try {
           await API.planner.reset();
           Toast.info("Đã đặt lại lịch tập tuần.");
+          document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+            detail: {message: "Đã đặt lại lịch tập tuần."},
+          }));
           this.scheduleData = await API.planner.getWeek();
           this.renderContent();
         } catch (e) {
           Toast.error(e.message);
+        }
+      }
+    });
+
+    // Advance to next week button
+    container.querySelector("#btn-next-week")?.addEventListener("click", async () => {
+      const currentWeek = this.scheduleData?.week_number || 1;
+      const nextWeek = currentWeek + 1;
+      const confirmed = await showConfirmModal({
+        title: `Bước Sang Tuần Mới (Tuần ${nextWeek})`,
+        subtitle: "Xoay chuyển nhóm cơ & Tránh xung đột",
+        icon: "🗓️",
+        message: `Hệ thống sẽ tự động xoay chuyển thứ tự các nhóm cơ (Split Rotation) cho Tuần ${nextWeek} nhằm giúp các nhóm cơ tập cuối tuần trước có đủ 48h-72h phục hồi, triệt tiêu 100% xung đột cơ bắp giữa cuối tuần và đầu tuần. Bạn có muốn chuyển sang tuần mới ngay?`,
+        confirmText: `Bắt đầu Tuần ${nextWeek}`,
+        cancelText: "Hủy bỏ",
+        confirmClass: "btn btn-emerald",
+      });
+      if (confirmed) {
+        try {
+          const res = await API.planner.nextWeek();
+          Toast.success(res.message || `🎉 Đã chuyển sang Tuần ${nextWeek} thành công!`);
+          this.scheduleData = await API.planner.getWeek();
+          this.activeDayIndex = 0;
+          this.renderContent();
+        } catch (e) {
+          Toast.error("Lỗi chuyển tuần: " + e.message);
         }
       }
     });
@@ -404,6 +439,9 @@ export const PlannerView = {
           const content = e.target.result;
           const res = await API.planner.upload(content, file.name);
           Toast.success(res.message);
+          document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+            detail: {message: res.message || "Đã nạp giáo án mới."},
+          }));
           this.scheduleData = await API.planner.getWeek();
           this.renderContent();
         } catch (err) {
@@ -527,6 +565,9 @@ export const PlannerView = {
       try {
         const res = await API.planner.updateDay(activeDay.day, focus, isRest, exercises);
         Toast.success(res.message);
+        document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+          detail: {message: res.message || "Đã cập nhật giáo án tập luyện."},
+        }));
         this.scheduleData = await API.planner.getWeek();
         this.renderContent();
       } catch (err) {
@@ -599,6 +640,9 @@ export const PlannerView = {
         const res = await API.planner.startDayWorkout(activeDay.day, true);
         if (res.rearranged) {
           Toast.success(`✨ ${res.message}`);
+          document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+            detail: {message: res.message || "Đã đổi lịch tập xong rồi nhé!"},
+          }));
           this.scheduleData = await API.planner.getWeek();
           const newTodayIdx = this.scheduleData.schedule.findIndex(d => d.day.toLowerCase() === todayName.toLowerCase());
           if (newTodayIdx !== -1) this.activeDayIndex = newTodayIdx;
@@ -649,6 +693,9 @@ export const PlannerView = {
             if (res.rearranged) {
               workoutDay = todayName;
               Toast.success(`✨ ${res.message}`);
+              document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+                detail: {message: res.message || "Đã đổi lịch tập xong rồi nhé!"},
+              }));
               this.scheduleData = await API.planner.getWeek();
               const newTodayIdx = this.scheduleData.schedule.findIndex(d => d.day.toLowerCase() === todayName.toLowerCase());
               if (newTodayIdx !== -1) this.activeDayIndex = newTodayIdx;
@@ -734,6 +781,9 @@ export const PlannerView = {
           try {
             const res = await API.planner.swap(d, c, n, index);
             Toast.success(res.message);
+            document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+              detail: {message: res.message || "Đã đổi bài tập trong giáo án."},
+            }));
             modalBackdrop.classList.remove("active");
             this.scheduleData = await API.planner.getWeek();
             this.renderContent();
