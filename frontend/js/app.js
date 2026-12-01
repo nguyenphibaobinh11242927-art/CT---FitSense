@@ -49,6 +49,10 @@ class FitSenseApp {
 
     // Initialize Capybara AI Chat Component (SCRUM-31)
     CapybaraChat.init();
+    document.addEventListener("capy:plan-updated", () => {
+      PlannerView.scheduleData = null;
+      if (this.currentView === "planner") void PlannerView.render(true);
+    });
 
     // Global helper methods for cross-view navigation
     window.navigateTo = (viewName, forceRefresh = false) => this.switchView(viewName, true, forceRefresh);

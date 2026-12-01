@@ -1,10 +1,12 @@
 """Workout Progress, History, and Muscle Recovery Heatmap Router."""
 
+from copy import deepcopy
 from datetime import date, datetime, timedelta
 from typing import Any, Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from backend.weekly_action_storage import synchronized_plan
 from backend.schemas import EvaluationSubmitRequest
 from src.progress_analytics import (
     build_progress_analytics,
@@ -572,7 +574,8 @@ def _apply_rep_adjustment(curr_reps: Any, strategy: str, multiplier: float) -> A
 
 
 @router.post("/evaluate")
-def submit_evaluation(payload: EvaluationSubmitRequest):
+@synchronized_plan
+def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None):
     global HAS_WORKED_OUT_TODAY
     if payload.session_id == "none":
         raise HTTPException(
@@ -714,10 +717,12 @@ def submit_evaluation(payload: EvaluationSubmitRequest):
     has_valid_workout_context = payload.session_id != "none" and (target_w is not None or comp > 0)
     if payload.auto_apply and has_valid_workout_context:
         try:
-            from backend.routers.planner import get_user_schedule
-            from backend.routers.auth import CURRENT_SESSION
-            email = CURRENT_SESSION.get("user_email") or "guest"
-            schedule = get_user_schedule(email)
+            from backend.routers.auth import resolve_authenticated_session
+            from backend.routers.planner import _sync_action_plan, get_user_schedule
+
+            email = resolve_authenticated_session(request)[0] or "guest"
+            current_schedule = get_user_schedule(email)
+            schedule = deepcopy(current_schedule)
             if schedule:
                 base_session_key = payload.session_id or "__adhoc__"
                 apply_key = (
@@ -735,7 +740,7 @@ def submit_evaluation(payload: EvaluationSubmitRequest):
                                 if day_entry.get("is_rest") or day_entry.get("workout_status") == "completed" or day_entry.get("is_completed"):
                                     continue
                                 exs = day_entry.get("exercises", [])
-                                if 0 <= e_idx < len(exs):
+                                if 0 <= e_idx < len(exs) and not exs[e_idx].get("paused"):
                                     exs[e_idx]["reps"] = orig_reps
                 else:
                     if baseline is None:
@@ -744,10 +749,9 @@ def submit_evaluation(payload: EvaluationSubmitRequest):
                             if d.get("is_rest") or d.get("workout_status") == "completed" or d.get("is_completed"):
                                 continue
                             for e_idx, ex in enumerate(d.get("exercises", [])):
-                                if payload.scope == "exercise" and not _exercise_matches_evaluation(ex, payload):
+                                if ex.get("paused") or (payload.scope == "exercise" and not _exercise_matches_evaluation(ex, payload)):
                                     continue
                                 baseline[(d_idx, e_idx)] = ex.get("reps")
-                        AUTO_APPLIED_BASELINES[(email, apply_key)] = baseline
 
                     for d_idx, d in enumerate(schedule):
                         if d.get("is_rest"):
@@ -757,10 +761,16 @@ def submit_evaluation(payload: EvaluationSubmitRequest):
                             continue
                         for e_idx, ex in enumerate(d.get("exercises", [])):
                             # Respect scope: if scope is 'exercise', only adjust the targeted exercise
-                            if payload.scope == "exercise" and not _exercise_matches_evaluation(ex, payload):
+                            if ex.get("paused") or (payload.scope == "exercise" and not _exercise_matches_evaluation(ex, payload)):
                                 continue
                             source_reps = baseline.get((d_idx, e_idx), ex.get("reps"))
                             ex["reps"] = _apply_rep_adjustment(source_reps, strategy, multiplier)
+
+                if schedule != current_schedule:
+                    _sync_action_plan(email, schedule)
+                    current_schedule[:] = schedule
+                if baseline is not None:
+                    AUTO_APPLIED_BASELINES[(email, apply_key)] = baseline
         except Exception:
             pass
     
