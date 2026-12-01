@@ -88,6 +88,37 @@ let poseDetectorInstance = null;
 let poseDetectorPromise = null;
 let cachedModelBytes = null;
 
+function setTextIfChanged(element, value) {
+  if (element && element.textContent !== value) element.textContent = value;
+}
+
+function setStyleIfChanged(element, property, value) {
+  if (element && element.style[property] !== value) element.style[property] = value;
+}
+
+function setClassNameIfChanged(element, value) {
+  if (element && element.className !== value) element.className = value;
+}
+
+function isMobileDevice() {
+  const nav = globalThis.navigator;
+  return /Android|iPhone|iPad|iPod/i.test(nav?.userAgent || "") ||
+    (nav?.platform === "MacIntel" && (nav.maxTouchPoints || 0) > 1);
+}
+
+function getCameraConstraints(mobile = isMobileDevice()) {
+  return {
+    width: { ideal: 640, max: 640 },
+    height: { ideal: 480, max: 480 },
+    frameRate: mobile ? { ideal: 25, max: 30 } : { ideal: 30, min: 25 },
+    facingMode: "user",
+  };
+}
+
+function getPoseInferenceIntervalMs(mobile = isMobileDevice()) {
+  return mobile ? Math.ceil(1000 / 15) : 50;
+}
+
 async function loadModelBuffer() {
   if (cachedModelBytes) return cachedModelBytes;
   try {
@@ -112,36 +143,14 @@ async function loadModelBuffer() {
   return null;
 }
 
-async function createMainThreadDetector(modelBytes) {
-  const { FilesetResolver, PoseLandmarker } = await import("/assets/webcam/vendor/mediapipe/vision_bundle.mjs");
-  const wasmUrl = new URL("/assets/webcam/vendor/mediapipe/wasm", window.location.origin).href;
-  const wasmFiles = await FilesetResolver.forVisionTasks(wasmUrl);
-
-  let detector;
-  try {
-    detector = await PoseLandmarker.createFromOptions(wasmFiles, {
-      baseOptions: { modelAssetBuffer: modelBytes.slice(), delegate: "GPU" },
-      runningMode: "VIDEO",
-      numPoses: 1,
-    });
-  } catch (gpuError) {
-    console.warn("GPU delegate unavailable on the main thread; falling back to CPU:", gpuError);
-    detector = await PoseLandmarker.createFromOptions(wasmFiles, {
-      baseOptions: { modelAssetBuffer: modelBytes.slice() },
-      runningMode: "VIDEO",
-      numPoses: 1,
-    });
-  }
-  return { kind: "main", detector };
-}
-
 async function createWorkerDetector(modelBytes) {
   const worker = new Worker(
-    new URL("../workers/pose_landmarker.worker.js?v=3.0.1", import.meta.url),
+    new URL("../workers/pose_landmarker.worker.js?v=3.0.2", import.meta.url),
     { type: "module", name: "fitsense-pose-landmarker" }
   );
   const modelBuffer = modelBytes.slice().buffer;
   const wasmUrl = new URL("/assets/webcam/vendor/mediapipe/wasm", window.location.origin).href;
+  const forceCPU = isMobileDevice();
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -158,22 +167,19 @@ async function createWorkerDetector(modelBytes) {
       latestResult: null,
       nextFrameId: 0,
       failed: false,
-      fallback: async (reason) => {
+      fallback: (reason) => {
         if (detector.failed) return;
         detector.failed = true;
         detector.pending = false;
         worker.terminate();
-        console.error("Pose worker failed; switching to throttled main-thread inference:", reason);
-        try {
-          const fallback = await createMainThreadDetector(modelBytes);
-          if (poseDetectorInstance === detector) poseDetectorInstance = fallback;
-          const status = document.getElementById("tech-ai-status");
-          if (status) status.textContent = "AI xử lý dự phòng trên luồng giao diện (hiệu năng giảm).";
-        } catch (error) {
-          console.error("Pose inference fallback failed:", error);
-          const status = document.getElementById("tech-ai-status");
-          if (status) status.textContent = "Không khởi tạo được AI Pose. Hãy tải lại trang hoặc kiểm tra trình duyệt.";
+        console.error("Pose worker failed; disabling AI inference to keep the UI responsive:", reason);
+        if (poseDetectorInstance === detector) {
+          poseDetectorInstance = null;
+          poseDetectorPromise = null;
         }
+        const status = document.getElementById("tech-ai-status");
+        const message = "AI Pose Worker gặp lỗi. Camera vẫn hoạt động; hãy chuyển sang chế độ tập thủ công.";
+        if (status && status.textContent !== message) status.textContent = message;
       },
     };
 
@@ -210,7 +216,7 @@ async function createWorkerDetector(modelBytes) {
     };
 
     try {
-      worker.postMessage({ type: "init", modelBuffer, wasmUrl }, [modelBuffer]);
+      worker.postMessage({ type: "init", modelBuffer, wasmUrl, forceCPU }, [modelBuffer]);
     } catch (error) {
       settled = true;
       clearTimeout(initTimer);
@@ -225,26 +231,30 @@ async function getPoseDetector() {
   if (poseDetectorPromise) return poseDetectorPromise;
 
   poseDetectorPromise = (async () => {
+    if (typeof Worker !== "function" ||
+        typeof createImageBitmap !== "function" ||
+        typeof OffscreenCanvas !== "function") {
+      const status = document.getElementById("tech-ai-status");
+      const message = "Trình duyệt chưa hỗ trợ AI Pose trong Worker. Camera vẫn hoạt động; hãy dùng chế độ tập thủ công.";
+      if (status && status.textContent !== message) status.textContent = message;
+      console.warn("Worker pose inference is unsupported; main-thread inference is disabled to avoid blocking the UI.");
+      return null;
+    }
+
     const modelBytes = await loadModelBuffer();
     if (!modelBytes) throw new Error("Could not load pose landmarker model.");
 
-    if (typeof Worker === "function" &&
-        typeof createImageBitmap === "function" &&
-        typeof OffscreenCanvas === "function") {
-      try {
-        poseDetectorInstance = await createWorkerDetector(modelBytes);
-        console.log("⚡ MediaPipe PoseLandmarker initialized in a Worker.");
-        return poseDetectorInstance;
-      } catch (workerError) {
-        console.warn("Pose worker unavailable; falling back to main-thread inference:", workerError);
-      }
+    try {
+      poseDetectorInstance = await createWorkerDetector(modelBytes);
+      console.log("⚡ MediaPipe PoseLandmarker initialized in a Worker.");
+      return poseDetectorInstance;
+    } catch (workerError) {
+      console.error("Pose worker initialization failed; AI inference disabled to keep the UI responsive:", workerError);
+      const status = document.getElementById("tech-ai-status");
+      const message = "Không khởi tạo được AI Pose Worker. Camera vẫn hoạt động; hãy dùng chế độ tập thủ công.";
+      if (status && status.textContent !== message) status.textContent = message;
+      return null;
     }
-
-    poseDetectorInstance = await createMainThreadDetector(modelBytes);
-    console.warn("PoseLandmarker is running on the main thread; browser lacks Worker/OffscreenCanvas support.");
-    const status = document.getElementById("tech-ai-status");
-    if (status) status.textContent = "AI xử lý dự phòng trên luồng giao diện (hiệu năng giảm).";
-    return poseDetectorInstance;
   })();
 
   try {
@@ -317,6 +327,7 @@ export const WorkoutView = {
   stream: null,
   activeVideoUrl: null,
   animationLoopId: null,
+  poseInitTimer: null,
 
   // Technical FPS tracker
   frameCount: 0,
@@ -442,9 +453,16 @@ export const WorkoutView = {
       this.exerciseList = structuredClone(DEFAULT_SESSION_EXERCISES);
     }
 
+    const yieldRenderFrame = () => new Promise((resolve) => {
+      if (document.visibilityState === "hidden" || typeof requestAnimationFrame !== "function") {
+        setTimeout(resolve, 0);
+      } else {
+        requestAnimationFrame(resolve);
+      }
+    });
+
     container.innerHTML = `
       <div class="workout-hud-container">
-        <!-- Top HUD Bar -->
         <div class="hud-topbar">
           <div class="hud-ex-info">
             <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
@@ -458,237 +476,21 @@ export const WorkoutView = {
             </div>
             <span class="hud-ex-target" id="hud-target-text">Mục tiêu: ${this.targetReps} reps${this.holdSeconds ? ` · Giữ ${this.holdSeconds}s mỗi rep` : ""} · Nghỉ ${this.restSeconds}s</span>
           </div>
-
-          <!-- Mode Switcher Pills (Rounded, user-requested names) -->
           <div class="mode-pills-container">
-            <button class="btn btn-mode-pill active" id="btn-mode-camera">
-              Camera Rảnh tay
-            </button>
-            <button class="btn btn-mode-pill" id="btn-mode-manual">
-              Không dùng Camera
-            </button>
+            <button class="btn btn-mode-pill active" id="btn-mode-camera">Camera Rảnh tay</button>
+            <button class="btn btn-mode-pill" id="btn-mode-manual">Không dùng Camera</button>
           </div>
-
           <div class="hud-metrics-row">
-            <div class="hud-metric-box">
-              <span class="label">Thời gian</span>
-              <span class="val" id="hud-timer">00:00</span>
-            </div>
-            <div class="hud-metric-box">
-              <span class="label">Calo ước tính</span>
-              <span class="val" id="hud-calories">0.0 kcal</span>
-            </div>
-            <div class="hud-metric-box">
-              <span class="label">Góc đo</span>
-              <span class="val" id="hud-angle-val">175°</span>
-            </div>
+            <div class="hud-metric-box"><span class="label">Thời gian</span><span class="val" id="hud-timer">00:00</span></div>
+            <div class="hud-metric-box"><span class="label">Calo ước tính</span><span class="val" id="hud-calories">0.0 kcal</span></div>
+            <div class="hud-metric-box"><span class="label">Góc đo</span><span class="val" id="hud-angle-val">175°</span></div>
           </div>
         </div>
-
-        <!-- Main Viewport Grid -->
         <div class="hud-viewport-grid">
-          <!-- Left Column: Stage, Rest Overlay, Tech Metrics & Up Next List -->
-          <div style="display: flex; flex-direction: column; width: 100%;">
+          <div class="hud-main-column" style="display: flex; flex-direction: column; width: 100%;">
             <p id="camera-position-warning" role="status" hidden style="color:var(--accent-amber); padding:0.75rem 1rem;"></p>
-            <!-- Video / Stage Area -->
-            <div class="hud-stage" id="hud-stage">
-              <!-- Raw Video (Hidden, frames drawn onto Canvas with skeleton) -->
-              <video id="hud-video" playsinline muted style="display: none;"></video>
-              <canvas class="hud-canvas-el" id="hud-canvas"></canvas>
-
-              <!-- Cyber HUD Top Overlays -->
-              <div class="hud-overlay-top" id="hud-overlay-top">
-                <div class="hud-live-tag" id="hud-live-tag">
-                  <span class="status-dot" style="background: #fff; width: 6px; height: 6px;"></span>
-                  <span id="hud-live-text">AI VISION READY</span>
-                </div>
-
-                <!-- X Gesture Hold Progress Indicator (Dual-Gesture Control) -->
-                <div class="hud-x-gesture-pill" id="hud-x-indicator" style="display: none;">
-                  <span class="x-pill-icon">🙅</span>
-                  <div class="x-pill-body">
-                    <div class="x-pill-label">
-                      <span>Bắt chéo tay chữ X:</span>
-                      <strong id="x-gesture-time">1.5s</strong>
-                    </div>
-                    <div class="x-pill-bar">
-                      <div class="x-pill-fill" id="x-gesture-fill"></div>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="hud-gesture-badge">
-                  <span>🤖 FSM: <b id="hud-fsm-badge">STATE_UP</b></span>
-                </div>
-              </div>
-
-              <!-- Form Coach Banner (Camera/Video AI mode only, hidden on standby/manual) -->
-              <div class="hud-coach-banner" id="hud-coach-banner" style="display: none;">
-                🎯 Chuẩn bị sẵn sàng: Đứng thẳng trước camera để bắt đầu
-              </div>
-
-              <!-- SCRUM-19: Cyber HUD Rest Timer Overlay (Glassmorphism on Stage) -->
-              <div class="hud-rest-overlay" id="hud-rest-overlay" style="display: none;">
-                <div class="rest-timer-box">
-                  <div class="rest-header">
-                    <span class="rest-badge-pulse">⏱️ ĐỒNG HỒ NGHỈ GIỮA HIỆP (REST TIMER)</span>
-                    <span class="rest-target-label" id="rest-next-info">Chuẩn bị: Hiệp ${this.currentSet + 1}/${this.totalSets} — ${this.exerciseName}</span>
-                  </div>
-
-                  <div class="rest-countdown-display" id="rest-countdown-val">01:00</div>
-
-                  <div class="rest-progress-track">
-                    <div class="rest-progress-fill" id="rest-progress-bar"></div>
-                  </div>
-
-                  <div class="rest-quick-adjust-row">
-                    <button class="btn btn-outline btn-sm rest-adj-btn" id="btn-rest-minus-15" title="Giảm 15 giây nghỉ">-15s</button>
-                    <button class="btn btn-outline btn-sm rest-preset-btn" data-sec="30">30s</button>
-                    <button class="btn btn-outline btn-sm rest-preset-btn" data-sec="45">45s</button>
-                    <button class="btn btn-outline btn-sm rest-preset-btn" data-sec="60">60s</button>
-                    <button class="btn btn-outline btn-sm rest-preset-btn" data-sec="90">90s</button>
-                    <button class="btn btn-outline btn-sm rest-adj-btn" id="btn-rest-plus-15" title="Nghỉ thêm 15 giây">+15s</button>
-                  </div>
-
-                  <div class="rest-actions-row">
-                    <button class="btn btn-emerald btn-skip-rest" id="btn-skip-rest-now">
-                      ⏭️ Vào hiệp ngay
-                    </button>
-                  </div>
-
-                  <div class="rest-tip-note">
-                    💧 <b>Mẹo phục hồi:</b> Hít sâu bằng mũi, thở chậm bằng miệng, uống từng ngụm nước nhỏ.
-                  </div>
-                </div>
-              </div>
-
-              <!-- Stage Standby / Hero Card (Prominent Call to Action) -->
-              <div class="stage-standby-overlay" id="stage-standby">
-                <div class="standby-icon-pulse">
-                  <span style="font-size: 2.5rem;">📹</span>
-                </div>
-                <h3 class="standby-title">Màn hình Giám sát Chuyển động AI (Live Feed)</h3>
-                <p class="standby-desc">
-                  Bật camera trực tiếp hoặc tải file video bài tập lên để AI tự động vẽ khớp, đo góc chuyển động và đếm số rep.
-                </p>
-
-                <!-- Setup Guide: Hướng dẫn vị trí đứng & góc máy chuẩn (Phương án 1 - Yêu cầu 30 & 38) -->
-                <div class="standby-camera-guide">
-                  <div class="camera-guide-item">
-                    <span class="guide-icon">📏</span>
-                    <div class="guide-text">
-                      <strong>Khoảng cách 2.0m – 2.5m</strong>
-                      <small>Đứng lùi lại để camera thấy trọn vẹn từ đầu đến chân</small>
-                    </div>
-                  </div>
-                  <div class="camera-guide-item">
-                    <span class="guide-icon">📐</span>
-                    <div class="guide-text">
-                      <strong>Góc quay nghiêng 45°–90°</strong>
-                      <small>Đặt máy ngang ngực/thắt lưng; xoay nghiêng để thấy rõ khớp</small>
-                    </div>
-                  </div>
-                  <div class="camera-guide-item">
-                    <span class="guide-icon">💡</span>
-                    <div class="guide-text">
-                      <strong>Ánh sáng rõ nét</strong>
-                      <small>Tránh đứng ngược sáng; đảm bảo đủ sáng cho camera</small>
-                    </div>
-                  </div>
-                  <div class="camera-guide-item">
-                    <span class="guide-icon">🙅</span>
-                    <div class="guide-text">
-                      <strong>Cử chỉ chữ X rảnh tay</strong>
-                      <small>Bắt chéo 2 tay trước ngực 1.5s để kết thúc hiệp và nghỉ</small>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="standby-btn-group">
-                  <button class="btn btn-emerald btn-hero-camera" id="btn-hero-camera">
-                    📷 Bật Camera Trực tiếp
-                  </button>
-                  <button class="btn btn-outline btn-hero-upload" id="btn-hero-upload">
-                    📁 Tải lên Video bài tập
-                  </button>
-                </div>
-                <input type="file" id="video-file-input" accept="video/mp4,video/webm,video/ogg,video/quicktime,video/*" style="display: none;" />
-              </div>
-
-              <!-- Manual Workout Panel (No Camera Mode - Isolated and Clean) -->
-              <div class="manual-mode-panel" id="manual-panel">
-                <div class="manual-icon">📝</div>
-                <h3 class="manual-title">Chế độ Không dùng Camera</h3>
-                <div class="manual-meta-row">
-                  <span class="badge badge-primary" id="manual-set-badge">
-                    Hiệp ${this.currentSet}/${this.totalSets}
-                  </span>
-                  <span class="manual-meta-ex-name" id="manual-ex-name-label">
-                    ${this.exerciseName}
-                  </span>
-                </div>
-
-                <div class="manual-card-box">
-                  <div class="manual-reps-label">SỐ REPS HIỆP NÀY</div>
-                  <div id="manual-rep-counter">0</div>
-                  <div id="manual-target-label">Mục tiêu: ${this.targetReps} reps</div>
-                </div>
-
-                <div class="manual-rep-buttons-row">
-                  <button class="btn btn-outline manual-rep-btn" id="btn-manual-rep-minus">➖ 1 Rep</button>
-                  <button class="btn btn-primary manual-rep-btn" id="btn-manual-rep-plus1">➕ 1 Rep</button>
-                  <button class="btn btn-primary manual-rep-btn" id="btn-manual-rep-plus5" style="background: var(--accent-emerald); border-color: var(--accent-emerald);">➕ 5 Reps</button>
-                  <button class="btn btn-outline manual-rep-btn" id="btn-manual-rep-reset">🔄 Reset</button>
-                </div>
-
-                <div class="manual-actions-row">
-                  <button class="btn btn-emerald manual-action-btn" id="btn-manual-finish-set">
-                    ✅ Hoàn thành hiệp
-                  </button>
-                  <button class="btn btn-outline manual-action-btn" id="btn-manual-trigger-rest">
-                    ⏱️ Bật nghỉ (${this.restDurationSec}s)
-                  </button>
-                  <button class="btn btn-outline manual-action-btn" id="btn-manual-finish-workout">
-                    🏁 Kết thúc buổi tập
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <!-- Live Technical Metrics Bar (Exact matching the Old Web format) -->
-            <div class="hud-tech-metrics-panel" id="hud-tech-metrics">
-              <div class="tech-metrics-header">
-                <div style="display: flex; align-items: center; gap: 0.6rem;">
-                  <span style="font-size: 0.95rem;">⚙️</span>
-                  <strong style="font-size: 0.85rem; color: var(--text-primary);">Thông số Kỹ thuật AI Thời gian thực (Live Joints)</strong>
-                  <span class="badge badge-beginner" style="font-size: 0.72rem; padding: 0.15rem 0.55rem;" id="tech-fps-badge">Video: — · AI: —</span>
-                </div>
-                <div style="font-size: 0.82rem; color: var(--accent-cyan); font-weight: 600;" id="tech-ai-status">
-                  Sẵn sàng bật camera hoặc tải video.
-                </div>
-              </div>
-
-              <div class="tech-joints-grid">
-                <div class="joint-reading-card">
-                  <span class="joint-name">💪 Khuỷu trái</span>
-                  <span class="joint-val" id="val-elbow-left">—</span>
-                </div>
-                <div class="joint-reading-card">
-                  <span class="joint-name">💪 Khuỷu phải</span>
-                  <span class="joint-val" id="val-elbow-right">—</span>
-                </div>
-                <div class="joint-reading-card">
-                  <span class="joint-name">🦵 Gối trái</span>
-                  <span class="joint-val" id="val-knee-left">—</span>
-                </div>
-                <div class="joint-reading-card">
-                  <span class="joint-name">🦵 Gối phải</span>
-                  <span class="joint-val" id="val-knee-right">—</span>
-                </div>
-              </div>
-            </div>
-
-            <!-- SCRUM-19: Up Next List Panel (Danh sách bài tập hôm nay) -->
+            <div class="hud-stage" id="hud-stage"></div>
+            <div class="hud-tech-metrics-panel" id="hud-tech-metrics"></div>
             <div class="hud-up-next-panel" id="hud-up-next-panel">
               <div class="up-next-header">
                 <div style="display: flex; align-items: center; gap: 0.65rem;">
@@ -702,91 +504,175 @@ export const WorkoutView = {
                   Tự động chuyển bài khi xong đủ ${this.totalSets} hiệp
                 </div>
               </div>
-
-              <div class="up-next-list" id="up-next-cards-container">
-                <!-- Dynamically rendered via renderUpNextListUI() -->
-              </div>
+              <div class="up-next-list" id="up-next-cards-container"></div>
             </div>
           </div>
+          <div class="hud-sidebar" id="hud-sidebar"></div>
+        </div>
+      </div>
+    `;
 
-          <!-- Right Column: HUD Sidebar Controls -->
-          <div class="hud-sidebar">
-            <!-- Rep Dial Card -->
-            <div class="rep-dial-card">
-              <div class="rep-circle-wrap">
-                <svg class="rep-circle-svg" viewBox="0 0 160 160">
-                  <defs>
-                    <linearGradient id="cyanEmeraldGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stop-color="#38bdf8" />
-                      <stop offset="100%" stop-color="#4ade80" />
-                    </linearGradient>
-                  </defs>
-                  <circle class="rep-circle-bg" cx="80" cy="80" r="70" />
-                  <circle class="rep-circle-progress" id="rep-progress-circle" cx="80" cy="80" r="70" />
-                </svg>
-                <div class="rep-counter-number">
-                  <span class="rep-num" id="hud-rep-count">0</span>
-                  <span class="rep-label">/ ${this.targetReps} REPS</span>
-                </div>
-              </div>
-
-              <!-- Depth Progress Bar -->
-              <div class="angle-depth-meter">
-                <div class="angle-row">
-                  <span>Độ sâu bài tập</span>
-                  <strong id="hud-depth-percent">0%</strong>
-                </div>
-                <div class="depth-bar-bg">
-                  <div class="depth-bar-fill" id="hud-depth-bar"></div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Actions Card -->
-            <div class="hud-actions-card">
-              <!-- Primary Action: Finish set & Trigger Rest Timer -->
-              <button class="btn btn-emerald" id="btn-sidebar-finish-set" style="font-weight: 800; padding: 0.85rem 1rem; box-shadow: 0 0 16px rgba(74, 222, 128, 0.3);">
-                ✅ Hoàn thành hiệp
-              </button>
-
-              <button class="btn btn-outline" id="btn-sidebar-trigger-rest" style="font-weight: 700;">
-                ⏱️ Bật đồng hồ nghỉ (${this.restDurationSec}s)
-              </button>
-
-              <button class="btn ${this.isWorkingOut ? "btn-outline" : "btn-emerald"}" id="btn-toggle-workout" style="font-weight: 700;">
-                ${this.isWorkingOut ? "⏸️ Tạm dừng tập" : this.sessionStartTime ? "▶️ Tiếp tục tập" : "▶️ Bắt đầu tập"}
-              </button>
-
-              <div class="hud-actions-row">
-                <button class="btn btn-outline" style="flex: 1; font-weight: 700;" id="btn-toggle-camera">
-                  📷 Bật Camera
-                </button>
-                <button class="btn btn-outline" style="flex: 1; font-weight: 700;" id="btn-sidebar-upload-video">
-                  📁 Tải Video
-                </button>
-              </div>
-
-              <button type="button" class="voice-coach-toggle" id="btn-toggle-voice" aria-pressed="false">
-                <span style="font-weight: 600;"><span id="voice-toggle-icon" aria-hidden="true">🔇</span> HLV Giọng nói Tiếng Việt</span>
-                <span class="badge" id="voice-status-tag">TẮT</span>
-              </button>
-              <small id="voice-playback-status" role="status"></small>
-              <button type="button" class="voice-coach-toggle" id="btn-toggle-voice-commands" aria-pressed="false" aria-describedby="voice-commands-status">
-                <span>🎙️ Khẩu lệnh</span>
-                <span class="badge" id="voice-commands-tag">TẮT</span>
-              </button>
-              <small id="voice-commands-status" role="status"></small>
-              <small id="voice-commands-feedback" aria-live="polite"></small>
-
-              <button class="btn btn-primary" id="btn-finish-workout" style="margin-top: 0.5rem; font-weight: 700;">
-                🏁 Hoàn thành buổi tập
-              </button>
-              <button class="btn btn-outline" id="btn-abandon-workout" style="margin-top: 0.5rem;">
-                Bỏ dở buổi tập
-              </button>
-            </div>
+    await yieldRenderFrame();
+    const stage = container.querySelector("#hud-stage");
+    stage.innerHTML = `
+      <video id="hud-video" playsinline muted style="display: none;"></video>
+      <canvas class="hud-canvas-el" id="hud-canvas"></canvas>
+      <div class="hud-overlay-top" id="hud-overlay-top">
+        <div class="hud-live-tag" id="hud-live-tag">
+          <span class="status-dot" style="background: #fff; width: 6px; height: 6px;"></span>
+          <span id="hud-live-text">AI VISION READY</span>
+        </div>
+        <div class="hud-x-gesture-pill" id="hud-x-indicator" style="display: none;">
+          <span class="x-pill-icon">🙅</span>
+          <div class="x-pill-body">
+            <div class="x-pill-label"><span>Bắt chéo tay chữ X:</span><strong id="x-gesture-time">1.5s</strong></div>
+            <div class="x-pill-bar"><div class="x-pill-fill" id="x-gesture-fill"></div></div>
           </div>
         </div>
+        <div class="hud-gesture-badge"><span>🤖 FSM: <b id="hud-fsm-badge">STATE_UP</b></span></div>
+      </div>
+      <div class="hud-coach-banner" id="hud-coach-banner" style="display: none;">
+        🎯 Chuẩn bị sẵn sàng: Đứng thẳng trước camera để bắt đầu
+      </div>
+      <div class="hud-rest-overlay" id="hud-rest-overlay" style="display: none;">
+        <div class="rest-timer-box">
+          <div class="rest-header">
+            <span class="rest-badge-pulse">⏱️ ĐỒNG HỒ NGHỈ GIỮA HIỆP (REST TIMER)</span>
+            <span class="rest-target-label" id="rest-next-info">Chuẩn bị: Hiệp ${this.currentSet + 1}/${this.totalSets} — ${this.exerciseName}</span>
+          </div>
+          <div class="rest-countdown-display" id="rest-countdown-val">01:00</div>
+          <div class="rest-progress-track"><div class="rest-progress-fill" id="rest-progress-bar"></div></div>
+          <div class="rest-quick-adjust-row">
+            <button class="btn btn-outline btn-sm rest-adj-btn" id="btn-rest-minus-15" title="Giảm 15 giây nghỉ">-15s</button>
+            <button class="btn btn-outline btn-sm rest-preset-btn" data-sec="30">30s</button>
+            <button class="btn btn-outline btn-sm rest-preset-btn" data-sec="45">45s</button>
+            <button class="btn btn-outline btn-sm rest-preset-btn" data-sec="60">60s</button>
+            <button class="btn btn-outline btn-sm rest-preset-btn" data-sec="90">90s</button>
+            <button class="btn btn-outline btn-sm rest-adj-btn" id="btn-rest-plus-15" title="Nghỉ thêm 15 giây">+15s</button>
+          </div>
+          <div class="rest-actions-row"><button class="btn btn-emerald btn-skip-rest" id="btn-skip-rest-now">⏭️ Vào hiệp ngay</button></div>
+          <div class="rest-tip-note">💧 <b>Mẹo phục hồi:</b> Hít sâu bằng mũi, thở chậm bằng miệng, uống từng ngụm nước nhỏ.</div>
+        </div>
+      </div>
+    `;
+
+    await yieldRenderFrame();
+    stage.insertAdjacentHTML("beforeend", `
+      <div class="stage-standby-overlay" id="stage-standby">
+        <div class="standby-icon-pulse"><span style="font-size: 2.5rem;">📹</span></div>
+        <h3 class="standby-title">Màn hình Giám sát Chuyển động AI (Live Feed)</h3>
+        <p class="standby-desc">
+          Bật camera trực tiếp hoặc tải file video bài tập lên để AI tự động vẽ khớp, đo góc chuyển động và đếm số rep.
+        </p>
+        <div class="standby-camera-guide">
+          <div class="camera-guide-item"><span class="guide-icon">📏</span><div class="guide-text"><strong>Khoảng cách 2.0m – 2.5m</strong><small>Đứng lùi lại để camera thấy trọn vẹn từ đầu đến chân</small></div></div>
+          <div class="camera-guide-item"><span class="guide-icon">📐</span><div class="guide-text"><strong>Góc quay nghiêng 45°–90°</strong><small>Đặt máy ngang ngực/thắt lưng; xoay nghiêng để thấy rõ khớp</small></div></div>
+          <div class="camera-guide-item"><span class="guide-icon">💡</span><div class="guide-text"><strong>Ánh sáng rõ nét</strong><small>Tránh đứng ngược sáng; đảm bảo đủ sáng cho camera</small></div></div>
+          <div class="camera-guide-item"><span class="guide-icon">🙅</span><div class="guide-text"><strong>Cử chỉ chữ X rảnh tay</strong><small>Bắt chéo 2 tay trước ngực 1.5s để kết thúc hiệp và nghỉ</small></div></div>
+        </div>
+        <div class="standby-btn-group">
+          <button class="btn btn-emerald btn-hero-camera" id="btn-hero-camera">📷 Bật Camera Trực tiếp</button>
+          <button class="btn btn-outline btn-hero-upload" id="btn-hero-upload">📁 Tải lên Video bài tập</button>
+        </div>
+        <input type="file" id="video-file-input" accept="video/mp4,video/webm,video/ogg,video/quicktime,video/*" style="display: none;" />
+      </div>
+    `);
+
+    await yieldRenderFrame();
+    stage.insertAdjacentHTML("beforeend", `
+      <div class="manual-mode-panel" id="manual-panel">
+        <div class="manual-icon">📝</div>
+        <h3 class="manual-title">Chế độ Không dùng Camera</h3>
+        <div class="manual-meta-row">
+          <span class="badge badge-primary" id="manual-set-badge">Hiệp ${this.currentSet}/${this.totalSets}</span>
+          <span class="manual-meta-ex-name" id="manual-ex-name-label">${this.exerciseName}</span>
+        </div>
+        <div class="manual-card-box">
+          <div class="manual-reps-label">SỐ REPS HIỆP NÀY</div>
+          <div id="manual-rep-counter">0</div>
+          <div id="manual-target-label">Mục tiêu: ${this.targetReps} reps</div>
+        </div>
+        <div class="manual-rep-buttons-row">
+          <button class="btn btn-outline manual-rep-btn" id="btn-manual-rep-minus">➖ 1 Rep</button>
+          <button class="btn btn-primary manual-rep-btn" id="btn-manual-rep-plus1">➕ 1 Rep</button>
+          <button class="btn btn-primary manual-rep-btn" id="btn-manual-rep-plus5" style="background: var(--accent-emerald); border-color: var(--accent-emerald);">➕ 5 Reps</button>
+          <button class="btn btn-outline manual-rep-btn" id="btn-manual-rep-reset">🔄 Reset</button>
+        </div>
+        <div class="manual-actions-row">
+          <button class="btn btn-emerald manual-action-btn" id="btn-manual-finish-set">✅ Hoàn thành hiệp</button>
+          <button class="btn btn-outline manual-action-btn" id="btn-manual-trigger-rest">⏱️ Bật nghỉ (${this.restDurationSec}s)</button>
+          <button class="btn btn-outline manual-action-btn" id="btn-manual-finish-workout">🏁 Kết thúc buổi tập</button>
+        </div>
+      </div>
+    `);
+
+    await yieldRenderFrame();
+    container.querySelector("#hud-tech-metrics").innerHTML = `
+      <div class="tech-metrics-header">
+        <div style="display: flex; align-items: center; gap: 0.6rem;">
+          <span style="font-size: 0.95rem;">⚙️</span>
+          <strong style="font-size: 0.85rem; color: var(--text-primary);">Thông số Kỹ thuật AI Thời gian thực (Live Joints)</strong>
+          <span class="badge badge-beginner" style="font-size: 0.72rem; padding: 0.15rem 0.55rem;" id="tech-fps-badge">Video: — · AI: —</span>
+        </div>
+        <div style="font-size: 0.82rem; color: var(--accent-cyan); font-weight: 600;" id="tech-ai-status">
+          Sẵn sàng bật camera hoặc tải video.
+        </div>
+      </div>
+      <div class="tech-joints-grid">
+        <div class="joint-reading-card"><span class="joint-name">💪 Khuỷu trái</span><span class="joint-val" id="val-elbow-left">—</span></div>
+        <div class="joint-reading-card"><span class="joint-name">💪 Khuỷu phải</span><span class="joint-val" id="val-elbow-right">—</span></div>
+        <div class="joint-reading-card"><span class="joint-name">🦵 Gối trái</span><span class="joint-val" id="val-knee-left">—</span></div>
+        <div class="joint-reading-card"><span class="joint-name">🦵 Gối phải</span><span class="joint-val" id="val-knee-right">—</span></div>
+      </div>
+    `;
+
+    await yieldRenderFrame();
+    container.querySelector("#hud-sidebar").innerHTML = `
+      <div class="rep-dial-card">
+        <div class="rep-circle-wrap">
+          <svg class="rep-circle-svg" viewBox="0 0 160 160">
+            <defs>
+              <linearGradient id="cyanEmeraldGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#38bdf8" />
+                <stop offset="100%" stop-color="#4ade80" />
+              </linearGradient>
+            </defs>
+            <circle class="rep-circle-bg" cx="80" cy="80" r="70" />
+            <circle class="rep-circle-progress" id="rep-progress-circle" cx="80" cy="80" r="70" />
+          </svg>
+          <div class="rep-counter-number">
+            <span class="rep-num" id="hud-rep-count">0</span>
+            <span class="rep-label">/ ${this.targetReps} REPS</span>
+          </div>
+        </div>
+        <div class="angle-depth-meter">
+          <div class="angle-row"><span>Độ sâu bài tập</span><strong id="hud-depth-percent">0%</strong></div>
+          <div class="depth-bar-bg"><div class="depth-bar-fill" id="hud-depth-bar"></div></div>
+        </div>
+      </div>
+      <div class="hud-actions-card">
+        <button class="btn btn-emerald" id="btn-sidebar-finish-set" style="font-weight: 800; padding: 0.85rem 1rem; box-shadow: 0 0 16px rgba(74, 222, 128, 0.3);">✅ Hoàn thành hiệp</button>
+        <button class="btn btn-outline" id="btn-sidebar-trigger-rest" style="font-weight: 700;">⏱️ Bật đồng hồ nghỉ (${this.restDurationSec}s)</button>
+        <button class="btn ${this.isWorkingOut ? "btn-outline" : "btn-emerald"}" id="btn-toggle-workout" style="font-weight: 700;">
+          ${this.isWorkingOut ? "⏸️ Tạm dừng tập" : this.sessionStartTime ? "▶️ Tiếp tục tập" : "▶️ Bắt đầu tập"}
+        </button>
+        <div class="hud-actions-row">
+          <button class="btn btn-outline" style="flex: 1; font-weight: 700;" id="btn-toggle-camera">📷 Bật Camera</button>
+          <button class="btn btn-outline" style="flex: 1; font-weight: 700;" id="btn-sidebar-upload-video">📁 Tải Video</button>
+        </div>
+        <button type="button" class="voice-coach-toggle" id="btn-toggle-voice" aria-pressed="false">
+          <span style="font-weight: 600;"><span id="voice-toggle-icon" aria-hidden="true">🔇</span> HLV Giọng nói Tiếng Việt</span>
+          <span class="badge" id="voice-status-tag">TẮT</span>
+        </button>
+        <small id="voice-playback-status" role="status"></small>
+        <button type="button" class="voice-coach-toggle" id="btn-toggle-voice-commands" aria-pressed="false" aria-describedby="voice-commands-status">
+          <span>🎙️ Khẩu lệnh</span>
+          <span class="badge" id="voice-commands-tag">TẮT</span>
+        </button>
+        <small id="voice-commands-status" role="status"></small>
+        <small id="voice-commands-feedback" aria-live="polite"></small>
+        <button class="btn btn-primary" id="btn-finish-workout" style="margin-top: 0.5rem; font-weight: 700;">🏁 Hoàn thành buổi tập</button>
+        <button class="btn btn-outline" id="btn-abandon-workout" style="margin-top: 0.5rem;">Bỏ dở buổi tập</button>
       </div>
     `;
 
@@ -1615,12 +1501,7 @@ export const WorkoutView = {
     try {
       const generation = this.poseEpoch;
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          width: { ideal: 640 },
-          height: { ideal: 480 },
-          frameRate: { ideal: 30, min: 25 },
-          facingMode: "user",
-        },
+        video: getCameraConstraints(),
         audio: false,
       });
       if (this.workoutMode !== "ai" || this.poseEpoch !== generation) {
@@ -1656,7 +1537,7 @@ export const WorkoutView = {
         this.stopVideoSource();
         return;
       }
-      this.startFrameAnalysisLoop();
+      this.startFrameAnalysisLoop(500);
       Toast.success("Đã bật Camera thành công! AI đang quét khung xương khớp...");
       this.speak("Đã kết nối camera. Hãy lùi lại để AI nhận diện tư thế.");
     } catch (err) {
@@ -1721,12 +1602,16 @@ export const WorkoutView = {
       this.stopVideoSource();
       return;
     }
-    this.startFrameAnalysisLoop();
+    this.startFrameAnalysisLoop(500);
     Toast.success(`Đã tải video: ${file.name}. AI bắt đầu phân tích từng khung hình!`);
     this.speak(`Đã tải video bài tập. AI đang theo dõi chuyển động.`);
   },
 
   stopVideoSource() {
+    if (this.poseInitTimer !== null) {
+      clearTimeout(this.poseInitTimer);
+      this.poseInitTimer = null;
+    }
     this.positionMonitor?.reset();
     if (this.videoSourceType !== "none") this.resetPoseFeedback();
     if (this.stream) {
@@ -1798,8 +1683,9 @@ export const WorkoutView = {
     });
   },
 
-  startFrameAnalysisLoop() {
+  startFrameAnalysisLoop(inferenceDelayMs = 0) {
     cancelAnimationFrame(this.animationLoopId);
+    if (this.poseInitTimer !== null) clearTimeout(this.poseInitTimer);
 
     let lastDispatchTime = 0;
     const DISPATCH_INTERVAL_MS = 120; // Throttled calls to backend FSM
@@ -1807,7 +1693,7 @@ export const WorkoutView = {
     this.lastFpsTime = performance.now();
     let inferenceFrameCount = 0;
 
-    const INFERENCE_INTERVAL_MS = 50;
+    const INFERENCE_INTERVAL_MS = getPoseInferenceIntervalMs();
     let cachedPose = null;
     let cachedPoints = [];
     let cachedAngles = null;
@@ -1820,12 +1706,31 @@ export const WorkoutView = {
     let trackingLossSent = false;
     const fpsBadge = document.getElementById("tech-fps-badge");
     const cameraModeButton = document.getElementById("btn-mode-camera");
+    const ui = {
+      status: document.getElementById("tech-ai-status"),
+      coachBanner: document.getElementById("hud-coach-banner"),
+      xIndicator: document.getElementById("hud-x-indicator"),
+      xFill: document.getElementById("x-gesture-fill"),
+      xTime: document.getElementById("x-gesture-time"),
+      elbowLeft: document.getElementById("val-elbow-left"),
+      elbowRight: document.getElementById("val-elbow-right"),
+      kneeLeft: document.getElementById("val-knee-left"),
+      kneeRight: document.getElementById("val-knee-right"),
+    };
 
-    getPoseDetector().catch((error) => {
-      console.error("PoseLandmarker initialization failed:", error);
-      const status = document.getElementById("tech-ai-status");
-      if (status) status.textContent = "Không khởi tạo được AI Pose. Hãy tải lại trang hoặc kiểm tra trình duyệt.";
-    });
+    const initializePoseDetector = () => {
+      this.poseInitTimer = null;
+      getPoseDetector().catch((error) => {
+        console.error("PoseLandmarker initialization failed:", error);
+        const status = document.getElementById("tech-ai-status");
+        if (status) status.textContent = "Không khởi tạo được AI Pose. Hãy tải lại trang hoặc kiểm tra trình duyệt.";
+      });
+    };
+    if (inferenceDelayMs > 0) {
+      this.poseInitTimer = setTimeout(initializePoseDetector, inferenceDelayMs);
+    } else {
+      initializePoseDetector();
+    }
 
     const sendTrackedAngle = (angle, now, landmarkType) => {
       if (angle === null) {
@@ -1878,7 +1783,7 @@ export const WorkoutView = {
         // Count rendered source frames separately from completed AI inferences.
         this.frameCount++;
 
-        // Inference is capped at 20 FPS and transferred to a Worker where supported.
+        // Inference is capped at 20 FPS on desktop and 15 FPS on mobile.
         const detector = poseDetectorInstance;
         let poseResult = null;
         let hasPoseResult = false;
@@ -1921,15 +1826,6 @@ export const WorkoutView = {
               void detector.fallback(error);
             });
           }
-        } else if (detector?.kind === "main" && now - lastInferenceAt >= INFERENCE_INTERVAL_MS) {
-          lastInferenceAt = now;
-          try {
-            poseResult = detector.detector.detectForVideo(v, now)?.landmarks?.[0] || null;
-            hasPoseResult = true;
-          } catch (error) {
-            console.error("Main-thread pose inference failed:", error);
-            sendTrackedAngle(null, now, "knee");
-          }
         }
 
         if (hasPoseResult) {
@@ -1951,7 +1847,7 @@ export const WorkoutView = {
             } else {
               cachedPoints = newPoints;
             }
-            cachedAngles = this.updateTechnicalMetrics(cachedPoints);
+            cachedAngles = this.updateTechnicalMetrics(cachedPoints, ui);
             cachedDetectedAngle = this.measureTrackedAngle(pose, w, h, usesElbowAngle(this.exerciseId));
           } else {
             cachedPose = null;
@@ -1967,7 +1863,7 @@ export const WorkoutView = {
             if (cachedPose && cachedPoints.length >= 29) {
               const points = cachedPoints;
               const pose = cachedPose;
-              const angles = cachedAngles || this.updateTechnicalMetrics(points);
+              const angles = cachedAngles;
 
               // Draw interactive skeleton bones (Left: Cyan #38bdf8, Right: Orange #fb923c, Center: Lime #4ade80)
               ctx.lineWidth = 3;
@@ -2012,10 +1908,10 @@ export const WorkoutView = {
               const detectedAngle = cachedDetectedAngle;
 
               // Evaluate real-time positioning: too_close or bad_angle (SCRUM-19 Smart Warnings)
-              const isPositionValid = this.evaluatePosePositioning(pose, points, w, h, isUpper, angles, detectedAngle, now);
+              const isPositionValid = this.evaluatePosePositioning(pose, points, w, h, isUpper, angles, detectedAngle, now, ui);
 
               // Check Dual-Gesture: Crossed Wrists 'X' to finish set & start rest timer
-              this.checkXGesture(points, now);
+              this.checkXGesture(points, now, ui);
 
               // Draw joint angle text overlay right on active joint
               const activeJoint = isUpper ? (points[13] || points[14]) : (points[25] || points[26]);
@@ -2040,11 +1936,11 @@ export const WorkoutView = {
               }
 
             } else if (hasPoseResult) {
-              this.evaluatePosePositioning(null, [], w, h, false, null, null, now);
+              this.evaluatePosePositioning(null, [], w, h, false, null, null, now, ui);
               if (this.videoSourceType === "camera" && cameraModeButton?.classList.contains("active")) {
                 this.positionMonitor?.update(null, this.exerciseId, w, h, now);
               }
-              this.resetXGesture();
+              this.resetXGesture(ui);
             }
           } catch (detErr) {
             console.error("Pose overlay update failed:", detErr);
@@ -2057,7 +1953,7 @@ export const WorkoutView = {
       if (fpsElapsed >= 1000) {
         const videoFps = (this.frameCount * 1000 / fpsElapsed).toFixed(1);
         const inferenceFps = (inferenceFrameCount * 1000 / fpsElapsed).toFixed(1);
-        if (fpsBadge) fpsBadge.textContent = `Video: ${videoFps} FPS · AI: ${inferenceFps} FPS`;
+        setTextIfChanged(fpsBadge, `Video: ${videoFps} FPS · AI: ${inferenceFps} FPS`);
         this.frameCount = 0;
         inferenceFrameCount = 0;
         this.lastFpsTime = now;
@@ -2085,7 +1981,7 @@ export const WorkoutView = {
   },
 
   // SCRUM-19: Real-time Camera Pose & Standing Position Warnings (Yêu cầu 30 & 38)
-  evaluatePosePositioning(pose, points, w, h, isUpper, angles, detectedAngle, now) {
+  evaluatePosePositioning(pose, points, w, h, isUpper, angles, detectedAngle, now, ui = null) {
     let detectedWarning = null; // null | 'too_close' | 'bad_angle' | 'out_of_frame'
 
     if (!pose || pose.length < 15 || !points || points.length === 0 || (!points[11] && !points[12] && !points[0])) {
@@ -2149,17 +2045,15 @@ export const WorkoutView = {
       }
     }
 
-    const statusEl = document.getElementById("tech-ai-status");
-    const banner = document.getElementById("hud-coach-banner");
+    const statusEl = ui ? ui.status : document.getElementById("tech-ai-status");
+    const banner = ui ? ui.coachBanner : document.getElementById("hud-coach-banner");
 
     if (this.posePositionWarning === "too_close") {
-      if (statusEl) {
-        statusEl.textContent = "⚠️ Bạn đang đứng quá gần: Vui lòng lùi lại 2m–2.5m để thấy rõ từ đầu đến chân.";
-        statusEl.style.color = "var(--accent-amber)";
-      }
+      setTextIfChanged(statusEl, "⚠️ Bạn đang đứng quá gần: Vui lòng lùi lại 2m–2.5m để thấy rõ từ đầu đến chân.");
+      setStyleIfChanged(statusEl, "color", "var(--accent-amber)");
       if (banner) {
-        banner.textContent = "⚠️ Hãy lùi lại 2m–2.5m để camera nhìn rõ toàn thân";
-        banner.className = "hud-coach-banner warn";
+        setTextIfChanged(banner, "⚠️ Hãy lùi lại 2m–2.5m để camera nhìn rõ toàn thân");
+        setClassNameIfChanged(banner, "hud-coach-banner warn");
       }
       // Voice cue with 15s cooldown
       if (now - this.lastSpokenWarningTime > 15000 || this.lastSpokenWarning !== "too_close") {
@@ -2176,13 +2070,11 @@ export const WorkoutView = {
         ? "⚠️ Xoay ngang góc máy để thấy rõ khuỷu tay"
         : "⚠️ Xoay người hơi nghiêng (45°–90°) để thấy rõ khớp gối";
 
-      if (statusEl) {
-        statusEl.textContent = tipText;
-        statusEl.style.color = "var(--accent-amber)";
-      }
+      setTextIfChanged(statusEl, tipText);
+      setStyleIfChanged(statusEl, "color", "var(--accent-amber)");
       if (banner) {
-        banner.textContent = bannerText;
-        banner.className = "hud-coach-banner warn";
+        setTextIfChanged(banner, bannerText);
+        setClassNameIfChanged(banner, "hud-coach-banner warn");
       }
       // Voice cue with 15s cooldown
       if (now - this.lastSpokenWarningTime > 15000 || this.lastSpokenWarning !== "bad_angle") {
@@ -2195,32 +2087,28 @@ export const WorkoutView = {
       }
       return false;
     } else if (this.posePositionWarning === "out_of_frame") {
-      if (statusEl) {
-        statusEl.textContent = "👀 Hãy đứng vào khung hình để camera bắt đầu nhận diện.";
-        statusEl.style.color = "var(--text-muted)";
-      }
+      setTextIfChanged(statusEl, "👀 Hãy đứng vào khung hình để camera bắt đầu nhận diện.");
+      setStyleIfChanged(statusEl, "color", "var(--text-muted)");
       return false;
     } else {
       // Normal state: CÁC KHỚP ĐÃ ĐỦ VÀ CHUẨN XÁC -> KHÔI PHỤC GIAO DIỆN BÌNH THƯỜNG
-      if (statusEl) {
-        statusEl.style.color = "var(--accent-cyan)";
-        const activeAngle = (detectedAngle !== undefined && detectedAngle !== null) ? detectedAngle : null;
-        statusEl.textContent = activeAngle !== null
-          ? `🎯 Đã nhận diện toàn thân · Góc đo rep (${isUpper ? 'Khuỷu tay' : 'Khớp gối'}): ${Math.round(activeAngle)}°`
-          : `🎯 Đã nhận diện toàn thân · Sẵn sàng vào bài tập`;
-      }
+      setStyleIfChanged(statusEl, "color", "var(--accent-cyan)");
+      const activeAngle = (detectedAngle !== undefined && detectedAngle !== null) ? detectedAngle : null;
+      setTextIfChanged(statusEl, activeAngle !== null
+        ? `🎯 Đã nhận diện toàn thân · Góc đo rep (${isUpper ? 'Khuỷu tay' : 'Khớp gối'}): ${Math.round(activeAngle)}°`
+        : "🎯 Đã nhận diện toàn thân · Sẵn sàng vào bài tập");
       if (banner && banner.classList.contains("warn")) {
-        banner.className = "hud-coach-banner";
-        banner.textContent = "🎯 Chuẩn bị sẵn sàng: Đứng thẳng trước camera để bắt đầu";
+        setClassNameIfChanged(banner, "hud-coach-banner");
+        setTextIfChanged(banner, "🎯 Chuẩn bị sẵn sàng: Đứng thẳng trước camera để bắt đầu");
       }
       return true;
     }
   },
 
   // SCRUM-16 & SCRUM-19: Dual Gesture - Crossed Wrists 'X' to finish set & start rest timer
-  checkXGesture(points, now) {
+  checkXGesture(points, now, ui = null) {
     if (!this.isWorkingOut || this.isResting || !points || points.length < 25) {
-      this.resetXGesture();
+      this.resetXGesture(ui);
       return;
     }
 
@@ -2252,9 +2140,9 @@ export const WorkoutView = {
     }
 
     const HOLD_DURATION_MS = 1500; // Hold for 1.5 seconds per spec
-    const indicator = document.getElementById("hud-x-indicator");
-    const fill = document.getElementById("x-gesture-fill");
-    const timeLabel = document.getElementById("x-gesture-time");
+    const indicator = ui ? ui.xIndicator : document.getElementById("hud-x-indicator");
+    const fill = ui ? ui.xFill : document.getElementById("x-gesture-fill");
+    const timeLabel = ui ? ui.xTime : document.getElementById("x-gesture-time");
 
     if (isXActive) {
       if (!this.xGestureStartTime) {
@@ -2264,27 +2152,28 @@ export const WorkoutView = {
       const elapsed = now - this.xGestureStartTime;
       const progress = Math.min(1.0, elapsed / HOLD_DURATION_MS);
       const remainingSec = Math.max(0, ((HOLD_DURATION_MS - elapsed) / 1000)).toFixed(1);
+      const progressPercent = Math.min(100, Math.floor(progress * 25) * 4);
 
-      if (indicator) indicator.style.display = "flex";
-      if (fill) fill.style.width = `${progress * 100}%`;
-      if (timeLabel) timeLabel.textContent = `${remainingSec}s`;
+      setStyleIfChanged(indicator, "display", "flex");
+      setStyleIfChanged(fill, "width", `${progressPercent}%`);
+      setTextIfChanged(timeLabel, `${remainingSec}s`);
 
       if (elapsed >= HOLD_DURATION_MS && !this.xGestureTriggered) {
         this.xGestureTriggered = true;
-        this.resetXGesture();
+        this.resetXGesture(ui);
         this.triggerXGestureComplete();
       }
     } else {
-      this.resetXGesture();
+      this.resetXGesture(ui);
     }
   },
 
-  resetXGesture() {
+  resetXGesture(ui = null) {
     this.xGestureStartTime = null;
-    const indicator = document.getElementById("hud-x-indicator");
-    const fill = document.getElementById("x-gesture-fill");
-    if (indicator) indicator.style.display = "none";
-    if (fill) fill.style.width = "0%";
+    const indicator = ui ? ui.xIndicator : document.getElementById("hud-x-indicator");
+    const fill = ui ? ui.xFill : document.getElementById("x-gesture-fill");
+    setStyleIfChanged(indicator, "display", "none");
+    setStyleIfChanged(fill, "width", "0%");
   },
 
   triggerXGestureComplete() {
@@ -2299,33 +2188,16 @@ export const WorkoutView = {
     }, 2500);
   },
 
-  updateTechnicalMetrics(points) {
+  updateTechnicalMetrics(points, ui = null) {
     const leftElbow = angleAt(points[11], points[13], points[15]);
     const rightElbow = angleAt(points[12], points[14], points[16]);
     const leftKnee = angleAt(points[23], points[25], points[27]);
     const rightKnee = angleAt(points[24], points[26], points[28]);
 
-    const elElbowL = document.getElementById("val-elbow-left");
-    const elElbowR = document.getElementById("val-elbow-right");
-    const elKneeL = document.getElementById("val-knee-left");
-    const elKneeR = document.getElementById("val-knee-right");
-
-    if (elElbowL) elElbowL.textContent = leftElbow !== null ? `${Math.round(leftElbow)}°` : "—";
-    if (elElbowR) elElbowR.textContent = rightElbow !== null ? `${Math.round(rightElbow)}°` : "—";
-    if (elKneeL) elKneeL.textContent = leftKnee !== null ? `${Math.round(leftKnee)}°` : "—";
-    if (elKneeR) elKneeR.textContent = rightKnee !== null ? `${Math.round(rightKnee)}°` : "—";
-
-    const statusEl = document.getElementById("tech-ai-status");
-    if (statusEl && !this.posePositionWarning) {
-      statusEl.style.color = "var(--accent-cyan)";
-      const isUpper = usesElbowAngle(this.exerciseId);
-      const activeAngle = isUpper
-        ? (leftElbow ?? rightElbow)
-        : (leftKnee ?? rightKnee);
-      statusEl.textContent = activeAngle !== null
-        ? `🎯 Đã nhận diện toàn thân · Góc đo rep (${isUpper ? "Khuỷu tay" : "Khớp gối"}): ${Math.round(activeAngle)}°`
-        : `👀 Hãy đứng trong khung hình để thấy rõ khớp.`;
-    }
+    setTextIfChanged(ui ? ui.elbowLeft : document.getElementById("val-elbow-left"), leftElbow !== null ? `${Math.round(leftElbow)}°` : "—");
+    setTextIfChanged(ui ? ui.elbowRight : document.getElementById("val-elbow-right"), rightElbow !== null ? `${Math.round(rightElbow)}°` : "—");
+    setTextIfChanged(ui ? ui.kneeLeft : document.getElementById("val-knee-left"), leftKnee !== null ? `${Math.round(leftKnee)}°` : "—");
+    setTextIfChanged(ui ? ui.kneeRight : document.getElementById("val-knee-right"), rightKnee !== null ? `${Math.round(rightKnee)}°` : "—");
 
     return { leftElbow, rightElbow, leftKnee, rightKnee };
   },

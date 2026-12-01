@@ -50,36 +50,88 @@ second form or duplicate chat IDs.
 Plotly is requested only when analytics has chart data. Workout initializes
 MediaPipe on demand in a module Worker when Worker, ImageBitmap, and
 OffscreenCanvas are available. Video frames are transferred as ImageBitmap,
-large frames are scaled to at most 640x480, and inference is capped at 20 FPS.
-The existing canvas renders the video and pose overlay. Unsupported browsers
-or worker failures use a throttled main-thread fallback, which is explicitly
-reported because it can still block rendering. HUD metrics display video FPS
-separately from completed AI-inference FPS.
+large frames are scaled to at most 640x480, and inference is capped at 20 FPS
+on desktop and 15 FPS on mobile. Mobile camera capture is constrained to at
+most 640x480 with a preferred 25 FPS stream; mobile pose inference uses the
+CPU delegate and starts 500 ms after camera startup.
+The existing canvas renders the video and pose overlay from the animation-frame
+loop. HUD elements used by that loop are cached, and text/style/class updates
+are skipped when their values have not changed. Unsupported browsers or worker
+failures no longer fall back to main-thread MediaPipe; AI pose is disabled with
+an explicit status and the camera/manual workout remains available. HUD metrics
+display video FPS separately from completed AI-inference FPS.
+
+The app no longer renders every hidden view in staggered startup timers. Views
+are rendered when first opened, avoiding unnecessary hidden DOM, style
+recalculation, and layout work during startup. This is a workload reduction,
+not proof that remaining render or interaction tasks meet the 50 ms target;
+measure a fresh browser trace to confirm. Capybara caches its companion width
+through `ResizeObserver` and computes bubble direction from the viewport and
+current translation, avoiding repeated synchronous geometry reads in its
+periodic show/wander paths. The Workout HUD is now inserted in small UI
+sections across animation frames rather than parsed into the DOM as one large
+`innerHTML` block; session launch waits until those sections and event handlers
+are ready. View scroll reset is scheduled with `requestAnimationFrame` after
+switching active classes. Pose initialization is delayed 500 ms after either
+camera or video playback starts; model preloading from Dashboard is intentionally
+avoided because the reported 83 ms initialization is attributed to the Worker
+and preloading could add CPU/network work to startup without reducing Main
+Thread Long Tasks.
 
 ## Safari and camera UAT
 
 These are manual checks; they have not been run on Safari or a physical camera:
 
 1. In Safari Web Inspector Network, load
-   `/js/workers/pose_landmarker.worker.js?v=3.0.1`; expect HTTP 200 and
+   `/js/workers/pose_landmarker.worker.js?v=3.0.2`; expect HTTP 200 and
    `Content-Type: application/javascript`.
 2. Record Safari and OS/device versions. Start a camera workout and confirm
-   the pose worker initializes. On browsers without Worker/OffscreenCanvas
-   support or after a worker failure, confirm the HUD reports the
-   lower-performance main-thread fallback rather than silently failing.
+   the pose worker initializes with the mobile CPU delegate. Confirm the
+   requested camera stream is no larger than 640x480 and the first AI
+   initialization starts after the 500 ms settling delay. On browsers without
+   the required Worker APIs or after a worker failure, confirm the
+   camera/manual workout remains responsive and the HUD reports AI as
+   unavailable; main-thread MediaPipe fallback is intentionally disabled.
 3. Keep webcam, workout chat, and voice features active for at least five
    minutes. Record video FPS and AI FPS separately at start and after thermal
-   throttling; note CPU/GPU usage, Long Tasks, and CLS.
+   throttling; note CPU/GPU usage, Long Tasks, INP, and CLS. Use the trace
+   call stack and thread lane to attribute `useProgram` and `readPixels`;
+   aggregate durations alone do not identify the blocking operation.
 4. Repeat on older supported Safari devices to verify permission prompts,
-   fallback behavior, and whether the UI remains usable.
+   Worker availability, manual-mode behavior, and whether the UI remains usable.
 
 The agreed target is at least 25 FPS for video display; AI inference remains
 capped at 20 FPS until measurements justify increasing it. If acceptance is
 later changed to require 25 AI inferences/second, raise the cap only after the
 five-minute test verifies stable CPU/GPU and UI responsiveness.
 
-This code change has not yet been benchmarked with a physical camera, so it
-does not establish the reported Long Task, FPS, or CLS thresholds as passing.
+The tester reports that trace v3.0.4 reduced the longest Long Task from 583 ms
+to 119 ms, Recalculate Style from 535 ms to 75 ms total, and Layout from 407 ms
+to 169 ms total. A newer trace reportedly measures `WorkoutView.render` at
+1.4 ms, a maximum 83 ms task attributed to PoseLandmarker/Worker
+initialization, and 43 ms combined in `switchView`/`showApp`; the trace
+description attributes about 34 ms to Layout and about 39 ms to `scrollTo`.
+These timing categories may overlap and must not be added without checking the
+trace's event nesting and thread lanes. The scroll reset is now scheduled in
+`requestAnimationFrame`, and AI initialization after video upload is delayed
+500 ms, matching the existing camera path. The newer changes have not yet been
+measured in a subsequent trace.
+
+Earlier reports compared INP 4,677 ms with 202 ms (about a 95.7% reduction)
+under reported 4x CPU throttling, and reported `readPixels` at 3.2 seconds
+total and `useProgram` at 3.6 seconds. A separate trace attributed a 119 ms
+task to Capybara's `getBoundingClientRect()` and layout. All figures above are
+tester-reported; traces, samples/actions, and thread attribution have not been
+independently verified. INP cannot be inferred from the longest task. A task
+over 50 ms on the Main Thread exceeds the Long Task threshold; a worker task
+must be distinguished from a Main Thread Long Task. Aggregate `readPixels`
+time alone does not establish Main Thread blocking time.
+
+No reported metric establishes the INP, Long Task, FPS, or CLS acceptance
+thresholds as passing.
+
+The code changes have not been independently benchmarked with a physical
+camera.
 
 | Requirement | Current evidence | Status |
 |---|---|---|
@@ -88,6 +140,9 @@ does not establish the reported Long Task, FPS, or CLS thresholds as passing.
 | Schedule cue latency below 100 ms | Previously reported cold start was 3554 ms; this exceeds the threshold if it applies to cold start | Not met on reported cold-start result |
 | Chrome / Edge / Safari compatibility | Prior Chrome/Edge results were reported without browser, OS, or device versions; Safari has not been verified | Incomplete |
 | Webcam + chat + microphone at 25 FPS or higher | Agreed target is video display FPS; HUD separates it from AI inference (currently capped at 20 FPS). Physical stress test is outstanding | Unverified |
+| INP below 100 ms (stretch target) | Latest trace description gives no direct INP value; previous tester report was 202 ms with reported 4x CPU throttling | Unverified; latest value needed |
+| Long Tasks below 50 ms | Latest tester trace reports an 83 ms task attributed to PoseLandmarker/Worker; confirm thread lane and remeasure after the v3.0.7 changes | Unverified; if on Main Thread, target not met |
+| iOS camera startup stability | Added mobile CPU inference, 640x480 capture cap, 15 FPS AI throttle, and 500 ms delayed initialization; Safari iOS device test still outstanding | Mitigation implemented; not verified on device |
 | Support Bình review | Must be completed by the designated human reviewer | Pending |
 
 Do not treat the reported manual results as independently verified. Before

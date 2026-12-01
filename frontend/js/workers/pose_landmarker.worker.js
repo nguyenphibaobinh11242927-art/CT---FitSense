@@ -15,22 +15,28 @@ self.onmessage = async ({ data }) => {
       );
       const wasmFiles = await FilesetResolver.forVisionTasks(data.wasmUrl);
       const canvas = new OffscreenCanvas(1, 1);
+      const baseOptions = {
+        modelAssetBuffer: new Uint8Array(data.modelBuffer),
+      };
+      if (!data.forceCPU) baseOptions.delegate = "GPU";
       const options = {
-        baseOptions: {
-          modelAssetBuffer: new Uint8Array(data.modelBuffer),
-          delegate: "GPU",
-        },
+        baseOptions,
         runningMode: "VIDEO",
         numPoses: 1,
         canvas,
       };
 
-      try {
+      if (data.forceCPU) {
+        console.info("Using CPU delegate for mobile pose inference.");
         detector = await PoseLandmarker.createFromOptions(wasmFiles, options);
-      } catch (gpuError) {
-        console.warn("Worker GPU delegate unavailable; falling back to CPU:", gpuError);
-        delete options.baseOptions.delegate;
-        detector = await PoseLandmarker.createFromOptions(wasmFiles, options);
+      } else {
+        try {
+          detector = await PoseLandmarker.createFromOptions(wasmFiles, options);
+        } catch (gpuError) {
+          console.warn("Worker GPU delegate unavailable; falling back to CPU:", gpuError);
+          delete options.baseOptions.delegate;
+          detector = await PoseLandmarker.createFromOptions(wasmFiles, options);
+        }
       }
       self.postMessage({ type: "ready" });
     } catch (error) {
