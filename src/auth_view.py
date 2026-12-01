@@ -36,7 +36,7 @@ def populate_demo_user_session(state: dict) -> None:
     state["streak_info"] = {
         "current_streak": 4,
         "longest_streak": 6,
-        "min_threshold_pct": 70,
+        "min_threshold_pct": 50,
     }
     state["personal_records"] = {
         "Squat liên tục": "45 Reps",
@@ -368,7 +368,7 @@ def render_auth_view():
                         # Đăng nhập trực tiếp
                         st.session_state["is_logged_in"] = True
                         st.session_state["user_profile"] = new_profile
-                        st.session_state["streak_info"] = {"current_streak": 0, "longest_streak": 0, "min_threshold_pct": 70}
+                        st.session_state["streak_info"] = {"current_streak": 0, "longest_streak": 0, "min_threshold_pct": 50}
                         st.session_state["session_history"] = []
                         st.success("Tạo tài khoản thành công! Đang chuyển đến phòng tập...")
                         st.session_state["nav_selection"] = "⚡ Phòng tập Trực tiếp (HUD)"

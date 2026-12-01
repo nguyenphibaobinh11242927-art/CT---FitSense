@@ -141,5 +141,30 @@ class StopGestureFSMTests(unittest.TestCase):
         self.assertEqual(gesture.update(False, True, 951)["active_frames"], 0)
 
 
+class TestScrum24Boundaries(unittest.TestCase):
+    def test_x_distance_boundary(self):
+        for distance, expected in ((14.9, True), (15, False), (15.1, False)):
+            with self.subTest(distance=distance):
+                gesture = StopGestureFSM()
+                self.assertEqual(gesture.check_x_gesture_condition(0, distance, 40, 40, 20, 80, 100), expected)
+
+    def test_x_invalid_geometry(self):
+        for y, width in ((20, 100), (80, 100), (40, 0)):
+            with self.subTest(y=y, width=width):
+                self.assertFalse(StopGestureFSM().check_x_gesture_condition(49, 51, y, 40, 20, 80, width))
+
+    def test_x_head_loss_and_single_trigger(self):
+        gesture = StopGestureFSM(required_frames=3)
+        gesture.update(True, True)
+        gesture.update(True, True)
+        self.assertEqual(gesture.update(True, False)["active_frames"], 0)
+        for _ in range(2):
+            self.assertFalse(gesture.update(True, True)["triggered"])
+        self.assertTrue(gesture.update(True, True)["triggered"])
+        result = gesture.update(True, True)
+        self.assertTrue(result["is_rep_locked"])
+        self.assertFalse(result["triggered"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -56,5 +56,32 @@ class RepCounterFSMTests(unittest.TestCase):
             RepCounterFSM(down_thresh = 110, going_up_thresh = 100)
 
 
+class TestScrum24Boundaries(unittest.TestCase):
+    def test_depth_boundary(self):
+        for depth, expected in ((89, 1), (90, 1), (91, 0)):
+            with self.subTest(depth=depth):
+                counter = RepCounterFSM()
+                for angle in (170, 145, depth, 120, 160):
+                    result = counter.update(angle)
+                self.assertEqual(result["rep_count"], expected)
+
+    def test_invalid_angle(self):
+        for angle in (-1, 181, float("nan")):
+            with self.subTest(angle=angle):
+                counter = RepCounterFSM()
+                with self.assertRaises(ValueError):
+                    counter.update(angle)
+                self.assertEqual(counter.rep_count, 0)
+
+    def test_camera_absent_at_start(self):
+        counter = RepCounterFSM()
+        for angle in (None, None, 90, 120, 160):
+            self.assertFalse(counter.update(angle)["rep_incremented"])
+        self.assertEqual(counter.rep_count, 0)
+        for angle in (145, 90, 120, 160):
+            counter.update(angle)
+        self.assertEqual(counter.rep_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
