@@ -345,6 +345,8 @@ export const WorkoutView = {
   xGestureTriggered: false,
 
   sessionStartTime: 0,
+  activeDurationMs: 0,
+  activeSpanStartTime: 0,
   sessionTimerInterval: null,
   restCountdownTimer: null,
 
@@ -859,6 +861,8 @@ export const WorkoutView = {
         this.setRestTimerPreset(sec);
       });
     });
+
+    this.updateSessionTimerDisplay();
   },
 
   async startSession(
@@ -871,6 +875,9 @@ export const WorkoutView = {
   ) {
     this.leave();
     this.sessionStartTime = 0;
+    this.activeDurationMs = 0;
+    this.activeSpanStartTime = 0;
+    this.poseTrackingLost = false;
     this.sessionId = null;
     this.poseRequest = null;
     this.sessionStartRequest = null;
@@ -994,7 +1001,7 @@ export const WorkoutView = {
       "sessionId", "exerciseId", "exerciseName", "exerciseList", "currentExerciseIdx", "currentSet",
       "totalSets", "targetReps", "holdSeconds", "restSeconds", "restDurationSec", "restRemainingSec",
       "isResting", "restNextInfo", "restSoundPlayed", "onRestFinishCallback", "repCount", "manualSetReps", "frameId",
-      "sessionStartTime", "sessionClosed",
+      "sessionStartTime", "activeDurationMs", "activeSpanStartTime", "sessionClosed",
     ];
     const previous = Object.fromEntries(fields.map(field => [field, this[field]]));
     const saved = this.modeSessions.get(mode);
@@ -1016,6 +1023,8 @@ export const WorkoutView = {
       this.isResting = false;
       this.onRestFinishCallback = null;
       this.sessionStartTime = 0;
+      this.activeDurationMs = 0;
+      this.activeSpanStartTime = 0;
       this.sessionClosed = false;
       this.manualSetReps = new Map();
     }
@@ -1024,6 +1033,7 @@ export const WorkoutView = {
     const restOverlay = document.getElementById("hud-rest-overlay");
     if (restOverlay) restOverlay.style.display = this.isResting ? "flex" : "none";
     this.renderUpNextListUI();
+    this.updateSessionTimerDisplay();
     return true;
   },
 
@@ -1041,6 +1051,7 @@ export const WorkoutView = {
 
   startRestTimer(seconds = null, nextInfo = "", onFinishCallback = null, resumeExisting = false) {
     this.isResting = true;
+    this.syncActiveTimer();
     if (!resumeExisting) {
       this.restDurationSec = seconds ?? this.restDurationSec ?? 60;
       this.restSeconds = this.restDurationSec;
@@ -1146,6 +1157,7 @@ export const WorkoutView = {
     clearInterval(this.restTimerInterval);
     this.restTimerInterval = null;
     this.isResting = false;
+    this.syncActiveTimer();
 
     const overlay = document.getElementById("hud-rest-overlay");
     if (overlay) {
@@ -1252,6 +1264,7 @@ export const WorkoutView = {
     clearInterval(this.restTimerInterval);
     this.restTimerInterval = null;
     this.isResting = false;
+    this.syncActiveTimer();
     const overlay = document.getElementById("hud-rest-overlay");
     if (overlay) overlay.style.display = "none";
 
@@ -1421,6 +1434,36 @@ export const WorkoutView = {
     });
   },
 
+  syncActiveTimer(now = Date.now()) {
+    const trackingPaused = this.workoutMode === "ai" && this.videoSourceType !== "none" && this.poseTrackingLost;
+    const shouldRun = Boolean(this.isWorkingOut && !this.isResting && !this.sessionClosed && !trackingPaused);
+    if (shouldRun) {
+      if (!this.activeSpanStartTime) this.activeSpanStartTime = now;
+    } else if (this.activeSpanStartTime) {
+      this.activeDurationMs += Math.max(0, now - this.activeSpanStartTime);
+      this.activeSpanStartTime = 0;
+    }
+  },
+
+  getActiveElapsedSeconds(now = Date.now()) {
+    const runningMs = this.activeSpanStartTime ? Math.max(0, now - this.activeSpanStartTime) : 0;
+    return Math.floor((this.activeDurationMs + runningMs) / 1000);
+  },
+
+  updateSessionTimerDisplay(now = Date.now()) {
+    const elapsed = this.getActiveElapsedSeconds(now);
+    const m = String(Math.floor(elapsed / 60)).padStart(2, "0");
+    const s = String(elapsed % 60).padStart(2, "0");
+    const timerEl = document.getElementById("hud-timer");
+    if (timerEl) timerEl.textContent = `${m}:${s}`;
+
+    const calEl = document.getElementById("hud-calories");
+    if (calEl) {
+      const cal = (this.repCount * 0.4 + (elapsed / 60) * 4).toFixed(1);
+      calEl.textContent = `${cal} kcal`;
+    }
+  },
+
   async startWorkout() {
     if (this.sessionClosing) return false;
     const epoch = this.poseEpoch;
@@ -1443,20 +1486,13 @@ export const WorkoutView = {
     if (!this.sessionStartTime) {
       this.sessionStartTime = Date.now();
     }
+    this.syncActiveTimer();
+    this.updateSessionTimerDisplay();
 
     clearInterval(this.sessionTimerInterval);
     this.sessionTimerInterval = setInterval(() => {
-      const elapsed = Math.floor((Date.now() - this.sessionStartTime) / 1000);
-      const m = String(Math.floor(elapsed / 60)).padStart(2, "0");
-      const s = String(elapsed % 60).padStart(2, "0");
-      const timerEl = document.getElementById("hud-timer");
-      if (timerEl) timerEl.textContent = `${m}:${s}`;
-
-      const calEl = document.getElementById("hud-calories");
-      if (calEl) {
-        const cal = (this.repCount * 0.4 + (elapsed / 60) * 4).toFixed(1);
-        calEl.textContent = `${cal} kcal`;
-      }
+      this.syncActiveTimer();
+      this.updateSessionTimerDisplay();
     }, 1000);
 
     Toast.info("Buổi tập bắt đầu! Giữ đúng nhịp thở và kiểm soát tư thế.");
@@ -1466,6 +1502,8 @@ export const WorkoutView = {
 
   pauseWorkout() {
     this.isWorkingOut = false;
+    this.syncActiveTimer();
+    this.updateSessionTimerDisplay();
     this.poseEpoch++;
     this.stopVoice();
     clearInterval(this.sessionTimerInterval);
@@ -1638,6 +1676,8 @@ export const WorkoutView = {
     cancelAnimationFrame(this.animationLoopId);
     this.videoSourceType = "none";
     this.isCameraRunning = false;
+    this.poseTrackingLost = false;
+    this.syncActiveTimer();
     this.posePositionWarning = null;
     this.poseWarningCandidate = null;
     this.poseWarningCandidateTime = 0;
@@ -2216,6 +2256,7 @@ export const WorkoutView = {
       const trackingLost = data.status === "paused" || data.tracking_lost === true;
       if (trackingLost && !this.poseTrackingLost) this.stopVoice();
       this.poseTrackingLost = trackingLost;
+      this.syncActiveTimer();
       if (data.voice_event) this.playVoiceEvent({...data.voice_event, captured_at: capturedAt});
       if (data.rep_incremented) this.onRepCounted();
     }).catch(() => {}).finally(() => {
@@ -2480,6 +2521,7 @@ export const WorkoutView = {
       this.voiceCommands?.stop();
     }
     this.isWorkingOut = false;
+    this.syncActiveTimer();
     this.poseEpoch++;
     clearTimeout(this.setCompletionTimer);
     this.setCompletionTimer = null;
@@ -2528,7 +2570,7 @@ export const WorkoutView = {
     this.sessionClosing = true;
     try {
       await this.leave();
-      const elapsed = this.sessionStartTime ? Math.floor((Date.now() - this.sessionStartTime) / 1000) : 0;
+      const elapsed = this.getActiveElapsedSeconds();
       const reps = this.workoutMode === "ai"
         ? (await API.session.summary(sessionId)).total_reps
         : [...this.manualSetReps.values()].reduce((total, count) => total + count, 0);
@@ -2552,6 +2594,7 @@ export const WorkoutView = {
     if (sessionId !== this.sessionId) return result;
     this.sessionClosed = true;
     this.isResting = false;
+    this.syncActiveTimer();
     const overlay = document.getElementById("hud-rest-overlay");
     if (overlay) overlay.style.display = "none";
     Toast.success(outcome === "abandoned" ? "Đã lưu buổi tập với trạng thái bỏ dở." : "Đã ghi nhận buổi tập vào nhật ký!");
