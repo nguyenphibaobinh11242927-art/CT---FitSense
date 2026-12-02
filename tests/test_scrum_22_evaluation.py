@@ -148,6 +148,50 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
         self.assertEqual(res_overload["multiplier"], 1.10)
         self.assertEqual(res_overload["rep_delta"], 2)
 
+    def test_streamlit_deload_uses_shared_ratio_based_helper(self):
+        from src.adaptive_deload import evaluate_adaptive_deload
+
+        with patch(
+            "src.evaluation_view.evaluate_adaptive_deload",
+            wraps=evaluate_adaptive_deload,
+        ) as shared_deload:
+            result = evaluation_view.compute_adaptive_adjustment(rho=65, rpe=7)
+
+        self.assertEqual(result["strategy"], "deload")
+        self.assertEqual(shared_deload.call_args.args, (0.65, 7, []))
+
+    def test_api_deload_uses_shared_helper_with_percentage_converted_to_ratio(self):
+        import backend.routers.progress as progress_mod
+        from src.adaptive_deload import evaluate_adaptive_deload
+
+        cases = (
+            (69, 7, "deload"),
+            (70, 9, "deload"),
+            (70, 8, "minor_deload"),
+        )
+        with patch.object(
+            progress_mod,
+            "evaluate_adaptive_deload",
+            wraps=evaluate_adaptive_deload,
+        ) as shared_deload:
+            for index, (completion_rate, rpe, expected_strategy) in enumerate(cases):
+                response = self.client.post("/api/progress/evaluate", json={
+                    "session_id": f"scrum25-shared-deload-{index}",
+                    "completion_rate": completion_rate,
+                    "rpe": rpe,
+                    "auto_apply": False,
+                })
+                self.assertEqual(response.status_code, 200)
+                recommendation = response.json()["evaluation"]["recommendation"]
+                self.assertEqual(recommendation["strategy"], expected_strategy)
+                if expected_strategy == "deload":
+                    self.assertEqual(recommendation["multiplier"], 0.85)
+
+        self.assertEqual(
+            [call.args for call in shared_deload.call_args_list],
+            [(0.69, 7, []), (0.70, 9, []), (0.70, 8, [])],
+        )
+
     def test_recovery_advice_and_hydration(self):
         """5. Kiểm tra lời khuyên phục hồi giãn cơ (Cool-down) và tính lượng nước bù."""
         # Kiểm tra bài tập giãn cơ cho Đùi trước và Ngực

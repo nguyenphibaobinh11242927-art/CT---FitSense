@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from backend.weekly_action_storage import synchronized_plan
 from backend.schemas import EvaluationSubmitRequest
+from src.adaptive_deload import evaluate_adaptive_deload
 from src.progress_analytics import (
     build_progress_analytics,
     compute_personal_records,
@@ -597,13 +598,15 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
     if qualifies_for_streak(comp, duration_sec):
         HAS_WORKED_OUT_TODAY = True
 
+    # The shared helper accepts completion as a ratio in [0, 1], unlike the API percentage.
+    deload_proposal = evaluate_adaptive_deload(comp / 100.0, user_rpe, [])
     # CT Section 4.4 4-Tier Adaptive Formulation
-    if comp < 70 or user_rpe >= 9:
+    if deload_proposal["should_deload"]:
         strategy = "deload"
         rec_title = "Khuyến nghị Giảm tải (Deload Strategy -15%) 📉"
         rec_action = "Tự động giảm 15% số reps (hoặc bớt 1 set) và tăng thời gian nghỉ giữa hiệp thêm 15 giây cho buổi kế tiếp để bảo vệ khớp!"
         rec_badge = "badge-advanced"
-        multiplier = 0.85
+        multiplier = deload_proposal["factor"]
     elif (70 <= comp < 85) or (user_rpe == 8 and comp < 90):
         strategy = "minor_deload"
         rec_title = "Khuyến nghị Giảm nhẹ Củng cố Thể lực (-5%) 📉"

@@ -164,7 +164,15 @@ Bộ test bao gồm biên `rho = 0.69/0.70`, `RPE = 8.9/9`, `rho = 0.50`,
 
 ## Phạm vi tích hợp
 
-Đây là lõi thuật toán độc lập. Kết nối `evaluate_post_workout()` vào giao diện
-đánh giá, lưu `last_qualified_date`/`current_streak` và áp dụng bài tập đã điều
-chỉnh vào buổi kế tiếp là các bước tích hợp riêng; module này không tự ghi session
-hay cơ sở dữ liệu.
+`evaluate_adaptive_deload()` là nguồn quyết định deload dùng chung cho endpoint
+FastAPI `/api/progress/evaluate` và luồng đánh giá Streamlit. API nhận
+`completion_rate` theo thang 0–100; trước khi gọi helper, backend đổi sang ratio
+0–1. Các tier giảm nhẹ, duy trì và tăng tải tiếp tục theo chính sách hiện có.
+Khi bật `auto_apply`, backend dùng hệ số từ proposal để cập nhật các buổi chưa
+hoàn thành, đồng thời giữ adapter hiện tại cho reps dạng chuỗi và sàn tối thiểu.
+
+Giao diện web vẫn hiển thị preview khi người dùng thay đổi slider; quyết định
+được lưu và áp dụng lấy từ response backend. `evaluate_post_workout()` vẫn là
+hàm tổng hợp thuần, không tự ghi session hay cơ sở dữ liệu. Quy tắc streak 10
+phút chưa được nối vào streak dùng chung vì cần thống nhất với regression
+SCRUM-24 trước.

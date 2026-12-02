@@ -13,6 +13,7 @@ from datetime import date, datetime
 from typing import Any
 import streamlit as st
 
+from src.adaptive_deload import evaluate_adaptive_deload
 from src.weekly_plan_storage import save_week_state
 
 
@@ -178,10 +179,15 @@ def compute_adaptive_adjustment(rho: float, rpe: int) -> dict[str, Any]:
       - V_plan * 1.00  khi 0.85 <= rho <= 1.00 và RPE in [7, 8] (Duy trì tối ưu 1.00x)
       - V_plan * 1.10  khi rho >= 0.90 và RPE <= 6 (Tăng tiến Overload +10%)
     """
-    if rho < 70 or rpe >= 9:
+    deload_proposal = evaluate_adaptive_deload(
+        min(100.0, max(0.0, rho)) / 100.0,
+        rpe,
+        [],
+    )
+    if deload_proposal["should_deload"]:
         return {
             "strategy": "deload",
-            "multiplier": 0.85,
+            "multiplier": deload_proposal["factor"],
             "title": "🩹 Khuyến nghị Giảm tải (Deload Strategy -15%) 📉",
             "action": (
                 "AI phát hiện bạn đã đuối sức hoặc gặp thử thách nặng. "
