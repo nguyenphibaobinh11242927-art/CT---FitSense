@@ -28,6 +28,36 @@ class TestBackendAPI(unittest.TestCase):
                 self.assertEqual(res.status_code, 200)
                 self.assertIn("javascript", res.headers.get("content-type", ""))
 
+    def test_pose_worker_is_served_as_a_versioned_javascript_asset(self):
+        response = self.client.get("/js/workers/pose_landmarker.worker.js?v=3.0.1")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            response.headers.get("content-type", "").split(";", 1)[0],
+            ("application/javascript", "text/javascript"),
+        )
+        self.assertEqual(
+            response.headers.get("cache-control"),
+            "public, max-age=31536000, immutable",
+        )
+
+    def test_only_versioned_static_assets_receive_immutable_cache_headers(self):
+        versioned_asset = self.client.get("/js/app.js?v=3.0.0")
+        unversioned_asset = self.client.get("/js/app.js")
+        api_response = self.client.get("/api/health")
+
+        self.assertEqual(
+            versioned_asset.headers.get("cache-control"),
+            "public, max-age=31536000, immutable",
+        )
+        self.assertEqual(
+            unversioned_asset.headers.get("cache-control"),
+            "no-cache, no-store, must-revalidate",
+        )
+        self.assertEqual(
+            api_response.headers.get("cache-control"),
+            "no-cache, no-store, must-revalidate",
+        )
+
     def test_auth_me_and_login(self):
         import uuid
         unique_email = f"user_{uuid.uuid4().hex[:8]}@fitsense.vn"
@@ -559,6 +589,24 @@ class TestBackendAPI(unittest.TestCase):
         self.assertIn("mood", data)
         self.assertIn("quote", data)
         self.assertIn("<svg", data["svg"])
+
+
+def test_scrum24_streak_preserves_actual_completion_rate(monkeypatch):
+    from backend.routers import progress
+    from backend.schemas import EvaluationSubmitRequest
+
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
+    monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+    workout = progress.record_workout("squat", 49, 60, 7, completion_rate=49)
+    progress.submit_evaluation(
+        EvaluationSubmitRequest(session_id=workout["id"], completion_rate=100, rpe=7, auto_apply=False)
+    )
+    assert progress.WORKOUT_HISTORY[0]["completion_rate"] == 49
+    assert progress.get_stats()["current_streak_days"] == 0
+
+    progress.record_workout("squat", 50, 60, 7, completion_rate=50)
+    assert progress.get_stats()["current_streak_days"] == 1
 
 
 if __name__ == "__main__":

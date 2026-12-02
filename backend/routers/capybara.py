@@ -22,7 +22,8 @@ from src.capybara_history import (
     user_history_key,
 )
 from src.capybara_widget import CAPY_SVG_HAPPY, CAPY_SVG_SAD
-from backend.routers.progress import HAS_WORKED_OUT_TODAY
+from backend.routers import progress
+from src.progress_analytics import compute_streak
 from src.planner_generation import planner_profile_filters
 from src.profile import load_profile
 from src.workout_planner import WorkoutPlanError
@@ -48,7 +49,7 @@ QUOTES_DONE = [
 
 @router.get("/status")
 def get_capybara_status():
-    worked_out = HAS_WORKED_OUT_TODAY
+    worked_out = compute_streak(progress.WORKOUT_HISTORY)["has_worked_out_today"]
     quotes = QUOTES_DONE if worked_out else QUOTES_PENDING
     quote = random.choice(quotes)
     mood = "happy" if worked_out else "reminder"

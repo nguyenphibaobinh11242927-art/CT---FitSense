@@ -16,6 +16,35 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
+let plotlyLoadPromise = null;
+
+export function loadPlotly() {
+  if (globalThis.Plotly || globalThis.window?.Plotly) {
+    return Promise.resolve(globalThis.Plotly || globalThis.window.Plotly);
+  }
+  if (plotlyLoadPromise) return plotlyLoadPromise;
+
+  plotlyLoadPromise = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://cdn.plot.ly/plotly-2.35.2.min.js";
+    script.async = true;
+    script.onload = () => {
+      const plotly = globalThis.Plotly || globalThis.window?.Plotly;
+      if (plotly) resolve(plotly);
+      else {
+        plotlyLoadPromise = null;
+        reject(new Error("Plotly loaded without exposing its chart API."));
+      }
+    };
+    script.onerror = () => {
+      plotlyLoadPromise = null;
+      reject(new Error("Could not load the Plotly chart library."));
+    };
+    document.head.appendChild(script);
+  });
+  return plotlyLoadPromise;
+}
+
 export const ProgressView = {
   evalMeta: null,
   latestEvaluation: null,
@@ -25,6 +54,7 @@ export const ProgressView = {
   evalsBySession: {},
   timeframe: "week",
   lastRenderTime: 0,
+  _plotlyRenderId: 0,
 
   resetState() {
     this.latestEvaluation = null;
@@ -225,7 +255,7 @@ export const ProgressView = {
 
         <!-- Fair Streak Rule Box -->
         <div class="ai-reason-box" style="margin-bottom: 1.75rem; border-color: var(--accent-cyan);">
-          💡 <b>Quy tắc tính Streak thể thao công bằng:</b> Để tránh áp lực và bảo vệ sức khỏe khớp, bạn không bắt buộc phải hoàn thành 100% buổi tập. Chỉ cần hoàn thành từ <b>70% khối lượng bài tập trở lên</b>, hệ thống sẽ tự động ghi nhận duy trì Chuỗi ngày (Streak) thành công!
+          💡 <b>Quy tắc tính Streak thể thao công bằng:</b> Để tránh áp lực và bảo vệ sức khỏe khớp, bạn không bắt buộc phải hoàn thành 100% buổi tập. Chỉ cần hoàn thành từ <b>50% khối lượng bài tập trở lên</b> hoặc <b>tập đủ 10 phút</b>, hệ thống sẽ tự động ghi nhận duy trì Chuỗi ngày (Streak) thành công!
         </div>
 
         <!-- 2. Personal Records (PRs) Section -->
@@ -1105,6 +1135,7 @@ export const ProgressView = {
     const repsEl = document.getElementById("plotly-reps-chart");
     const plankEl = document.getElementById("plotly-plank-chart");
     if (!repsEl || !plankEl) return;
+    const renderId = ++this._plotlyRenderId;
 
     if (analyticsData?.__error) {
       const safeText = "⚠️ Tạm thời chưa tải được dữ liệu biểu đồ. Các mục khác vẫn hoạt động bình thường.";
@@ -1122,16 +1153,30 @@ export const ProgressView = {
     const repsSeries = analyticsData?.reps_series || [];
     const plankSeries = analyticsData?.plank_series || [];
 
-    if (!window.Plotly) {
-      repsEl.innerHTML = `<div style="padding: 2rem; text-align: center; color: var(--text-muted);">Đang tải thư viện Plotly...</div>`;
-      plankEl.innerHTML = `<div style="padding: 2rem; text-align: center; color: var(--text-muted);">Đang tải thư viện Plotly...</div>`;
-      return;
-    }
-
     if (labels.length === 0) {
       const emptyMsg = `<div style="height: 100%; display: flex; align-items: center; justify-content: center; color: var(--text-muted); font-size: 0.85rem; text-align: center;">Chưa có dữ liệu trong khoảng thời gian này.</div>`;
       repsEl.innerHTML = emptyMsg;
       plankEl.innerHTML = emptyMsg;
+      return;
+    }
+
+    if (!window.Plotly) {
+      [repsEl, plankEl].forEach((el) => {
+        el.textContent = "Đang tải thư viện biểu đồ…";
+      });
+      loadPlotly().then(() => {
+        if (renderId !== this._plotlyRenderId ||
+            document.getElementById("plotly-reps-chart") !== repsEl ||
+            document.getElementById("plotly-plank-chart") !== plankEl) return;
+        this.renderPlotlyCharts(analyticsData);
+      }).catch((err) => {
+        if (renderId !== this._plotlyRenderId ||
+            document.getElementById("plotly-reps-chart") !== repsEl ||
+            document.getElementById("plotly-plank-chart") !== plankEl) return;
+        repsEl.textContent = "Không tải được thư viện biểu đồ. Tải lại mục này để thử lại.";
+        plankEl.textContent = "Không tải được thư viện biểu đồ. Tải lại mục này để thử lại.";
+        console.error("Plotly loading failed:", err);
+      });
       return;
     }
 

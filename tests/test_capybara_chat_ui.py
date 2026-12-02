@@ -37,6 +37,22 @@ class TestCapybaraChatUI(unittest.TestCase):
         self.assertIn('id="capy-chat-input"', html)
         self.assertIn('id="capy-chat-send-btn"', html)
 
+    def test_voice_controls_are_inside_modal_without_duplicate_chat_ids(self):
+        with open(self.html_path, "r", encoding="utf-8") as f:
+            html = f.read()
+
+        self.assertEqual(html.count('id="capy-chat-form"'), 1)
+        self.assertEqual(html.count('id="capy-chat-input"'), 1)
+        self.assertEqual(html.count('id="capy-chat-mic-btn"'), 1)
+        self.assertEqual(html.count('id="capy-chat-mute-btn"'), 1)
+        self.assertEqual(html.count('id="capy-chat-read-btn"'), 1)
+        bubble_start = html.index('id="capy-speech-bubble"')
+        bubble_end = html.index("</aside>", bubble_start)
+        self.assertNotIn('id="capy-chat-form"', html[bubble_start:bubble_end])
+        self.assertNotIn('id="capy-chat-input"', html[bubble_start:bubble_end])
+        modal_start = html.index('id="modal-capybara-chat"')
+        self.assertLess(modal_start, html.index('id="capy-chat-mic-btn"'))
+
     def test_css_styles_and_animation(self):
         """Đảm bảo frontend/css/style.css chứa đầy đủ định kiểu và animation mở popup."""
         with open(self.css_path, "r", encoding="utf-8") as f:
@@ -74,9 +90,22 @@ class TestCapybaraChatUI(unittest.TestCase):
         self.assertIn("createActionCardElement", js)
         self.assertIn("createCapyAvatarElement", js)
         self.assertIn("resolveCapyMood", js)
-        self.assertIn("playSuccessChime", js)
+        self.assertIn('playCue("schedule_done")', js)
         self.assertIn("CapybaraStorage.readLocalHistory(this.activeUserKey)", js)
         self.assertIn("CapybaraStorage.writeLocalHistory(this.activeUserKey, this.messages)", js)
+
+    def test_voice_assistant_uses_the_existing_chat_flow(self):
+        with open(self.chat_js_path, "r", encoding="utf-8") as f:
+            js = f.read()
+
+        self.assertIn('import { VoiceAssistant } from "./voice_assistant.js', js)
+        self.assertIn("setupVoiceAssistant()", js)
+        self.assertIn("this.handleFormSubmit();", js)
+        self.assertIn("API.capybara.chat(text, options)", js)
+        self.assertIn("void this.speakReply(res?.reply", js)
+        self.assertIn('this.voiceAssistant?.playCue("schedule_done")', js)
+        self.assertIn("this.voiceAssistant?.unlockAudio();", js)
+        self.assertIn('onRecognitionEnd: () => {', js)
 
     def test_capybara_companion_triggers_chat(self):
         """Đảm bảo khi click vào Capybara avatar, module khóa trạng thái và kích hoạt mở chat popup."""
@@ -112,7 +141,16 @@ class TestCapybaraChatUI(unittest.TestCase):
         # Self-initialization
         self.assertIn("if (!this.modal) this.init();", chat_js)
         # Consistent ?v=3.0.0 import
-        self.assertIn('import("./capybara_chat.js?v=3.0.0")', comp_js)
+        self.assertIn('import("./capybara_chat.js?v=3.0.1")', comp_js)
+
+    def test_plotly_is_not_loaded_at_page_startup(self):
+        with open(self.html_path, "r", encoding="utf-8") as f:
+            html = f.read()
+        with open(os.path.join(self.base_dir, "frontend", "js", "views", "progress.js"), encoding="utf-8") as f:
+            progress_js = f.read()
+
+        self.assertNotIn("plotly-2.35.2.min.js", html)
+        self.assertIn("function loadPlotly()", progress_js)
 
     def test_inline_edit_escape_stop_propagation(self):
         """Kiểm tra sự kiện keydown của input inline chip editor có e.stopPropagation()."""
@@ -144,9 +182,12 @@ class TestCapybaraChatUI(unittest.TestCase):
         self.assertIn('[data-theme="light"] .capy-messages-container::-webkit-scrollbar-thumb', capy_css)
 
         # 2. Singleton AudioContext & cleanup node onended
-        self.assertIn("this.audioCtx", chat_js)
-        self.assertIn("osc.onended", chat_js)
-        self.assertIn("osc.disconnect()", chat_js)
+        with open(os.path.join(os.path.dirname(self.chat_js_path), "voice_assistant.js"), encoding="utf-8") as f:
+            voice_js = f.read()
+        self.assertIn("if (this._audio) return this._audio;", voice_js)
+        self.assertIn("osc.onended", voice_js)
+        self.assertIn("osc.disconnect()", voice_js)
+        self.assertIn("gain.disconnect()", voice_js)
 
         # 3. Khóa timer bong bóng thoại & di chuyển khi mở chat
         self.assertIn("setChatOpen(isOpen)", comp_js)
@@ -166,7 +207,7 @@ class TestCapybaraChatUI(unittest.TestCase):
         # 6. Đồng nhất tên gọi chính thức "Capybara" (không còn tên cũ CapyHeo / viết tắt Capy)
         self.assertNotIn("CapyHeo", html)
         self.assertNotIn("CapyHeo", chat_js)
-        self.assertIn('placeholder="Nhắn tin cho Capybara', html)
+        self.assertIn('placeholder="Nhắn tin hoặc bấm micro', html)
         self.assertIn("Mình là Capybara 🦫✨", chat_js)
         self.assertIn("Capybara đã sẵn sàng hỗ trợ bạn", chat_js)
 

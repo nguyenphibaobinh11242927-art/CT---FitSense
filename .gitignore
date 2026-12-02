@@ -24,6 +24,12 @@ docs/
 !docs/
 docs/*
 !docs/SCRUM-25-adaptive-deload.md
+!docs/
+docs/*
+!docs/SCRUM-33-voice-assistant.md
+!docs/contracts/
+!docs/algorithms/
+!docs/diagrams/
 
 # Editor and OS
 .idea/
