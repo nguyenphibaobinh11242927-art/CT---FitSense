@@ -11,6 +11,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import date, datetime
 from typing import Any
+import math
 import streamlit as st
 
 from src.adaptive_deload import evaluate_adaptive_deload
@@ -293,8 +294,34 @@ def check_is_streak_earned(rho: float, duration_sec: int, is_completed: bool = F
     """Kiểm tra điều kiện tích lũy/bảo toàn chuỗi Streak theo CT Section 4.5.
 
     Is_Streak_Earned = True nếu (rho >= 50%) OR (T_active >= 600 giây)
+
+    Tham số is_completed được giữ để tương thích API cũ nhưng không tự động
+    cấp Streak nếu không thỏa một trong hai điều kiện tối thiểu.
     """
-    return bool(rho >= 50 or duration_sec >= 600 or is_completed)
+    completion_qualified = False
+    try:
+        rho_value = float(rho)
+        completion_qualified = (
+            not isinstance(rho, bool)
+            and math.isfinite(rho_value)
+            and 50 <= rho_value <= 100
+        )
+    except (TypeError, ValueError, OverflowError):
+        pass
+
+    duration_qualified = False
+    try:
+        duration_value = float(duration_sec)
+        duration_qualified = (
+            not isinstance(duration_sec, bool)
+            and duration_sec is not None
+            and math.isfinite(duration_value)
+            and duration_value >= 600
+        )
+    except (TypeError, ValueError, OverflowError):
+        pass
+
+    return completion_qualified or duration_qualified
 
 
 def has_workout_on_date(results: dict | None, target_date: date | None = None) -> bool:

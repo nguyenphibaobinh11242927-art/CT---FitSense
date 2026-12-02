@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 from typing import Any
+import math
 import pandas as pd
 
 
@@ -239,14 +240,31 @@ def build_progress_analytics(
 
 
 def qualifies_for_streak(completion_rate: Any, duration_seconds: Any) -> bool:
-    """Chỉ ghi nhận Streak khi tỷ lệ hoàn thành đạt ít nhất 50%."""
+    """Đủ điều kiện Streak khi hoàn thành >= 50% hoặc vận động >= 10 phút."""
+    completion_qualified = False
     try:
-        return (
+        completion_value = float(completion_rate)
+        completion_qualified = (
             not isinstance(completion_rate, bool)
-            and 50 <= float(completion_rate) <= 100
+            and math.isfinite(completion_value)
+            and 50 <= completion_value <= 100
         )
     except (TypeError, ValueError, OverflowError):
-        return False
+        pass
+
+    duration_qualified = False
+    try:
+        duration_value = float(duration_seconds)
+        duration_qualified = (
+            not isinstance(duration_seconds, bool)
+            and duration_seconds is not None
+            and math.isfinite(duration_value)
+            and duration_value >= 600
+        )
+    except (TypeError, ValueError, OverflowError):
+        pass
+
+    return completion_qualified or duration_qualified
 
 
 def compute_streak(history: list[dict[str, Any]], reference_date: date | None = None) -> dict[str, Any]:
