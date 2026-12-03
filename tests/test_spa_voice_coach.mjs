@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import test from "node:test";
 import {runInNewContext} from "node:vm";
+import {ActiveTimeTracker} from "../frontend/js/components/active_time_tracker.js";
 
-function workoutView({voices = [], sendAngle, sessionApi = {}, timers = {}} = {}) {
+function workoutView({voices = [], sendAngle, sessionApi = {}, timers = {}, now = () => 0, document = null} = {}) {
   const speech = [], cues = [], calls = [];
   const voice = {
     enabled: true,
@@ -20,8 +21,10 @@ function workoutView({voices = [], sendAngle, sessionApi = {}, timers = {}} = {}
     clearTimeout,
     clearInterval,
     ...timers,
+    ActiveTimeTracker,
+    performance: {now},
     structuredClone,
-    document: {getElementById: () => null},
+    document: document || {getElementById: () => null},
     window: {speechSynthesis: {
       getVoices: () => voices,
       cancel() { calls.push("cancel"); },
@@ -122,6 +125,56 @@ test("SPA stops audio once when tracking is lost so later camera guidance can fi
   view.dispatchAngleToFSM(null, 5);
   await view.poseRequest;
   assert.deepEqual(calls, ["stop", "stop"]);
+});
+
+test("SPA active workout duration excludes rests, pauses, tracking loss, and hidden-tab time", () => {
+  let now = 0;
+  const document = {hidden: false, getElementById: () => null};
+  const {view} = workoutView({now: () => now, document});
+  view.activeTimeTracker = new ActiveTimeTracker(() => now);
+  Object.assign(view, {
+    workoutMode: "ai",
+    videoSourceType: "camera",
+    isCameraRunning: true,
+    isWorkingOut: true,
+    poseTrackingLost: false,
+  });
+
+  view.syncActiveTimeTracker();
+  now = 300_000;
+  view.isResting = true;
+  view.syncActiveTimeTracker();
+  now = 420_000;
+  view.isResting = false;
+  view.isWorkingOut = false;
+  view.syncActiveTimeTracker();
+  now = 480_000;
+  view.isWorkingOut = true;
+  view.syncActiveTimeTracker();
+  now = 780_000;
+  view.poseTrackingLost = true;
+  view.syncActiveTimeTracker();
+  now = 810_000;
+  view.poseTrackingLost = false;
+  view.syncActiveTimeTracker();
+  assert.equal(view.activeTimeTracker.getActiveSeconds(), 600);
+
+  now = 811_000;
+  view.isWorkingOut = false;
+  view.syncActiveTimeTracker();
+  assert.equal(view.activeTimeTracker.getActiveSeconds(), 601);
+
+  document.hidden = true;
+  now = 812_000;
+  view.isWorkingOut = true;
+  view.syncActiveTimeTracker();
+  now = 900_000;
+  document.hidden = false;
+  view.syncActiveTimeTracker();
+  now = 901_000;
+  view.isWorkingOut = false;
+  view.syncActiveTimeTracker();
+  assert.equal(view.activeTimeTracker.getActiveSeconds(), 602);
 });
 
 test("AI and manual modes keep independent sessions and counters with the mic enabled", async () => {

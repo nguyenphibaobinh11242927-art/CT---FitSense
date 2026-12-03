@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import test from "node:test";
 import {runInNewContext} from "node:vm";
+import {ActiveTimeTracker} from "../frontend/js/components/active_time_tracker.js";
 
 // Exercise the actual SPA methods with simulated landmarks and DOM, not a webcam.
 function setup() {
@@ -10,6 +11,7 @@ function setup() {
     .replace("export const WorkoutView", "const WorkoutView");
   const timers = [];
   const view = runInNewContext(source + "\nWorkoutView", {
+    ActiveTimeTracker,
     document: {getElementById: () => null},
     Toast: {success() {}},
     setTimeout: callback => { timers.push(callback); },

@@ -19,6 +19,8 @@ import streamlit.components.v1 as components
 
 from src.fsm_gestures import StartGestureFSM, StopGestureFSM
 from src.fsm_rep_counter import RepCounterFSM
+from src.active_time import ActiveTimeTracker
+from src.progress_analytics import qualifies_for_streak
 from src.squat_correction import SquatCorrection
 from src.planner_view import (
     count_day_target_reps,
@@ -80,6 +82,30 @@ DEFAULT_SESSION_EXERCISES = [
 def webcam_model():
     model = ROOT / "models" / "pose_landmarker_lite.task"
     return base64.b64encode(model.read_bytes()).decode("ascii")
+
+
+def _active_time_tracker() -> ActiveTimeTracker:
+    tracker = st.session_state.get("active_time_tracker")
+    if not isinstance(tracker, ActiveTimeTracker):
+        tracker = ActiveTimeTracker()
+        st.session_state["active_time_tracker"] = tracker
+    return tracker
+
+
+def _sync_active_time_tracker(
+    session: WorkoutSession,
+    pose: "PoseSession",
+    *,
+    resting: bool,
+    user_paused: bool,
+) -> None:
+    _active_time_tracker().set_running(
+        session.mode == "ai"
+        and session.status == "active"
+        and pose.started
+        and not resting
+        and not user_paused
+    )
 
 
 def process_pose_frames(
@@ -369,6 +395,7 @@ def _get_session_exercises() -> list[dict]:
 def _init_hud_state(force: bool = False):
     """Khởi tạo trạng thái bộ điều hành HUD, đồng hồ nghỉ và tiến trình hiệp."""
     if force:
+        _active_time_tracker().reset()
         st.session_state["hud_current_ex_idx"] = 0
         st.session_state["hud_current_set"] = 1
         st.session_state["hud_is_resting"] = False
@@ -511,6 +538,15 @@ def _advance_hud_set(
             # Đã hoàn thành toàn bộ bài tập trong buổi!
             st.session_state["hud_is_resting"] = False
             st.session_state["hud_all_completed"] = True
+    session = st.session_state.get("workout_session")
+    pose = pose_session or st.session_state.get("pose_session")
+    if session is not None and pose is not None:
+        _sync_active_time_tracker(
+            session,
+            pose,
+            resting=bool(st.session_state.get("hud_is_resting", False)),
+            user_paused=bool(st.session_state.get("session_user_paused", False)),
+        )
 
 
 def _clear_rest_timer() -> None:
@@ -544,6 +580,15 @@ def _finish_rest_period(
     st.session_state["hud_set_rep_start"] = 0
     if pose_session is not None:
         pose_session.prepare_next_set()
+    session = st.session_state.get("workout_session")
+    pose = pose_session or st.session_state.get("pose_session")
+    if session is not None and pose is not None:
+        _sync_active_time_tracker(
+            session,
+            pose,
+            resting=False,
+            user_paused=bool(st.session_state.get("session_user_paused", False)),
+        )
 
 
 def _skip_to_next_exercise(
@@ -644,9 +689,16 @@ def _on_webcam_change(key: str) -> None:
         st.session_state["_webcam_batch_rerun_key"] = key
     except ValueError as error:
         st.error(f"Không thể xử lý dữ liệu camera: {error}")
+    finally:
+        _sync_active_time_tracker(
+            session,
+            pose,
+            resting=bool(st.session_state.get("hud_is_resting", False)),
+            user_paused=bool(st.session_state.get("session_user_paused", False)),
+        )
 
 
-def save_result(session, outcome, manual=None):
+def save_result(session, outcome, manual=None, manual_active_seconds: float | None = None):
     finish_session(session, outcome)
     session_name, target_reps = _compute_target_reps_from_active()
     finished_at = datetime.now().strftime("%H:%M %d/%m/%Y")
@@ -658,12 +710,22 @@ def save_result(session, outcome, manual=None):
         else:
             reps_done = sum(v for k, v in manual.items() if isinstance(v, (int, float)) and k != "plank_seconds")
     effective_target = max(1, target_reps if manual is None else max(target_reps, 66))
+    if manual is None:
+        tracker = _active_time_tracker()
+        tracker.pause()
+        active_seconds = tracker.get_active_seconds()
+    else:
+        active_seconds = max(0.0, float(manual_active_seconds or 0))
+    completion_rate = min(100.0, reps_done / effective_target * 100)
     results = st.session_state.setdefault("workout_results", {})
     results.setdefault(session.session_id, {
         "mode": session.mode,
         "status": session.status,
         "reps": reps_done,
         "target_reps": effective_target,
+        "completion_rate": completion_rate,
+        "duration_sec": int(active_seconds),
+        "active_seconds": active_seconds,
         "session_name": session_name,
         "finished_at": finished_at,
         "manual": manual,
@@ -675,6 +737,7 @@ def save_result(session, outcome, manual=None):
         "mode": "AI Vision" if session.mode == "ai" else "Chế độ Tự do",
         "actual_reps": reps_done,
         "target_reps": target_reps,
+        "active_seconds": active_seconds,
         "finished_at": finished_at,
     }
     selected_workout = st.session_state.get("active_workout") or {}
@@ -708,7 +771,7 @@ def save_result(session, outcome, manual=None):
     st.session_state.pop("paused_progress", None)
     _init_hud_state(force=True)
     st.session_state["review_session_id"] = session.session_id
-    if session.status == "completed":
+    if qualifies_for_streak(completion_rate, active_seconds):
         st.session_state["has_worked_out_today"] = True
     st.session_state["pending_navigation"] = "📝 Đánh giá Sau Buổi tập"
     st.session_state["nav_selection"] = "📝 Đánh giá Sau Buổi tập"
@@ -1285,6 +1348,9 @@ def _render_ai_vision_hud_fragment() -> None:
                     st.session_state["session_user_paused"] = True
                     pose.interrupt_tracking()
                     session.status = "paused"
+                    _sync_active_time_tracker(
+                        session, pose, resting=is_resting, user_paused=True
+                    )
                     st.session_state["paused_progress"] = {
                         "reps": session.ai_reps,
                         "paused_at": datetime.now().strftime("%H:%M:%S"),
@@ -1301,6 +1367,12 @@ def _render_ai_vision_hud_fragment() -> None:
                         dur = st.session_state.get("hud_rest_duration", 60)
                         rem = st.session_state.get("hud_rest_remaining", dur)
                         st.session_state["hud_rest_start_time"] = time.time() - (dur - rem)
+                    _sync_active_time_tracker(
+                        session,
+                        pose,
+                        resting=bool(st.session_state.get("hud_is_resting", False)),
+                        user_paused=False,
+                    )
                     st.toast("Tiếp tục ghi nhận buổi tập!", icon="▶️")
                     st.rerun()
 
@@ -1377,6 +1449,14 @@ def render_session_view():
                         min_value=0, max_value=300, value=default_val * ex.get("sets", 3),
                         key=f"manual_input_{idx}",
                     )
+                manual_active_seconds = st.number_input(
+                    "Thời gian vận động thực tế (giây, không tính nghỉ)",
+                    min_value=0,
+                    max_value=86400,
+                    value=0,
+                    step=30,
+                    key="manual_active_seconds",
+                )
 
                 submitted = st.form_submit_button("🏁 Kết thúc & Lưu Buổi tập", type="primary")
                 if submitted:
@@ -1385,6 +1465,7 @@ def render_session_view():
                         manual_session,
                         "completed",
                         inputs,
+                        manual_active_seconds=manual_active_seconds,
                     )
 
         with col_right:

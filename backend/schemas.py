@@ -144,6 +144,7 @@ class SessionFinishRequest(BaseModel):
     exercise_id: str
     completed_reps: int = Field(default=0, ge=0)
     duration_seconds: int = Field(..., ge=0)
+    active_seconds: float = Field(default=0, ge=0)
     rpe: int = Field(default=7, ge=1, le=10)
     feedback_notes: Optional[str] = None
     day: Optional[str] = None
@@ -180,6 +181,7 @@ class EvaluationSubmitRequest(BaseModel):
     doms_severity: Literal["normal", "moderate", "intense"] = "moderate"
     satisfaction: Literal["very_satisfied", "satisfied", "neutral", "unsatisfied"] = "satisfied"
     duration_sec: Optional[int] = Field(default=0, ge=0)
+    active_seconds: Optional[float] = Field(default=None, ge=0)
     note: str = ""
     auto_apply: bool = True
 

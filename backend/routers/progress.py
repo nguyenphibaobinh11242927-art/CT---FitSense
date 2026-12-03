@@ -393,6 +393,7 @@ def record_workout(
     mode: Optional[str] = None,
     sets: Optional[list[dict[str, Any]]] = None,
     record_id: Optional[str] = None,
+    active_seconds: float = 0.0,
 ) -> dict[str, Any]:
     global HAS_WORKED_OUT_TODAY
     
@@ -404,7 +405,7 @@ def record_workout(
     comp_rate = completion_rate if completion_rate is not None else (
         100.0 if status == "completed" else 0.0
     )
-    if qualifies_for_streak(comp_rate, duration_sec):
+    if qualifies_for_streak(comp_rate, active_seconds):
         HAS_WORKED_OUT_TODAY = True
 
     record = {
@@ -415,6 +416,7 @@ def record_workout(
         "timestamp": datetime.now().strftime("%d/%m/%Y %H:%M"),
         "reps": reps,
         "duration_sec": duration_sec,
+        "active_seconds": active_seconds,
         "calories": calories,
         "rpe": rpe,
         "day": day or "Hôm nay",
@@ -592,9 +594,13 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
     if (duration_sec is None or duration_sec == 0) and target_w:
         duration_sec = target_w.get("duration_sec") or target_w.get("duration_seconds") or 0
     duration_sec = duration_sec or 0
+    active_seconds = payload.active_seconds
+    if active_seconds is None and target_w:
+        active_seconds = target_w.get("active_seconds", 0)
+    active_seconds = active_seconds or 0
 
-    # CT Section 4.5 Streak condition: rho >= 50% OR T_active >= 600 seconds
-    if qualifies_for_streak(comp, duration_sec):
+    # Streak duration must be active exercise time, never elapsed session time.
+    if qualifies_for_streak(comp, active_seconds):
         HAS_WORKED_OUT_TODAY = True
 
     # CT Section 4.4 4-Tier Adaptive Formulation
@@ -654,6 +660,7 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
         "doms_severity": payload.doms_severity or "moderate",
         "satisfaction": payload.satisfaction or "satisfied",
         "duration_sec": duration_sec,
+        "active_seconds": active_seconds,
         "note": payload.note,
         "auto_apply": payload.auto_apply,
         "recommendation": {
@@ -698,7 +705,7 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
     elif comp > 0 and payload.session_id != "none":
         est_reps = max(10, round(36 * comp / 100))
         fallback_exercise_id = payload.exercise_id or "push_up"
-        is_completed = qualifies_for_streak(comp, duration_sec)
+        is_completed = qualifies_for_streak(comp, active_seconds)
         record_workout(
             exercise_id=fallback_exercise_id,
             reps=est_reps,
@@ -709,6 +716,7 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
             day=payload.session_label or "Buổi tập vừa thực hiện",
             status="completed" if is_completed else "abandoned",
             record_id=payload.session_id or None,
+            active_seconds=active_seconds,
         )
 
     EVALUATION_HISTORY.insert(0, eval_record)

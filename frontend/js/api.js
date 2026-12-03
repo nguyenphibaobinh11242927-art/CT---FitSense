@@ -236,13 +236,14 @@ export const API = {
       method: "POST",
       body: JSON.stringify({ session_id: sessionId, paused }),
     }),
-    finish: ({ sessionId, exerciseId, completedReps, durationSeconds, rpe = 7, notes = "", day = null, outcome = "completed" }) => request("/api/session/finish", {
+    finish: ({ sessionId, exerciseId, completedReps, durationSeconds, activeSeconds = 0, rpe = 7, notes = "", day = null, outcome = "completed" }) => request("/api/session/finish", {
       method: "POST",
       body: JSON.stringify({
         session_id: sessionId,
         exercise_id: exerciseId,
         completed_reps: completedReps,
         duration_seconds: durationSeconds,
+        active_seconds: activeSeconds,
         rpe,
         feedback_notes: notes,
         day,

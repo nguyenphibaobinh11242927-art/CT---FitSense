@@ -8,7 +8,7 @@ Kiểm thử toàn diện:
   4. Thuật toán Thích ứng Tải trọng 4 bậc theo CT Section 4.4 (Deload -15%, Giảm nhẹ -5%, Duy trì 1.00x, Tăng tiến +10%).
   5. Lời khuyên phục hồi sinh học: Giờ nghỉ cơ bắp (24h/48h), bài tập giãn cơ cool-down và lượng nước bù.
   6. Tự động áp dụng và bảo toàn tính toàn vẹn của Kế hoạch tuần (không sửa buổi quá khứ).
-  7. Công thức bảo toàn chuỗi Streak công bằng theo CT Section 4.5 (rho >= 50% hoặc T >= 600s).
+  7. Công thức bảo toàn chuỗi Streak theo CT Section 4.5 (rho >= 50% hoặc T > 600s).
   8. Tích hợp Backend REST API (/api/progress/evaluate, /api/progress/evaluations, /api/progress/evaluation-meta).
 """
 
@@ -205,13 +205,15 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
         self.assertEqual(updated_overload[1]["exercises"][0]["reps"], 22)
 
     def test_streak_earned_condition_ct_4_5(self):
-        """7. Kiểm tra điều kiện duy trì chuỗi Streak theo CT 4.5 (rho >= 50% hoặc T >= 600s)."""
+        """7. Kiểm tra điều kiện Streak: rho >= 50% hoặc thời lượng > 600s."""
         # Hoàn thành 50% khối lượng -> Được streak
-        self.assertTrue(evaluation_view.check_is_streak_earned(rho=50, duration_sec=300))
-        # Tập đủ 10 phút (600s) dù rho chỉ 40% -> Được streak
-        self.assertTrue(evaluation_view.check_is_streak_earned(rho=40, duration_sec=600))
-        # Bỏ dở khi rho = 30% và thời gian mới 200s -> Không được streak
-        self.assertFalse(evaluation_view.check_is_streak_earned(rho=30, duration_sec=200, is_completed=False))
+        self.assertTrue(evaluation_view.check_is_streak_earned(rho=50, active_seconds=300))
+        # Tập hơn 10 phút dù rho chỉ 40% -> Được streak
+        self.assertTrue(evaluation_view.check_is_streak_earned(rho=40, active_seconds=601))
+        # Đúng 10 phút chưa đủ nếu rho dưới 50%
+        self.assertFalse(evaluation_view.check_is_streak_earned(rho=40, active_seconds=600))
+        # Hoàn thành buổi theo status nhưng không đạt ngưỡng thì không được streak
+        self.assertFalse(evaluation_view.check_is_streak_earned(rho=30, active_seconds=200))
 
     def test_backend_api_evaluation_endpoints(self):
         """8. Kiểm tra đầy đủ các REST API endpoint phục vụ đánh giá sau buổi tập."""
@@ -471,8 +473,8 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
         mon_w1 = res_reset.json()["schedule"][0]
         self.assertIn("Thân trên: Ngực", mon_w1["focus"])
 
-    def test_streak_condition_not_bypassed_by_zero_duration(self):
-        """15. Kiểm tra thời lượng 0s / bỏ dở không bị ép lên 600s để lọt qua điều kiện Streak (CT 4.5)."""
+    def test_streak_uses_active_seconds_not_elapsed_duration(self):
+        """15. Chỉ thời gian vận động thực tế >600s mới đủ điều kiện streak."""
         import backend.routers.progress as progress_mod
         progress_mod.HAS_WORKED_OUT_TODAY = False
 
@@ -484,9 +486,20 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
             "duration_sec": 30,
         })
         self.assertEqual(res.status_code, 200)
-        # Vì comp < 50 và duration_sec < 600, HAS_WORKED_OUT_TODAY KHÔNG được gán True
+        # Vì comp < 50 và duration_sec <= 600, HAS_WORKED_OUT_TODAY KHÔNG được gán True
         self.assertFalse(progress_mod.HAS_WORKED_OUT_TODAY)
         self.assertEqual(res.json()["evaluation"]["duration_sec"], 30)
+
+        # Elapsed session time alone must not qualify when active time is absent.
+        progress_mod.HAS_WORKED_OUT_TODAY = False
+        res_elapsed_only = self.client.post("/api/progress/evaluate", json={
+            "session_id": "test-elapsed-only",
+            "completion_rate": 25,
+            "rpe": 5,
+            "duration_sec": 1200,
+        })
+        self.assertEqual(res_elapsed_only.status_code, 200)
+        self.assertFalse(progress_mod.HAS_WORKED_OUT_TODAY)
 
         # Đánh giá không truyền duration_sec và comp = 25% -> duration_sec = 0, không được streak
         progress_mod.HAS_WORKED_OUT_TODAY = False
@@ -498,6 +511,27 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
         self.assertEqual(res_zero.status_code, 200)
         self.assertFalse(progress_mod.HAS_WORKED_OUT_TODAY)
         self.assertEqual(res_zero.json()["evaluation"]["duration_sec"], 0)
+
+        # Exactly 10 active minutes is not enough when completion is below 50%.
+        progress_mod.HAS_WORKED_OUT_TODAY = False
+        res_ten_minutes = self.client.post("/api/progress/evaluate", json={
+            "session_id": "test-exactly-ten-minutes",
+            "completion_rate": 25,
+            "rpe": 5,
+            "active_seconds": 600,
+        })
+        self.assertEqual(res_ten_minutes.status_code, 200)
+        self.assertFalse(progress_mod.HAS_WORKED_OUT_TODAY)
+
+        # More than 10 active minutes qualifies independently of completion.
+        res_over_ten_minutes = self.client.post("/api/progress/evaluate", json={
+            "session_id": "test-over-ten-minutes",
+            "completion_rate": 25,
+            "rpe": 5,
+            "active_seconds": 601,
+        })
+        self.assertEqual(res_over_ten_minutes.status_code, 200)
+        self.assertTrue(progress_mod.HAS_WORKED_OUT_TODAY)
 
     def test_schema_validation_and_exercise_scope_consistency(self):
         """16. Kiểm tra validation schema (duration_sec >= 0, Literal enums) & tính nhất quán ở comp=90, rpe=8."""

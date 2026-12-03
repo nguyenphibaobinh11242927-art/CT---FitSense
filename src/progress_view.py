@@ -33,7 +33,7 @@ def render_progress_view():
         avg_completion = f"{round(sum(h.get('completion_rate', 100) for h in history) / len(history), 1)}%" if history else "0%"
         st.metric(label="⚡ Tỉ lệ hoàn thành TB", value=avg_completion)
 
-    st.info("💡 **Quy tắc tính Streak thể thao công bằng:** Để tránh áp lực và bảo vệ sức khỏe, bạn không bắt buộc phải hoàn thành 100% buổi tập. Chỉ cần hoàn thành từ **50% khối lượng bài tập trở lên** hoặc **tập đủ 10 phút**, hệ thống sẽ tự động ghi nhận duy trì Chuỗi ngày (Streak) thành công!")
+    st.info("💡 **Quy tắc tính Streak thể thao công bằng:** Để tránh áp lực và bảo vệ sức khỏe, bạn không bắt buộc phải hoàn thành 100% buổi tập. Chỉ cần hoàn thành từ **50% khối lượng bài tập trở lên** hoặc **tập hơn 10 phút**, hệ thống sẽ tự động ghi nhận duy trì Chuỗi ngày (Streak) thành công!")
 
     st.markdown("---")
     st.subheader("1. Kỷ lục Động tác Tốt nhất (Personal Records - PRs)")

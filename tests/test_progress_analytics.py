@@ -237,9 +237,9 @@ class TestWorkoutStreak(unittest.TestCase):
                 self.assertEqual(result["current_streak_days"], int(qualified))
                 self.assertEqual(result["has_worked_out_today"], qualified)
 
-    def test_duration_cannot_override_completion_threshold(self):
-        for field in ("duration_sec", "duration_seconds"):
-            for duration in (0, 599, 600, 601, "600", 1200, None):
+    def test_completion_or_active_seconds_threshold_qualifies_streak(self):
+        for field in ("active_seconds",):
+            for duration in (0, 599, 600, "600", None):
                 for rate, qualified in ((49, False), (49.99, False), (50, True)):
                     with self.subTest(field=field, duration=duration, rate=rate):
                         history = [{
@@ -250,6 +250,24 @@ class TestWorkoutStreak(unittest.TestCase):
                         result = compute_streak(history, self.today)
                         self.assertEqual(result["current_streak_days"], int(qualified))
                         self.assertEqual(result["has_worked_out_today"], qualified)
+            for rate, duration, qualified in ((49, 601, True), (49.99, 1200, True), (0, 3600, True)):
+                with self.subTest(field=field, duration=duration, rate=rate):
+                    history = [{
+                        "actual_date": self.today.isoformat(),
+                        "completion_rate": rate,
+                        field: duration,
+                    }]
+                    result = compute_streak(history, self.today)
+                    self.assertEqual(result["current_streak_days"], int(qualified))
+                    self.assertEqual(result["has_worked_out_today"], qualified)
+
+    def test_elapsed_duration_does_not_qualify_without_active_time(self):
+        history = [{
+            "actual_date": self.today.isoformat(),
+            "completion_rate": 49,
+            "duration_sec": 1200,
+        }]
+        self.assertFalse(compute_streak(history, self.today)["has_worked_out_today"])
 
     def test_consecutive_days_and_duplicates(self):
         history = [

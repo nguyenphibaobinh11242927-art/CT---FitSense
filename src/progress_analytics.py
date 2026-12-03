@@ -5,6 +5,7 @@ Decoupled from FastAPI/UI for deterministic unit testing.
 from __future__ import annotations
 
 from datetime import date, timedelta
+import math
 from typing import Any
 import pandas as pd
 
@@ -238,15 +239,30 @@ def build_progress_analytics(
     }
 
 
-def qualifies_for_streak(completion_rate: Any, duration_seconds: Any) -> bool:
-    """Chỉ ghi nhận Streak khi tỷ lệ hoàn thành đạt ít nhất 50%."""
+def qualifies_for_streak(completion_rate: Any, active_seconds: Any) -> bool:
+    """Qualify a streak at >=50% completion or strictly over 10 active minutes."""
+    completion_qualifies = False
     try:
-        return (
+        completion = float(completion_rate)
+        completion_qualifies = (
             not isinstance(completion_rate, bool)
-            and 50 <= float(completion_rate) <= 100
+            and math.isfinite(completion)
+            and 50 <= completion <= 100
         )
     except (TypeError, ValueError, OverflowError):
-        return False
+        pass
+
+    try:
+        active_duration = float(active_seconds)
+        duration_qualifies = (
+            not isinstance(active_seconds, bool)
+            and math.isfinite(active_duration)
+            and active_duration > 600
+        )
+    except (TypeError, ValueError, OverflowError):
+        duration_qualifies = False
+
+    return completion_qualifies or duration_qualifies
 
 
 def compute_streak(history: list[dict[str, Any]], reference_date: date | None = None) -> dict[str, Any]:
@@ -257,8 +273,8 @@ def compute_streak(history: list[dict[str, Any]], reference_date: date | None = 
             day = date.fromisoformat(record.get("actual_date", ""))
         except (TypeError, ValueError):
             continue
-        duration = record.get("duration_sec") or record.get("duration_seconds")
-        if day <= today and qualifies_for_streak(record.get("completion_rate"), duration):
+        active_seconds = record.get("active_seconds")
+        if day <= today and qualifies_for_streak(record.get("completion_rate"), active_seconds):
             days.add(day)
 
     longest = run = 0

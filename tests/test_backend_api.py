@@ -340,11 +340,16 @@ class TestBackendAPI(unittest.TestCase):
             summary = self.client.get(f"/api/session/summary/{session_id}").json()
             self.assertEqual((summary["total_reps"], summary["total_target_reps"]), (24, 24))
             self.assertEqual([entry["reps"] for entry in summary["sets"]], [12, 12])
-            finish = {"session_id": session_id, "exercise_id": "squat", "completed_reps": 12, "duration_seconds": 180}
+            finish = {
+                "session_id": session_id, "exercise_id": "squat", "completed_reps": 12,
+                "duration_seconds": 240, "active_seconds": 180,
+            }
             first = self.client.post("/api/session/finish", json=finish).json()
             self.assertEqual(first["record"]["reps"], 24)
             self.assertEqual(first["record"]["status"], "completed")
             self.assertEqual(first["record"]["mode"], "ai")
+            self.assertEqual(first["record"]["active_seconds"], 180)
+            self.assertEqual(first["calories_burned"], 21.6)
             self.assertEqual(self.client.post("/api/session/finish", json=finish).json(), first)
             self.assertEqual(len(progress.WORKOUT_HISTORY), 1)
             self.assertEqual(self.client.post("/api/session/fsm-rep", json={
@@ -568,14 +573,14 @@ def test_scrum24_streak_preserves_actual_completion_rate(monkeypatch):
     monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
     monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
     monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
-    workout = progress.record_workout("squat", 49, 60, 7, completion_rate=49)
+    workout = progress.record_workout("squat", 49, 60, 7, completion_rate=49, active_seconds=30)
     progress.submit_evaluation(
         EvaluationSubmitRequest(session_id=workout["id"], completion_rate=100, rpe=7, auto_apply=False)
     )
     assert progress.WORKOUT_HISTORY[0]["completion_rate"] == 49
     assert progress.get_stats()["current_streak_days"] == 0
 
-    progress.record_workout("squat", 50, 60, 7, completion_rate=50)
+    progress.record_workout("squat", 50, 60, 7, completion_rate=50, active_seconds=30)
     assert progress.get_stats()["current_streak_days"] == 1
 
 

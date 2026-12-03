@@ -283,12 +283,12 @@ def apply_adaptive_adjustment_to_schedule(
     return updated, modified_count
 
 
-def check_is_streak_earned(rho: float, duration_sec: int, is_completed: bool = False) -> bool:
+def check_is_streak_earned(rho: float, active_seconds: float) -> bool:
     """Kiểm tra điều kiện tích lũy/bảo toàn chuỗi Streak theo CT Section 4.5.
 
-    Is_Streak_Earned = True nếu (rho >= 50%) OR (T_active >= 600 giây)
+    Is_Streak_Earned = True nếu (rho >= 50%) OR (T_active > 600 giây)
     """
-    return bool(rho >= 50 or duration_sec >= 600 or is_completed)
+    return bool(rho >= 50 or active_seconds > 600)
 
 
 def has_workout_on_date(results: dict | None, target_date: date | None = None) -> bool:
@@ -463,8 +463,8 @@ def render_evaluation_view():
 
         if st.button("💾 Gửi Đánh giá & Xem Đề xuất AI", type="primary", use_container_width=True):
             # 1. Tính toán Streak theo CT 4.5
-            is_completed = bool(result and result.get("status") == "completed")
-            streak_earned = check_is_streak_earned(completion_rate, duration_sec, is_completed)
+            active_seconds = float(result.get("active_seconds", 0)) if isinstance(result, dict) else 0
+            streak_earned = check_is_streak_earned(completion_rate, active_seconds)
             if streak_earned:
                 st.session_state["has_worked_out_today"] = True
 

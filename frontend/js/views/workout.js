@@ -5,6 +5,7 @@
 
 import { API } from "../api.js";
 import { Toast } from "../components/toast.js";
+import { ActiveTimeTracker } from "../components/active_time_tracker.js";
 import { createVoiceCoach } from "/assets/webcam/voice_coach.mjs?v=voice-feedback-3";
 import { createCameraPositionMonitor, POSITION_MESSAGES } from "../camera_position.mjs?v=3.0.1";
 import { createVoiceCommands } from "../voice_commands.mjs?v=3.0.1";
@@ -229,6 +230,8 @@ export const WorkoutView = {
   xGestureTriggered: false,
 
   sessionStartTime: 0,
+  activeTimeTracker: new ActiveTimeTracker(),
+  activeTimeVisibilityHandler: null,
   sessionTimerInterval: null,
   restCountdownTimer: null,
 
@@ -862,6 +865,29 @@ export const WorkoutView = {
     });
   },
 
+  syncActiveTimeTracker() {
+    const visible = typeof document === "undefined" || !document.hidden;
+    const trackingAvailable = this.workoutMode !== "ai" ||
+      (this.videoSourceType !== "none" && !this.poseTrackingLost);
+    this.activeTimeTracker.setRunning(
+      this.isWorkingOut && !this.isResting && !this.sessionClosing && !this.sessionClosed &&
+        visible && trackingAvailable,
+    );
+  },
+
+  clearActiveTimeVisibilityListener() {
+    if (!this.activeTimeVisibilityHandler || typeof document === "undefined") return;
+    document.removeEventListener("visibilitychange", this.activeTimeVisibilityHandler);
+    this.activeTimeVisibilityHandler = null;
+  },
+
+  bindActiveTimeVisibilityListener() {
+    this.clearActiveTimeVisibilityListener();
+    if (typeof document === "undefined") return;
+    this.activeTimeVisibilityHandler = () => this.syncActiveTimeTracker();
+    document.addEventListener("visibilitychange", this.activeTimeVisibilityHandler);
+  },
+
   async startSession(
     exerciseId,
     exerciseName,
@@ -871,6 +897,9 @@ export const WorkoutView = {
     prescription = {}
   ) {
     this.leave();
+    this.clearActiveTimeVisibilityListener();
+    this.activeTimeTracker.reset();
+    this.bindActiveTimeVisibilityListener();
     this.sessionStartTime = 0;
     this.sessionId = null;
     this.poseRequest = null;
@@ -891,6 +920,7 @@ export const WorkoutView = {
     this.currentSet = 1;
     this.totalSets = 3;
     this.isResting = false;
+    this.poseTrackingLost = true;
     this.videoSourceType = "none";
 
     // Initialize exercise list
@@ -1042,6 +1072,7 @@ export const WorkoutView = {
 
   startRestTimer(seconds = null, nextInfo = "", onFinishCallback = null, resumeExisting = false) {
     this.isResting = true;
+    this.syncActiveTimeTracker();
     if (!resumeExisting) {
       this.restDurationSec = seconds ?? this.restDurationSec ?? 60;
       this.restSeconds = this.restDurationSec;
@@ -1147,6 +1178,7 @@ export const WorkoutView = {
     clearInterval(this.restTimerInterval);
     this.restTimerInterval = null;
     this.isResting = false;
+    this.syncActiveTimeTracker();
 
     const overlay = document.getElementById("hud-rest-overlay");
     if (overlay) {
@@ -1444,18 +1476,19 @@ export const WorkoutView = {
     if (!this.sessionStartTime) {
       this.sessionStartTime = Date.now();
     }
+    this.syncActiveTimeTracker();
 
     clearInterval(this.sessionTimerInterval);
     this.sessionTimerInterval = setInterval(() => {
-      const elapsed = Math.floor((Date.now() - this.sessionStartTime) / 1000);
-      const m = String(Math.floor(elapsed / 60)).padStart(2, "0");
-      const s = String(elapsed % 60).padStart(2, "0");
+      const activeSeconds = Math.floor(this.activeTimeTracker.getActiveSeconds());
+      const m = String(Math.floor(activeSeconds / 60)).padStart(2, "0");
+      const s = String(activeSeconds % 60).padStart(2, "0");
       const timerEl = document.getElementById("hud-timer");
       if (timerEl) timerEl.textContent = `${m}:${s}`;
 
       const calEl = document.getElementById("hud-calories");
       if (calEl) {
-        const cal = (this.repCount * 0.4 + (elapsed / 60) * 4).toFixed(1);
+        const cal = (this.repCount * 0.4 + (activeSeconds / 60) * 4).toFixed(1);
         calEl.textContent = `${cal} kcal`;
       }
     }, 1000);
@@ -1467,6 +1500,7 @@ export const WorkoutView = {
 
   pauseWorkout() {
     this.isWorkingOut = false;
+    this.syncActiveTimeTracker();
     this.poseEpoch++;
     this.stopVoice();
     clearInterval(this.sessionTimerInterval);
@@ -1640,6 +1674,8 @@ export const WorkoutView = {
     cancelAnimationFrame(this.animationLoopId);
     this.videoSourceType = "none";
     this.isCameraRunning = false;
+    this.poseTrackingLost = true;
+    this.syncActiveTimeTracker();
     this.posePositionWarning = null;
     this.poseWarningCandidate = null;
     this.poseWarningCandidateTime = 0;
@@ -1708,10 +1744,13 @@ export const WorkoutView = {
 
     const sendTrackedAngle = (angle, now, landmarkType) => {
       if (angle === null) {
+        this.poseTrackingLost = true;
         if (!trackingLossSent) pendingTrackingLoss = true;
       } else {
+        this.poseTrackingLost = false;
         trackingLossSent = false;
       }
+      this.syncActiveTimeTracker();
       if (pendingTrackingLoss) {
         if (this.dispatchAngleToFSM(null, now, landmarkType, true)) {
           pendingTrackingLoss = false;
@@ -2181,6 +2220,7 @@ export const WorkoutView = {
       const trackingLost = data.status === "paused" || data.tracking_lost === true;
       if (trackingLost && !this.poseTrackingLost) this.stopVoice();
       this.poseTrackingLost = trackingLost;
+      this.syncActiveTimeTracker();
       if (data.voice_event) this.playVoiceEvent({...data.voice_event, captured_at: capturedAt});
       if (data.rep_incremented) this.onRepCounted();
     }).catch(() => {}).finally(() => {
@@ -2444,6 +2484,8 @@ export const WorkoutView = {
       this.voiceCommands?.stop();
     }
     this.isWorkingOut = false;
+    this.syncActiveTimeTracker();
+    this.clearActiveTimeVisibilityListener();
     this.poseEpoch++;
     clearTimeout(this.setCompletionTimer);
     this.setCompletionTimer = null;
@@ -2493,11 +2535,12 @@ export const WorkoutView = {
     try {
       await this.leave();
       const elapsed = this.sessionStartTime ? Math.floor((Date.now() - this.sessionStartTime) / 1000) : 0;
+      const activeSeconds = this.activeTimeTracker.getActiveSeconds();
       const reps = this.workoutMode === "ai"
         ? (await API.session.summary(sessionId)).total_reps
         : [...this.manualSetReps.values()].reduce((total, count) => total + count, 0);
       if (sessionId !== this.sessionId) return;
-      this.openRPEEvaluationModal(reps, elapsed, outcome);
+      this.openRPEEvaluationModal(reps, activeSeconds, elapsed, outcome);
     } catch {
       Toast.error("Không thể lấy kết quả buổi tập. Hãy thử lại.");
     } finally {
@@ -2505,13 +2548,13 @@ export const WorkoutView = {
     }
   },
 
-  async saveWorkoutResult(reps, durationSeconds, rpe, notes, outcome) {
+  async saveWorkoutResult(reps, durationSeconds, activeSeconds, rpe, notes, outcome) {
     const sessionId = this.sessionId;
     const result = await API.session.finish({
       sessionId,
       exerciseId: this.exerciseId,
       completedReps: this.workoutMode === "manual" ? reps : undefined,
-      durationSeconds, rpe, notes, day: this.day, outcome,
+      durationSeconds, activeSeconds, rpe, notes, day: this.day, outcome,
     });
     if (sessionId !== this.sessionId) return result;
     this.sessionClosed = true;
@@ -2523,7 +2566,7 @@ export const WorkoutView = {
     return result;
   },
 
-  openRPEEvaluationModal(reps, durationSec, outcome = "completed") {
+  openRPEEvaluationModal(reps, activeSeconds, durationSec, outcome = "completed") {
     const sessionId = this.sessionId;
     const modal = document.getElementById("modal-rpe");
     const body = document.getElementById("rpe-modal-body");
@@ -2536,7 +2579,8 @@ export const WorkoutView = {
           ${abandoned ? "Bỏ dở buổi tập?" : "Hoàn thành buổi tập"}
         </h3>
         <p style="font-size: 0.9rem; color: var(--text-secondary); margin-top: 0.2rem;">
-          Bạn đã ghi nhận <b>${reps} reps</b> trong <b>${Math.floor(durationSec / 60)}p ${durationSec % 60}s</b>.
+          Bạn đã ghi nhận <b>${reps} reps</b> · vận động thực tế <b>${Math.floor(activeSeconds / 60)}p ${Math.floor(activeSeconds % 60)}s</b>
+          · tổng thời gian buổi <b>${Math.floor(durationSec / 60)}p ${durationSec % 60}s</b>.
         </p>
       </div>
 
@@ -2602,7 +2646,7 @@ export const WorkoutView = {
       const notes = body.querySelector("#rpe-notes")?.value || "";
 
       try {
-        await this.saveWorkoutResult(reps, durationSec, rpeVal, notes, outcome);
+        await this.saveWorkoutResult(reps, durationSec, activeSeconds, rpeVal, notes, outcome);
         modal.classList.remove("active");
       } catch (e) {
         Toast.error("Lỗi lưu kết quả: " + e.message);
