@@ -6,11 +6,17 @@ from copy import deepcopy
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import math
+import re
 from typing import TypedDict
 
 
 DELOAD_FACTOR = 0.85
 DELOAD_COMPLETION_THRESHOLD = 0.70
+MINOR_DELOAD_FACTOR = 0.95
+OVERLOAD_FACTOR = 1.10
+MINOR_DELOAD_REP_DELTA = -1
+DELOAD_REP_DELTA = -2
+OVERLOAD_REP_DELTA = 2
 MINIMUM_STREAK_COMPLETION_THRESHOLD = 0.50
 MINIMUM_ACTIVE_MINUTES = 10.0
 
@@ -19,11 +25,19 @@ class Exercise(TypedDict, total=False):
     """Exercise fields whose loads can be adapted for the next workout."""
 
     weight_kg: float
-    reps: int
-    target_reps: int
+    reps: int | str
+    target_reps: int | str
     duration_sec: int
     hold_sec: int
     hold_seconds: int
+    rest_sec: int
+    rest_seconds: int
+
+
+class AdaptiveStrategy(TypedDict):
+    strategy: str
+    multiplier: float
+    rep_delta: int
 
 
 class DeloadProposal(TypedDict):
@@ -42,6 +56,7 @@ class StreakResult(TypedDict):
 
 class PostWorkoutEvaluation(TypedDict):
     completion_ratio: float
+    strategy: AdaptiveStrategy
     deload_proposal: DeloadProposal
     streak_result: StreakResult
 
@@ -81,7 +96,11 @@ def _validate_exercises(exercises: list[Exercise]) -> None:
         for field in ("weight_kg",):
             if field in exercise:
                 _bounded_number(exercise[field], f"exercises[{index}].{field}", minimum=0)
-        for field in ("reps", "target_reps", "duration_sec", "hold_sec", "hold_seconds"):
+        for field in ("reps", "target_reps"):
+            if field not in exercise:
+                continue
+            _parse_reps_value(exercise[field], f"exercises[{index}].{field}")
+        for field in ("duration_sec", "hold_sec", "hold_seconds", "rest_sec", "rest_seconds"):
             if field not in exercise:
                 continue
             value = exercise[field]
@@ -89,6 +108,91 @@ def _validate_exercises(exercises: list[Exercise]) -> None:
                 raise TypeError(f"exercises[{index}].{field} must be an integer.")
             if value < 0:
                 raise ValueError(f"exercises[{index}].{field} must be >= 0.")
+
+
+_DURATION_RE = re.compile(r"^(\s*)(\d+)(\s*)(s|sec|secs|second|seconds)(\s*)$", re.IGNORECASE)
+_REP_RANGE_RE = re.compile(r"^\s*(\d+)\s*-\s*(\d+)\s*$")
+
+
+def _parse_reps_value(value: object, name: str) -> tuple[int, str, str]:
+    if type(value) is int:
+        if value < 0:
+            raise ValueError(f"{name} must be >= 0.")
+        return value, "integer", ""
+    if not isinstance(value, str):
+        raise TypeError(f"{name} must be an integer or a numeric string.")
+    if value.strip().isdigit():
+        return int(value.strip()), "string", ""
+    match = _REP_RANGE_RE.fullmatch(value)
+    if match:
+        lower, upper = int(match.group(1)), int(match.group(2))
+        if lower < 0 or upper < lower:
+            raise ValueError(f"{name} must be a non-negative ascending rep range.")
+        return lower, "range", str(upper)
+    match = _DURATION_RE.fullmatch(value)
+    if match:
+        return int(match.group(2)), "duration", match.group(4)
+    raise ValueError(f"{name} must contain a numeric rep count or duration in seconds.")
+
+
+def _scaled_count(value: int, factor: float, minimum: int) -> int:
+    try:
+        return max(
+            minimum,
+            int((Decimal(value) * Decimal(str(factor))).quantize(Decimal("1"), rounding=ROUND_HALF_UP)),
+        )
+    except (InvalidOperation, OverflowError) as exc:
+        raise ValueError("Scaled exercise value is outside the supported numeric range.") from exc
+
+
+def _scale_reps_value(value: int | str, factor: float) -> int | str:
+    count, value_kind, suffix = _parse_reps_value(value, "reps")
+    if value_kind == "range":
+        upper = int(suffix)
+        lower_scaled = _scale_count_without_increase(count, factor, 1)
+        upper_scaled = _scale_count_without_increase(upper, factor, 1)
+        return f"{lower_scaled}-{max(lower_scaled, upper_scaled)}"
+    minimum = 5 if value_kind == "duration" else 1
+    scaled = _scale_count_without_increase(count, factor, minimum)
+    if value_kind == "integer":
+        return scaled
+    if value_kind == "duration":
+        return f"{scaled}{suffix}"
+    return str(scaled)
+
+
+def _scale_count_without_increase(value: int, factor: float, minimum: int) -> int:
+    if value <= minimum:
+        return value
+    return min(value, _scaled_count(value, factor, minimum))
+
+
+def scheduled_rest_dates(
+    schedule: list[dict] | None,
+    start_date: date,
+    end_date: date,
+) -> set[date]:
+    """Expand a weekly plan's Rest Days to calendar dates in the requested range."""
+    if not isinstance(schedule, list) or start_date > end_date:
+        return set()
+    from src.adaptive_weekly_plan import DAYS
+
+    rest_weekdays = set()
+    for entry in schedule:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            weekday = DAYS.index(entry.get("day"))
+        except ValueError:
+            continue
+        if entry.get("is_rest") or not entry.get("exercises"):
+            rest_weekdays.add(weekday)
+    span = (end_date - start_date).days
+    return {
+        start_date.fromordinal(start_date.toordinal() + offset)
+        for offset in range(span + 1)
+        if (start_date.weekday() + offset) % 7 in rest_weekdays
+    }
 
 
 def compute_completion_ratio(actual_volume: float, planned_volume: float) -> float:
@@ -126,11 +230,152 @@ def apply_deload_to_exercises(exercises: list[Exercise]) -> list[Exercise]:
 
         for field in ("reps", "target_reps"):
             if field in exercise:
-                exercise[field] = max(1, math.floor(exercise[field] * DELOAD_FACTOR + 0.5))
+                exercise[field] = _scale_reps_value(exercise[field], DELOAD_FACTOR)
         for field in ("duration_sec", "hold_sec", "hold_seconds"):
             if field in exercise:
-                exercise[field] = max(5, math.floor(exercise[field] * DELOAD_FACTOR + 0.5))
+                exercise[field] = _scale_count_without_increase(
+                    exercise[field], DELOAD_FACTOR, 5
+                )
+        rest_fields = [
+            field for field in ("rest_sec", "rest_seconds") if field in exercise
+        ]
+        if rest_fields:
+            for field in rest_fields:
+                exercise[field] += 15
+        else:
+            exercise["rest_sec"] = 75
     return adjusted
+
+
+def _strategy_from_ratio(completion_ratio: float, rpe: float) -> AdaptiveStrategy:
+    completion_percent = completion_ratio * 100
+    if completion_ratio < DELOAD_COMPLETION_THRESHOLD or rpe >= 9:
+        return {
+            "strategy": "deload",
+            "multiplier": DELOAD_FACTOR,
+            "rep_delta": DELOAD_REP_DELTA,
+        }
+    if (70 <= completion_percent < 85) or (rpe == 8 and completion_percent < 90):
+        return {
+            "strategy": "minor_deload",
+            "multiplier": MINOR_DELOAD_FACTOR,
+            "rep_delta": MINOR_DELOAD_REP_DELTA,
+        }
+    if completion_percent >= 90 and rpe <= 6:
+        return {
+            "strategy": "overload",
+            "multiplier": OVERLOAD_FACTOR,
+            "rep_delta": OVERLOAD_REP_DELTA,
+        }
+    return {"strategy": "maintenance", "multiplier": 1.0, "rep_delta": 0}
+
+
+def compute_adaptive_adjustment(completion_ratio: float, rpe: int) -> AdaptiveStrategy:
+    """Choose one shared adaptive strategy from a ratio in [0, 1] and integer RPE."""
+    ratio = _bounded_number(
+        completion_ratio, "completion_ratio", minimum=0, maximum=1
+    )
+    if type(rpe) is not int or not 1 <= rpe <= 10:
+        raise ValueError("rpe must be an integer from 1 through 10.")
+    return _strategy_from_ratio(ratio, rpe)
+
+
+def adjust_exercises_for_strategy(
+    exercises: list[Exercise],
+    strategy: str,
+    multiplier: float,
+    rep_delta: int = 0,
+) -> list[Exercise]:
+    """Apply one strategy consistently while preserving plan field types."""
+    _validate_exercises(exercises)
+    if strategy == "deload":
+        return apply_deload_to_exercises(exercises)
+
+    adjusted = deepcopy(exercises)
+    for exercise in adjusted:
+        if strategy == "minor_deload":
+            for field in ("reps", "target_reps"):
+                if field in exercise:
+                    exercise[field] = _scale_reps_value(exercise[field], multiplier)
+        elif strategy == "overload" and "reps" in exercise:
+            count, value_kind, suffix = _parse_reps_value(exercise["reps"], "reps")
+            if value_kind == "duration":
+                continue
+            if value_kind == "range":
+                upper = int(suffix)
+                exercise["reps"] = f"{min(50, count + rep_delta)}-{min(50, upper + rep_delta)}"
+            else:
+                scaled = min(50, count + rep_delta)
+                exercise["reps"] = scaled if value_kind == "integer" else str(scaled)
+    return adjusted
+
+
+def find_next_matching_session(
+    schedule: list[dict],
+    source_exercises: list[dict],
+    source_date: date,
+) -> tuple[int, list[int]] | None:
+    """Find the next uncompleted planned day sharing an exercise or muscle group."""
+    if not isinstance(schedule, list) or not isinstance(source_exercises, list):
+        return None
+
+    from src.adaptive_weekly_plan import DAYS, muscle_tags
+
+    target_ids = {
+        str(ex.get("id") or ex.get("exercise_id"))
+        for ex in source_exercises
+        if isinstance(ex, dict) and (ex.get("id") or ex.get("exercise_id"))
+    }
+    target_muscles = set()
+    for exercise in source_exercises:
+        if not isinstance(exercise, dict):
+            continue
+        normalized = {
+            **exercise,
+            "primary_muscle": exercise.get("primary_muscle")
+            or " ".join(exercise.get("primary_muscles", [])),
+            "secondary_muscle": exercise.get("secondary_muscle")
+            or " ".join(exercise.get("secondary_muscles", [])),
+        }
+        target_muscles.update(muscle_tags({"exercises": [normalized]}))
+    if not target_ids and not target_muscles:
+        return None
+
+    entries = []
+    for index, day in enumerate(schedule):
+        if not isinstance(day, dict):
+            continue
+        try:
+            weekday = DAYS.index(day.get("day"))
+        except ValueError:
+            continue
+        days_until = (weekday - source_date.weekday()) % 7 or 7
+        entries.append((days_until, index, day))
+
+    for _, day_index, day in sorted(entries):
+        if (
+            day.get("is_rest")
+            or day.get("workout_status") == "completed"
+            or day.get("is_completed")
+        ):
+            continue
+        exercise_indexes = []
+        for exercise_index, exercise in enumerate(day.get("exercises", [])):
+            if not isinstance(exercise, dict) or exercise.get("paused"):
+                continue
+            exercise_id = str(exercise.get("id") or exercise.get("exercise_id") or "")
+            normalized = {
+                **exercise,
+                "primary_muscle": exercise.get("primary_muscle")
+                or " ".join(exercise.get("primary_muscles", [])),
+                "secondary_muscle": exercise.get("secondary_muscle")
+                or " ".join(exercise.get("secondary_muscles", [])),
+            }
+            if exercise_id in target_ids or muscle_tags({"exercises": [normalized]}) & target_muscles:
+                exercise_indexes.append(exercise_index)
+        if exercise_indexes:
+            return day_index, exercise_indexes
+    return None
 
 
 def evaluate_adaptive_deload(
@@ -144,9 +389,10 @@ def evaluate_adaptive_deload(
     _validate_exercises(exercises)
 
     reasons = []
-    if ratio < DELOAD_COMPLETION_THRESHOLD:
+    strategy = _strategy_from_ratio(ratio, perceived_effort)["strategy"]
+    if strategy == "deload" and ratio < DELOAD_COMPLETION_THRESHOLD:
         reasons.append("completion_below_70_percent")
-    if perceived_effort >= 9:
+    if strategy == "deload" and perceived_effort >= 9:
         reasons.append("rpe_at_least_9")
 
     should_deload = bool(reasons)
@@ -161,15 +407,29 @@ def evaluate_adaptive_deload(
 
 
 def evaluate_minimum_streak(
-    completion_ratio: float,
+    completion_ratio: float | None,
     active_minutes: float,
     current_streak: int,
     last_qualified_date: date | None,
     current_date: date,
+    *,
+    completed_reps: int,
+    status: str,
+    scheduled_rest_days: set[date] | None = None,
 ) -> StreakResult:
     """Evaluate the minimum streak rule with same-day idempotency and date-gap handling."""
-    ratio = _bounded_number(completion_ratio, "completion_ratio", minimum=0, maximum=1)
+    ratio = (
+        None
+        if completion_ratio is None
+        else _bounded_number(completion_ratio, "completion_ratio", minimum=0, maximum=1)
+    )
     active = _bounded_number(active_minutes, "active_minutes", minimum=0)
+    if type(completed_reps) is not int:
+        raise TypeError("completed_reps must be an integer.")
+    if completed_reps < 0:
+        raise ValueError("completed_reps must be >= 0.")
+    if status not in ("completed", "abandoned"):
+        raise ValueError("status must be 'completed' or 'abandoned'.")
     if type(current_streak) is not int:
         raise TypeError("current_streak must be an integer.")
     if current_streak < 0:
@@ -182,18 +442,31 @@ def evaluate_minimum_streak(
         if last_qualified_date > current_date:
             raise ValueError("last_qualified_date cannot be after current_date.")
 
+    rest_days = scheduled_rest_days or set()
+    for rest_day in rest_days:
+        if isinstance(rest_day, datetime) or not isinstance(rest_day, date):
+            raise TypeError("scheduled_rest_days must contain date values.")
+
     qualified = (
-        ratio >= MINIMUM_STREAK_COMPLETION_THRESHOLD
-        or active >= MINIMUM_ACTIVE_MINUTES
+        status == "completed"
+        and completed_reps > 0
+        and (
+            (ratio is not None and ratio >= MINIMUM_STREAK_COMPLETION_THRESHOLD)
+            or active >= MINIMUM_ACTIVE_MINUTES
+        )
     )
     if qualified:
         if last_qualified_date is None:
             new_streak, status = 1, "qualified"
         else:
             gap = (current_date - last_qualified_date).days
+            missed_days = {
+                last_qualified_date.fromordinal(last_qualified_date.toordinal() + offset)
+                for offset in range(1, gap)
+            }
             if gap == 0:
                 new_streak, status = max(1, current_streak), "already_qualified_today"
-            elif gap == 1:
+            elif missed_days.issubset(rest_days):
                 new_streak, status = current_streak + 1, "streak_extended"
             else:
                 new_streak, status = 1, "streak_restarted"
@@ -204,10 +477,15 @@ def evaluate_minimum_streak(
             "status": status,
         }
 
-    expired = (
-        last_qualified_date is not None
-        and (current_date - last_qualified_date).days > 1
+    missed_days = (
+        {
+            last_qualified_date.fromordinal(last_qualified_date.toordinal() + offset)
+            for offset in range(1, (current_date - last_qualified_date).days)
+        }
+        if last_qualified_date is not None
+        else set()
     )
+    expired = last_qualified_date is not None and not missed_days.issubset(rest_days)
     return {
         "qualified": False,
         "new_streak": 0 if expired else current_streak,
@@ -225,13 +503,38 @@ def evaluate_post_workout(
     last_qualified_date: date | None,
     current_date: date,
     exercises: list[Exercise],
+    *,
+    completed_reps: int,
+    status: str,
+    scheduled_rest_days: set[date] | None = None,
+    streak_completion_ratio: float | None = None,
 ) -> PostWorkoutEvaluation:
     """Combine completion, next-session deload, and streak evaluation."""
     ratio = compute_completion_ratio(actual_volume, planned_volume)
+    streak_ratio = (
+        ratio
+        if streak_completion_ratio is None
+        else _bounded_number(
+            streak_completion_ratio,
+            "streak_completion_ratio",
+            minimum=0,
+            maximum=1,
+        )
+    )
     return {
         "completion_ratio": ratio,
+        "strategy": _strategy_from_ratio(
+            ratio, _bounded_number(rpe, "rpe", minimum=1, maximum=10)
+        ),
         "deload_proposal": evaluate_adaptive_deload(ratio, rpe, exercises),
         "streak_result": evaluate_minimum_streak(
-            ratio, active_minutes, current_streak, last_qualified_date, current_date
+            streak_ratio,
+            active_minutes,
+            current_streak,
+            last_qualified_date,
+            current_date,
+            completed_reps=completed_reps,
+            status=status,
+            scheduled_rest_days=scheduled_rest_days,
         ),
     }

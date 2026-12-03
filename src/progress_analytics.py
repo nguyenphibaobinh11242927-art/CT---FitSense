@@ -9,6 +9,8 @@ from typing import Any
 import math
 import pandas as pd
 
+from src.adaptive_deload import evaluate_minimum_streak, scheduled_rest_dates
+
 
 PLANK_KEYWORDS = ("plank", "side_plank", "forearm plank")
 
@@ -239,53 +241,107 @@ def build_progress_analytics(
     }
 
 
-def qualifies_for_streak(completion_rate: Any, duration_seconds: Any) -> bool:
-    """Đủ điều kiện Streak khi hoàn thành >= 50% hoặc vận động >= 10 phút."""
-    completion_qualified = False
+def qualifies_for_streak(
+    completion_rate: Any,
+    duration_seconds: Any,
+    completed_reps: Any = None,
+    status: Any = None,
+) -> bool:
+    """Đủ điều kiện Streak khi buổi hoàn tất có reps và đạt một trong hai ngưỡng."""
     try:
-        completion_value = float(completion_rate)
-        completion_qualified = (
-            not isinstance(completion_rate, bool)
-            and math.isfinite(completion_value)
-            and 50 <= completion_value <= 100
-        )
-    except (TypeError, ValueError, OverflowError):
-        pass
+        ratio = None
+        if completion_rate is not None:
+            if isinstance(completion_rate, bool) or not isinstance(completion_rate, (int, float)):
+                return False
+            if not math.isfinite(completion_rate) or not 0 <= completion_rate <= 100:
+                return False
+            ratio = completion_rate / 100
 
-    duration_qualified = False
-    try:
+        if isinstance(duration_seconds, bool):
+            return False
+        if duration_seconds is None:
+            duration_seconds = 0
         duration_value = float(duration_seconds)
-        duration_qualified = (
-            not isinstance(duration_seconds, bool)
-            and duration_seconds is not None
-            and math.isfinite(duration_value)
-            and duration_value >= 600
-        )
+        if not math.isfinite(duration_value) or duration_value < 0:
+            return False
+
+        if isinstance(completed_reps, str) and completed_reps.isascii() and completed_reps.isdigit():
+            completed_reps = int(completed_reps)
+        if type(completed_reps) is not int or completed_reps <= 0 or status != "completed":
+            return False
+
+        return evaluate_minimum_streak(
+            ratio,
+            duration_value / 60,
+            0,
+            None,
+            date.today(),
+            completed_reps=completed_reps,
+            status=status,
+        )["qualified"]
     except (TypeError, ValueError, OverflowError):
-        pass
-
-    return completion_qualified or duration_qualified
+        return False
 
 
-def compute_streak(history: list[dict[str, Any]], reference_date: date | None = None) -> dict[str, Any]:
-    today = reference_date or date.today()
+def _qualified_workout_dates(
+    history: list[dict[str, Any]],
+    reference_date: date,
+) -> set[date]:
     days = set()
     for record in history:
+        if not isinstance(record, dict):
+            continue
         try:
             day = date.fromisoformat(record.get("actual_date", ""))
         except (TypeError, ValueError):
             continue
-        duration = record.get("duration_sec") or record.get("duration_seconds")
-        if day <= today and qualifies_for_streak(record.get("completion_rate"), duration):
+        duration = record.get("active_seconds")
+        if duration is None:
+            duration = record.get("duration_sec")
+        if duration is None:
+            duration = record.get("duration_seconds")
+        reps = record.get("completed_reps", record.get("reps", record.get("actual_reps")))
+        if day <= reference_date and qualifies_for_streak(
+            record.get("completion_rate"), duration, reps, record.get("status")
+        ):
             days.add(day)
+    return days
 
+
+def last_qualified_workout_date(
+    history: list[dict[str, Any]],
+    reference_date: date | None = None,
+) -> date | None:
+    """Return the latest date with a valid, qualified completed workout."""
+    days = _qualified_workout_dates(history, reference_date or date.today())
+    return max(days) if days else None
+
+
+def compute_streak(
+    history: list[dict[str, Any]],
+    reference_date: date | None = None,
+    weekly_schedule: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    today = reference_date or date.today()
+    days = _qualified_workout_dates(history, today)
     longest = run = 0
     previous = None
     for day in sorted(days):
-        run = run + 1 if previous is not None and day - previous == timedelta(days=1) else 1
+        if previous is None:
+            run = 1
+        else:
+            gap = (day - previous).days
+            rest_dates = scheduled_rest_dates(weekly_schedule, previous + timedelta(days=1), day - timedelta(days=1))
+            run = run + 1 if len(rest_dates) == gap - 1 else 1
         longest = max(longest, run)
         previous = day
-    current = run if previous is not None and (today - previous).days <= 1 else 0
+
+    if previous is None:
+        current = 0
+    else:
+        gap = (today - previous).days
+        rest_dates = scheduled_rest_dates(weekly_schedule, previous + timedelta(days=1), today - timedelta(days=1))
+        current = run if gap <= 1 or len(rest_dates) == gap - 1 else 0
     return {
         "current_streak_days": current,
         "longest_streak_days": longest,

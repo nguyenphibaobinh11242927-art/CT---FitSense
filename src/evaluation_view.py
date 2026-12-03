@@ -9,12 +9,24 @@ hiển thị tỷ lệ hoàn thành rho khách quan do AI đối chiếu (cố �
 from __future__ import annotations
 
 from copy import deepcopy
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 import math
 import streamlit as st
 
-from src.adaptive_deload import evaluate_adaptive_deload
+from src.adaptive_deload import (
+    adjust_exercises_for_strategy,
+    compute_adaptive_adjustment as select_adaptive_strategy,
+    compute_completion_ratio,
+    evaluate_post_workout,
+    find_next_matching_session,
+    scheduled_rest_dates,
+)
+from src.progress_analytics import (
+    compute_streak,
+    last_qualified_workout_date,
+    qualifies_for_streak,
+)
 from src.weekly_plan_storage import save_week_state
 
 
@@ -108,7 +120,7 @@ def format_session_label(result: dict, sid: str = "", index: int = 1) -> str:
 def compute_ai_completion_rate(
     session_state: dict,
     selected_result: dict | None = None,
-) -> tuple[int, str, str]:
+) -> tuple[float, str, str]:
     """AI tự tính tỉ lệ hoàn thành dựa trên dữ liệu buổi tập thực tế (CT Section 4.4).
 
     rho = Reps_actual / Reps_planned * 100%
@@ -118,7 +130,16 @@ def compute_ai_completion_rate(
         actual = max(0, int(selected_result.get("reps", selected_result.get("actual_reps", 0))))
         default_target = 66 if selected_result.get("mode") == "manual" else 36
         target = max(1, int(selected_result.get("target_reps", default_target)))
-        pct = min(100, round(actual * 100 / target))
+        stored_rate = selected_result.get("completion_rate")
+        if (
+            isinstance(stored_rate, (int, float))
+            and not isinstance(stored_rate, bool)
+            and math.isfinite(stored_rate)
+            and 0 <= stored_rate <= 100
+        ):
+            pct = float(stored_rate)
+        else:
+            pct = compute_completion_ratio(actual, target) * 100
         label = format_session_label(selected_result)
         detail = f"AI đối chiếu dữ liệu buổi tập: {actual}/{target} reps ({selected_result.get('mode', 'ai')})."
         return pct, label, detail
@@ -127,7 +148,16 @@ def compute_ai_completion_rate(
     if isinstance(summary, dict):
         actual = max(0, int(summary.get("actual_reps", summary.get("reps", 0))))
         target = max(1, int(summary.get("target_reps", 36)))
-        pct = min(100, round(actual * 100 / target))
+        stored_rate = summary.get("completion_rate")
+        if (
+            isinstance(stored_rate, (int, float))
+            and not isinstance(stored_rate, bool)
+            and math.isfinite(stored_rate)
+            and 0 <= stored_rate <= 100
+        ):
+            pct = float(stored_rate)
+        else:
+            pct = compute_completion_ratio(actual, target) * 100
         label = format_session_label(summary)
         detail = f"AI đối chiếu {actual}/{target} reps ({summary.get('mode', 'HUD')})."
         return pct, label, detail
@@ -136,7 +166,7 @@ def compute_ai_completion_rate(
     if workout_session is not None and getattr(workout_session, "ai_reps", 0) > 0:
         actual = int(workout_session.ai_reps)
         target = 36
-        pct = min(100, round(actual * 100 / target))
+        pct = min(100.0, actual * 100.0 / target)
         now_label = datetime.now().strftime("%H:%M %d/%m/%Y")
         return pct, f"Buổi tập AI Vision hiện tại · 🕒 {now_label}", f"AI ghi nhận {actual}/{target} reps từ phiên tập."
 
@@ -171,126 +201,108 @@ def get_recovery_advice(soreness_list: list[str]) -> list[dict[str, Any]]:
     return advice_items
 
 
-def compute_adaptive_adjustment(rho: float, rpe: int) -> dict[str, Any]:
-    """Mô hình toán học Đánh giá sau buổi & Thích ứng Tải trọng (CT Section 4.4).
-
-    V_next =
-      - V_plan * 0.85  khi rho < 0.70 hoặc RPE >= 9 (Deload -15%)
-      - V_plan * 0.95  khi 0.70 <= rho < 0.85 hoặc (RPE == 8 và rho < 0.90) (Giảm nhẹ -5%)
-      - V_plan * 1.00  khi 0.85 <= rho <= 1.00 và RPE in [7, 8] (Duy trì tối ưu 1.00x)
-      - V_plan * 1.10  khi rho >= 0.90 và RPE <= 6 (Tăng tiến Overload +10%)
-    """
-    deload_proposal = evaluate_adaptive_deload(
-        min(100.0, max(0.0, rho)) / 100.0,
-        rpe,
-        [],
-    )
-    if deload_proposal["should_deload"]:
+def _describe_adaptive_strategy(strategy_info: dict[str, Any]) -> dict[str, Any]:
+    """Add UI copy to the strategy selected by the shared core helper."""
+    strategy = strategy_info["strategy"]
+    if strategy == "deload":
         return {
-            "strategy": "deload",
-            "multiplier": deload_proposal["factor"],
+            **strategy_info,
             "title": "🩹 Khuyến nghị Giảm tải (Deload Strategy -15%) 📉",
             "action": (
                 "AI phát hiện bạn đã đuối sức hoặc gặp thử thách nặng. "
                 "Tự động giảm 15% số reps (hoặc bớt 1 set) và tăng thời gian nghỉ giữa hiệp thêm 15 giây "
                 "cho buổi tiếp theo để phục hồi hệ thần kinh và bảo vệ khớp!"
             ),
-            "rep_delta": -2,
             "badge_type": "error",
         }
-    elif (70 <= rho < 85) or (rpe == 8 and rho < 90):
+    if strategy == "minor_deload":
         return {
-            "strategy": "minor_deload",
-            "multiplier": 0.95,
+            **strategy_info,
             "title": "🛡️ Khuyến nghị Giảm nhẹ Củng cố Thể lực (-5%) 📉",
             "action": (
                 "Khối lượng tập vừa qua hơi vượt ngưỡng nhẹ. "
                 "Tự động tinh chỉnh giảm nhẹ -5% số reps và tập trung chuẩn hóa kỹ thuật form động tác "
                 "trước khi tăng tải ở chu kỳ kế tiếp."
             ),
-            "rep_delta": -1,
             "badge_type": "warning",
         }
-    elif rho >= 90 and rpe <= 6:
+    if strategy == "overload":
         return {
-            "strategy": "overload",
-            "multiplier": 1.10,
+            **strategy_info,
             "title": "🚀 Khuyến nghị Tăng tiến Tải trọng (Progressive Overload +10%) 🔥",
             "action": (
                 "Xuất sắc! Bạn hoàn thành xuất sắc giáo án với cảm giác thể lực rất sung sức. "
                 "Tự động tăng 2 reps/set hoặc đề xuất bài tập biến thể nâng cao cho buổi sau để bứt phá giới hạn!"
             ),
-            "rep_delta": 2,
             "badge_type": "success",
         }
-    else:  # Baseline optimal maintenance for balanced effort (e.g. 85 <= rho <= 100 with RPE 7-8, or moderate RPE)
-        return {
-            "strategy": "maintenance",
-            "multiplier": 1.00,
-            "title": "⚖️ Khuyến nghị Giữ nguyên Nhịp độ (Optimal Maintenance) 😊",
-            "action": (
-                "Hiệu suất vận động của bạn đạt điểm cân bằng sinh học hoàn hảo! "
-                "Duy trì nguyên khối lượng và nhịp tập hiện tại để xây dựng nền tảng thể lực bền vững."
-            ),
-            "rep_delta": 0,
-            "badge_type": "info",
-        }
+    return {
+        **strategy_info,
+        "title": "⚖️ Khuyến nghị Giữ nguyên Nhịp độ (Optimal Maintenance) 😊",
+        "action": (
+            "Hiệu suất vận động của bạn đạt điểm cân bằng sinh học hoàn hảo! "
+            "Duy trì nguyên khối lượng và nhịp tập hiện tại để xây dựng nền tảng thể lực bền vững."
+        ),
+        "badge_type": "info",
+    }
+
+
+def compute_adaptive_adjustment(rho: float, rpe: int) -> dict[str, Any]:
+    """Select the core strategy and attach its Streamlit presentation copy."""
+    if isinstance(rho, bool) or not isinstance(rho, (int, float)) or not math.isfinite(rho):
+        raise ValueError("rho must be a finite number.")
+    completion_ratio = compute_completion_ratio(min(100.0, max(0.0, rho)), 100.0)
+    return _describe_adaptive_strategy(select_adaptive_strategy(completion_ratio, rpe))
 
 
 def apply_adaptive_adjustment_to_schedule(
     schedule: list[dict],
     strategy_info: dict[str, Any],
+    source_exercises: list[dict] | None = None,
+    source_date: date | None = None,
 ) -> tuple[list[dict], int]:
-    """Tự động cập nhật số reps vào các buổi tập kế tiếp trong Kế hoạch tuần (CT Section 4.4)."""
+    """Adjust matching exercises in the next planned session for the same muscle group."""
     if not isinstance(schedule, list):
         return schedule, 0
 
     updated = deepcopy(schedule)
     strategy = strategy_info.get("strategy", "maintenance")
-    rep_delta = strategy_info.get("rep_delta", 0)
     multiplier = strategy_info.get("multiplier", 1.0)
-    modified_count = 0
 
     if strategy == "maintenance" or multiplier == 1.0:
         return updated, 0
+    if not source_exercises:
+        return updated, 0
 
-    for day in updated:
-        if not isinstance(day, dict) or day.get("is_rest"):
-            continue
-        # Không sửa các buổi đã hoàn thành trong quá khứ
-        if day.get("workout_status") == "completed":
-            continue
+    target = find_next_matching_session(
+        updated,
+        source_exercises,
+        source_date or date.today(),
+    )
+    if target is None:
+        return updated, 0
 
-        for ex in day.get("exercises", []):
-            if not isinstance(ex, dict):
-                continue
-            curr_reps = ex.get("reps")
-            if isinstance(curr_reps, int):
-                if strategy in ("deload", "minor_deload"):
-                    new_reps = max(5, round(curr_reps * multiplier))
-                elif strategy == "overload":
-                    new_reps = min(50, curr_reps + rep_delta)
-                else:
-                    new_reps = curr_reps
-                if new_reps != curr_reps:
-                    ex["reps"] = new_reps
-                    modified_count += 1
-            elif isinstance(curr_reps, str) and curr_reps.isdigit():
-                val = int(curr_reps)
-                if strategy in ("deload", "minor_deload"):
-                    new_reps = max(5, round(val * multiplier))
-                elif strategy == "overload":
-                    new_reps = min(50, val + rep_delta)
-                else:
-                    new_reps = val
-                if new_reps != val:
-                    ex["reps"] = new_reps
-                    modified_count += 1
-
-    return updated, modified_count
+    day_index, exercise_indexes = target
+    day_exercises = updated[day_index].get("exercises", [])
+    original = [deepcopy(day_exercises[index]) for index in exercise_indexes]
+    adjusted = adjust_exercises_for_strategy(
+        original,
+        strategy,
+        multiplier,
+        strategy_info.get("rep_delta", 0),
+    )
+    for exercise_index, adjusted_exercise in zip(exercise_indexes, adjusted):
+        day_exercises[exercise_index] = adjusted_exercise
+    return updated, sum(before != after for before, after in zip(original, adjusted))
 
 
-def check_is_streak_earned(rho: float, duration_sec: int, is_completed: bool = False) -> bool:
+def check_is_streak_earned(
+    rho: float | None,
+    duration_sec: int,
+    is_completed: bool = False,
+    completed_reps: int = 0,
+    status: str | None = None,
+) -> bool:
     """Kiểm tra điều kiện tích lũy/bảo toàn chuỗi Streak theo CT Section 4.5.
 
     Is_Streak_Earned = True nếu (rho >= 50%) OR (T_active >= 600 giây)
@@ -298,30 +310,8 @@ def check_is_streak_earned(rho: float, duration_sec: int, is_completed: bool = F
     Tham số is_completed được giữ để tương thích API cũ nhưng không tự động
     cấp Streak nếu không thỏa một trong hai điều kiện tối thiểu.
     """
-    completion_qualified = False
-    try:
-        rho_value = float(rho)
-        completion_qualified = (
-            not isinstance(rho, bool)
-            and math.isfinite(rho_value)
-            and 50 <= rho_value <= 100
-        )
-    except (TypeError, ValueError, OverflowError):
-        pass
-
-    duration_qualified = False
-    try:
-        duration_value = float(duration_sec)
-        duration_qualified = (
-            not isinstance(duration_sec, bool)
-            and duration_sec is not None
-            and math.isfinite(duration_value)
-            and duration_value >= 600
-        )
-    except (TypeError, ValueError, OverflowError):
-        pass
-
-    return completion_qualified or duration_qualified
+    result_status = status or ("completed" if is_completed else "abandoned")
+    return qualifies_for_streak(rho, duration_sec, completed_reps, result_status)
 
 
 def has_workout_on_date(results: dict | None, target_date: date | None = None) -> bool:
@@ -341,6 +331,56 @@ def has_workout_on_date(results: dict | None, target_date: date | None = None) -
             if vn_today in ts_val:
                 return True
     return False
+
+
+def _build_streamlit_streak_history(session_state: dict) -> list[dict[str, Any]]:
+    results = session_state.get("workout_results", {})
+    events = session_state.get("workout_event_history", [])
+    if not isinstance(results, dict) or not isinstance(events, list):
+        return []
+
+    history = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        session_id = str(event.get("session_id", ""))
+        result = results.get(session_id, {})
+        if not isinstance(result, dict):
+            result = {}
+
+        reps = event.get("reps", result.get("completed_reps", result.get("reps", 0)))
+        if isinstance(reps, str) and reps.isascii() and reps.isdigit():
+            reps = int(reps)
+        if type(reps) is not int or reps < 0:
+            reps = 0
+
+        completion_rate = result.get("completion_rate", event.get("completion_rate"))
+        if completion_rate is None:
+            target_reps = result.get("target_reps")
+            if type(target_reps) is int and target_reps > 0:
+                completion_rate = compute_completion_ratio(reps, target_reps) * 100
+
+        duration = result.get(
+            "active_seconds",
+            result.get("duration_sec", result.get("duration_seconds", 0)),
+        )
+        if (
+            isinstance(duration, bool)
+            or not isinstance(duration, (int, float))
+            or not math.isfinite(duration)
+            or duration < 0
+        ):
+            duration = 0
+
+        history.append({
+            "session_id": session_id,
+            "actual_date": event.get("actual_date"),
+            "completion_rate": completion_rate,
+            "active_seconds": duration,
+            "reps": reps,
+            "status": result.get("status", event.get("status")),
+        })
+    return history
 
 
 def render_evaluation_view():
@@ -404,7 +444,15 @@ def render_evaluation_view():
 
     # Tính toán thông số buổi tập hoặc bài tập
     if selected_exercise:
-        completion_rate = int(selected_exercise.get("completion_rate", 100))
+        stored_rate = selected_exercise.get("completion_rate")
+        completion_rate = (
+            float(stored_rate)
+            if isinstance(stored_rate, (int, float))
+            and not isinstance(stored_rate, bool)
+            and math.isfinite(stored_rate)
+            and 0 <= stored_rate <= 100
+            else 100.0
+        )
         reps_done = int(selected_exercise.get("reps", 0))
         session_label = f"{selected_exercise['name']} ({format_session_label(result)})"
         session_detail = f"AI đối chiếu bài tập riêng: {reps_done}/{selected_exercise.get('target_reps', reps_done)} reps."
@@ -491,18 +539,124 @@ def render_evaluation_view():
         auto_apply = st.checkbox(
             "✨ Tự động áp dụng khuyến nghị Adaptive AI vào Kế hoạch tuần tới",
             value=True,
-            help="Khi chọn, số reps các buổi tập sau sẽ tự động được điều chỉnh theo thuật toán CT 4.4.",
+            help="Khi chọn, bài cùng nhóm cơ ở buổi kế tiếp chưa hoàn thành sẽ được điều chỉnh theo CT 4.4.",
         )
 
         if st.button("💾 Gửi Đánh giá & Xem Đề xuất AI", type="primary", use_container_width=True):
-            # 1. Tính toán Streak theo CT 4.5
-            is_completed = bool(result and result.get("status") == "completed")
-            streak_earned = check_is_streak_earned(completion_rate, duration_sec, is_completed)
-            if streak_earned:
+            streak_history = _build_streamlit_streak_history(st.session_state)
+            selected_record = next(
+                (record for record in streak_history if record["session_id"] == str(selected_id)),
+                None,
+            )
+            source_date = date.today()
+            source_date_value = (
+                selected_record.get("actual_date")
+                if selected_record
+                else result.get("actual_date") if isinstance(result, dict) else None
+            )
+            if source_date_value:
+                try:
+                    source_date = date.fromisoformat(str(source_date_value))
+                except ValueError:
+                    pass
+
+            session_rate = (
+                selected_record.get("completion_rate")
+                if selected_record
+                else result.get("completion_rate") if isinstance(result, dict) else None
+            )
+            streak_reps = (
+                selected_record.get("reps", 0)
+                if selected_record
+                else result.get("completed_reps", result.get("reps", 0))
+                if isinstance(result, dict)
+                else reps_done
+            )
+            if isinstance(streak_reps, str) and streak_reps.isascii() and streak_reps.isdigit():
+                streak_reps = int(streak_reps)
+            if type(streak_reps) is not int or streak_reps < 0:
+                streak_reps = 0
+
+            streak_status = (
+                selected_record.get("status")
+                if selected_record
+                else result.get("status") if isinstance(result, dict) else None
+            )
+            if streak_status not in ("completed", "abandoned"):
+                streak_status = "abandoned"
+            if session_rate is not None and (
+                isinstance(session_rate, bool)
+                or not isinstance(session_rate, (int, float))
+                or not math.isfinite(session_rate)
+                or not 0 <= session_rate <= 100
+            ):
+                streak_status = "abandoned"
+                session_rate = 0.0
+            streak_ratio = (
+                float(session_rate) / 100 if session_rate is not None else 0.0
+            )
+
+            previous_history = []
+            for record in streak_history:
+                try:
+                    record_date = date.fromisoformat(str(record.get("actual_date", "")))
+                except (TypeError, ValueError):
+                    continue
+                if record_date < source_date:
+                    previous_history.append(record)
+            previous_date = source_date - timedelta(days=1)
+            schedule = st.session_state.get("weekly_schedule")
+            last_qualified_date = last_qualified_workout_date(
+                previous_history, previous_date
+            )
+            current_streak = compute_streak(
+                previous_history,
+                previous_date,
+                schedule if isinstance(schedule, list) else None,
+            )["current_streak_days"]
+            rest_dates = scheduled_rest_dates(
+                schedule if isinstance(schedule, list) else None,
+                last_qualified_date + timedelta(days=1) if last_qualified_date else source_date,
+                source_date,
+            )
+
+            source_exercises = (
+                [selected_exercise]
+                if selected_exercise
+                else result.get("exercises", []) if isinstance(result, dict) else []
+            )
+            schedule_target = (
+                find_next_matching_session(schedule, source_exercises, source_date)
+                if auto_apply and isinstance(schedule, list) and source_exercises
+                else None
+            )
+            next_exercises = []
+            if schedule_target is not None:
+                day_index, exercise_indexes = schedule_target
+                next_exercises = [
+                    deepcopy(schedule[day_index]["exercises"][index])
+                    for index in exercise_indexes
+                ]
+
+            post_workout = evaluate_post_workout(
+                actual_volume=completion_rate,
+                planned_volume=100.0,
+                rpe=rpe,
+                active_minutes=duration_sec / 60,
+                current_streak=current_streak,
+                last_qualified_date=last_qualified_date,
+                current_date=source_date,
+                exercises=next_exercises,
+                completed_reps=streak_reps,
+                status=streak_status,
+                scheduled_rest_days=rest_dates,
+                streak_completion_ratio=streak_ratio,
+            )
+            if source_date == date.today() and post_workout["streak_result"]["qualified"]:
                 st.session_state["has_worked_out_today"] = True
 
             # 2. Tính toán khuyến nghị thích ứng tải trọng
-            strategy_info = compute_adaptive_adjustment(completion_rate, rpe)
+            strategy_info = _describe_adaptive_strategy(post_workout["strategy"])
             if selected_exercise:
                 substitute = selected_exercise.get("substitute") or "biến thể nhẹ hơn"
                 if strategy_info["strategy"] in ("deload", "minor_deload"):
@@ -563,11 +717,13 @@ def render_evaluation_view():
 
             # 3. Tự động áp dụng vào kế hoạch tuần nếu người dùng đồng ý (cho session scope)
             modified_count = 0
-            if auto_apply and not selected_exercise:
-                schedule = st.session_state.get("weekly_schedule")
+            if auto_apply:
                 if isinstance(schedule, list):
                     updated_schedule, modified_count = apply_adaptive_adjustment_to_schedule(
-                        schedule, strategy_info
+                        schedule,
+                        strategy_info,
+                        source_exercises=source_exercises,
+                        source_date=source_date,
                     )
                     st.session_state["weekly_schedule"] = updated_schedule
                     save_week_state(st.session_state)

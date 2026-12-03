@@ -27,17 +27,26 @@ bước 0.5 kg gần nhất (nửa bước làm tròn lên); `reps`/`target_reps
 `duration_sec`, `hold_sec` và `hold_seconds` có sàn 5 giây. Các trường không
 liên quan được giữ nguyên.
 
-Streak đủ điều kiện khi:
+Một buổi chỉ đủ điều kiện Streak khi buổi tập đã hoàn tất, có ít nhất một rep
+thực tế và đạt một trong hai ngưỡng:
 
 \[
-\text{Qualified} \iff (\rho \ge 0.50) \lor (T_{\text{active}} \ge 10)
+\text{Qualified} \iff
+(\text{status} = \text{completed})
+\land (\text{completed\_reps} > 0)
+\land (((\rho_{\text{streak}} \neq \text{NULL}) \land (\rho_{\text{streak}} \ge 0.50))
+      \lor (T_{\text{active}} \ge 10))
 \]
 
-Buổi đủ điều kiện cùng ngày không cộng thêm streak; ngày liền sau cộng 1; nếu
-ngày đủ điều kiện cách lần gần nhất hơn một ngày thì bắt đầu lại từ 1. Buổi không
-đủ điều kiện giữ streak nếu chưa quá một ngày kể từ lần đạt gần nhất; nếu đã quá
-một ngày thì streak mới là 0. Ngày đạt gần nhất không đổi trong nhánh không đủ
-điều kiện.
+Completion rate của Streak (`rho_streak`) phải hợp lệ trong `[0, 1]`; nếu không
+có giá trị này, chỉ thời lượng đạt 10 phút mới thỏa ngưỡng. Giá trị sai miền
+không được xem là completion hợp lệ. `rho_streak` mặc định bằng `rho` trong
+hàm tổng hợp; các luồng tích hợp truyền `0` khi không có completion rate hợp lệ.
+Buổi bỏ dở hoặc buổi không có rep thực tế không được tính, kể cả khi thời lượng
+vượt 10 phút. Cùng ngày không cộng trùng.
+Các ngày nghỉ được đánh dấu trong lịch là trung tính: streak được giữ qua Rest
+Day; ngày không phải Rest Day bị bỏ lỡ giữa hai buổi sẽ làm chuỗi đứt. Buổi đủ
+điều kiện kế tiếp sau một hay nhiều Rest Day liên tiếp tiếp tục chuỗi cũ.
 
 ## Hợp đồng đầu vào
 
@@ -60,8 +69,12 @@ INPUT:
     V_actual, V_planned : khối lượng thực tế và kế hoạch
     RPE                  : gắng sức cảm nhận trong [1, 10]
     T_active             : số phút vận động thực tế
+    rho_streak           : completion ratio hiệu lực cho streak, có thể NULL
+    completed_reps       : số rep thực tế của phiên
+    status               : "completed" hoặc "abandoned"
     S_curr               : streak hiện tại
     D_last, D_curr       : ngày đạt streak gần nhất và ngày đánh giá
+    RestDays             : tập các ngày nghỉ theo lịch trong khoảng xét
     Exercises            : danh sách bài tập buổi kế tiếp
 OUTPUT:
     rho, DeloadProposal, StreakResult
@@ -92,20 +105,28 @@ BEGIN
         adjusted_exercises <- DEEP_COPY(Exercises)
     END IF
 
-    qualified <- (rho >= 0.50) OR (T_active >= 10)
+    qualified <- (status == "completed") AND (completed_reps > 0)
+                 AND (((rho_streak IS NOT NULL) AND (rho_streak >= 0.50))
+                      OR (T_active >= 10))
+    IF D_last IS NULL THEN
+        missed_days <- EMPTY_SET
+    ELSE
+        missed_days <- dates strictly between D_last and D_curr
+    END IF
+
     IF qualified THEN
         IF D_last IS NULL THEN
             new_streak <- 1
         ELSE IF D_curr == D_last THEN
             new_streak <- MAX(1, S_curr)       // idempotent cùng ngày
-        ELSE IF D_curr - D_last == 1 day THEN
+        ELSE IF missed_days is a subset of RestDays THEN
             new_streak <- S_curr + 1
         ELSE
-            new_streak <- 1                    // streak bắt đầu lại
+            new_streak <- 1                    // có ngày tập bị lỡ
         END IF
         last_qualified_date <- D_curr
     ELSE
-        IF D_last IS NOT NULL AND D_curr - D_last > 1 day THEN
+        IF some d in missed_days is not in RestDays THEN
             new_streak <- 0
         ELSE
             new_streak <- S_curr
@@ -121,7 +142,7 @@ END
 
 ```mermaid
 flowchart TD
-    A([Bắt đầu]) --> B[/Nhận V_actual, V_planned, RPE, T_active,<br/>S_curr, D_last, D_curr, Exercises/]
+    A([Bắt đầu]) --> B[/Nhận V_actual, V_planned, RPE, T_active,<br/>rho_streak, completed_reps, status,<br/>S_curr, D_last, D_curr, RestDays, Exercises/]
     B --> C[Kiểm tra kiểu, miền giá trị và ngày]
     C --> C1{"Đầu vào hợp lệ?"}
     C1 -- Không --> X[/Phát sinh TypeError hoặc ValueError/]
@@ -129,25 +150,28 @@ flowchart TD
     D --> E{"rho < 0.70<br/>hoặc RPE >= 9?"}
     E -- Có --> F["factor = 0.85<br/>Deep-copy và scale tải bài tập"]
     E -- Không --> G["factor = 1.00<br/>Deep-copy bài tập"]
-    F --> H{"rho >= 0.50<br/>hoặc T_active >= 10?"}
+    F --> H{"status = completed<br/>và completed_reps > 0?"}
     G --> H
-    H -- Không --> I{"D_last tồn tại và<br/>D_curr - D_last > 1 ngày?"}
+    H -- Không --> I{"Có ngày trống giữa D_last và D_curr<br/>không phải Rest Day?"}
     I -- Có --> J["new_streak = 0<br/>Giữ D_last"]
     I -- Không --> K["new_streak = S_curr<br/>Giữ D_last"]
-    H -- Có --> L{"D_last là NULL?"}
-    L -- Có --> M["new_streak = 1<br/>last_qualified_date = D_curr"]
-    L -- Không --> N{"D_curr - D_last"}
-    N -- "0 ngày" --> O["new_streak = max(1, S_curr)<br/>Không cộng trùng"]
-    N -- "1 ngày" --> P["new_streak = S_curr + 1"]
-    N -- "> 1 ngày" --> Q["new_streak = 1<br/>Bắt đầu streak mới"]
-    O --> R[/Xuất rho, DeloadProposal, StreakResult/]
-    P --> R
-    Q --> R
-    M --> R
-    J --> R
-    K --> R
-    R --> S([Kết thúc])
-    X --> S
+    H -- Có --> L{"rho_streak >= 0.50<br/>hoặc T_active >= 10?"}
+    L -- Không --> I
+    L -- Có --> M{"D_last là NULL?"}
+    M -- Có --> N["new_streak = 1<br/>last_qualified_date = D_curr"]
+    M -- Không --> O{"D_curr == D_last?"}
+    O -- Có --> P["new_streak = max(1, S_curr)<br/>Không cộng trùng"]
+    O -- Không --> Q{"Mọi ngày trống giữa hai buổi<br/>đều là Rest Day?"}
+    Q -- Có --> R["new_streak = S_curr + 1<br/>Bỏ qua Rest Day"]
+    Q -- Không --> S["new_streak = 1<br/>Bắt đầu streak mới"]
+    P --> T[/Xuất rho, DeloadProposal, StreakResult/]
+    R --> T
+    S --> T
+    N --> T
+    J --> T
+    K --> T
+    T --> U([Kết thúc])
+    X --> U
 ```
 
 ## Kiểm thử
@@ -159,20 +183,24 @@ python -m unittest discover -s tests -p test_adaptive_deload.py -v
 ```
 
 Bộ test bao gồm biên `rho = 0.69/0.70`, `RPE = 8.9/9`, `rho = 0.50`,
-`T_active = 10`, làm tròn và sàn tải trọng, đầu vào sai kiểu/ngoài miền, không
-đột biến dữ liệu, streak cùng ngày/ngày liên tiếp/đứt chuỗi và hàm tổng hợp.
+`T_active = 600/601` giây, làm tròn và sàn tải trọng, đầu vào sai kiểu/ngoài miền,
+không đột biến dữ liệu, status/reps không đủ điều kiện, streak cùng ngày/ngày
+liên tiếp/đứt chuỗi, bảo toàn qua Rest Day và hàm tổng hợp.
 
 ## Phạm vi tích hợp
 
-`evaluate_adaptive_deload()` là nguồn quyết định deload dùng chung cho endpoint
-FastAPI `/api/progress/evaluate` và luồng đánh giá Streamlit. API nhận
-`completion_rate` theo thang 0–100; trước khi gọi helper, backend đổi sang ratio
-0–1. Các tier giảm nhẹ, duy trì và tăng tải tiếp tục theo chính sách hiện có.
-Khi bật `auto_apply`, backend dùng hệ số từ proposal để cập nhật các buổi chưa
-hoàn thành, đồng thời giữ adapter hiện tại cho reps dạng chuỗi và sàn tối thiểu.
+`src/adaptive_deload.py` là nguồn chuẩn cho chọn chiến lược, tính deload, tỉ lệ
+hoàn thành và Streak. Endpoint FastAPI `/api/progress/evaluate` và luồng
+Streamlit đều gọi `evaluate_post_workout()`; `progress_analytics.py` dùng
+`evaluate_minimum_streak()` để tính cùng một quy tắc trên lịch sử. API nhận
+`completion_rate` theo thang 0–100, giữ độ chính xác thập phân khi có dữ liệu
+gốc trong lịch sử và chuyển sang ratio 0–1 tại ranh giới helper.
 
-Giao diện web vẫn hiển thị preview khi người dùng thay đổi slider; quyết định
-được lưu và áp dụng lấy từ response backend. `evaluate_post_workout()` vẫn là
-hàm tổng hợp thuần, không tự ghi session hay cơ sở dữ liệu. Quy tắc streak 10
-phút chưa được nối vào streak dùng chung vì cần thống nhất với regression
-SCRUM-24 trước.
+Khi bật `auto_apply`, backend chỉ điều chỉnh bài cùng nhóm cơ ở buổi kế tiếp
+chưa hoàn thành, giữ nguyên kiểu reps (số, khoảng như `"10-12"` hoặc thời lượng
+như `"45s"`), dùng `ROUND_HALF_UP`, không tăng reps/thời lượng khi deload và
+cộng 15 giây vào key thời gian nghỉ hiện có. Điều kiện Streak dùng dữ liệu buổi
+hoàn tất: cần có reps thực tế lớn hơn 0 và đạt `rho >= 50%` hoặc thời lượng vận
+động ít nhất 600 giây (600s đạt); buổi bỏ dở, completion rate
+ngoài miền, hoặc không có reps không được tính. Các ngày Rest Day có trong lịch
+tuần được xem là trung tính khi duy trì Streak.

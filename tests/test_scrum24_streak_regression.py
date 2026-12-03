@@ -13,15 +13,15 @@ TODAY = date(2026, 11, 30)
 
 def record(rate, duration, day=TODAY, status="completed"):
     return {"actual_date": day.isoformat(), "completion_rate": rate,
-            "duration_sec": duration, "status": status}
+            "duration_sec": duration, "status": status, "reps": 1}
 
 
 @pytest.mark.parametrize("rate,duration,expected", [
     (49, 599, 0), (49, 600, 1), (49, 601, 1), (49.99, 1200, 1),
     (0, 3600, 1), (50, 0, 1), (50, 599, 1), (50, 600, 1),
-    (51, 30, 1), (100, 0, 1), (None, 600, 1), ("invalid", 600, 1),
-    (-1, 600, 1), (101, 600, 1), (float("nan"), 600, 1),
-    (float("inf"), 600, 1), (True, 600, 1),
+    (51, 30, 1), (100, 0, 1), (None, 600, 1), ("invalid", 600, 0),
+    (-1, 600, 0), (101, 600, 0), (float("nan"), 600, 0),
+    (float("inf"), 600, 0), (True, 600, 0),
 ])
 def test_scrum24_scrum25_completion_or_duration_gate(rate, duration, expected):
     assert compute_streak([record(rate, duration)], TODAY) == {
@@ -32,7 +32,8 @@ def test_scrum24_scrum25_completion_or_duration_gate(rate, duration, expected):
 
 
 def test_scrum24_duration_qualifies_when_rate_is_missing():
-    row = {"actual_date": TODAY.isoformat(), "duration_sec": 1200}
+    row = {"actual_date": TODAY.isoformat(), "duration_sec": 600,
+           "reps": 1, "status": "completed"}
     assert compute_streak([row], TODAY)["has_worked_out_today"] is True
 
 
@@ -57,7 +58,15 @@ def test_scrum24_partial_50_counts_once_even_with_short_duration():
     assert compute_streak(rows, TODAY)["longest_streak_days"] == 1
 
 
-@pytest.mark.parametrize("rate,duration,expected", [(49, 600, 1),
+def test_scrum25_zero_reps_and_abandoned_records_never_qualify():
+    rows = [
+        {**record(50, 600), "reps": 0},
+        record(50, 600, TODAY - timedelta(days=1), status="abandoned"),
+    ]
+    assert compute_streak(rows, TODAY)["current_streak_days"] == 0
+
+
+@pytest.mark.parametrize("rate,duration,expected", [(49, 599, 0), (49, 600, 1),
                                                       (49.99, 1200, 1),
                                                       (50, 30, 1)])
 def test_scrum24_stats_endpoint_duration_gate(monkeypatch, rate, duration, expected):

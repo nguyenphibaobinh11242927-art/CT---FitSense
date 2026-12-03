@@ -2,6 +2,7 @@
 
 import unittest
 import json
+from datetime import date, timedelta
 from unittest.mock import patch
 from fastapi.testclient import TestClient
 from backend.main import app
@@ -582,6 +583,30 @@ class TestBackendAPI(unittest.TestCase):
         data_deload = res_eval_deload.json()["evaluation"]
         self.assertEqual(data_deload["recommendation"]["strategy"], "deload")
 
+    def test_stats_preserves_streak_over_a_scheduled_rest_day(self):
+        from src.adaptive_weekly_plan import DAYS
+
+        yesterday = date.today() - timedelta(days=1)
+        history = [{
+            "actual_date": (date.today() - timedelta(days=2)).isoformat(),
+            "completion_rate": 50,
+            "reps": 1,
+            "duration_sec": 30,
+            "status": "completed",
+        }]
+        schedule = [{
+            "day": DAYS[yesterday.weekday()],
+            "is_rest": True,
+            "exercises": [],
+        }]
+        with patch.object(progress, "WORKOUT_HISTORY", history), patch.object(
+            planner, "get_user_schedule", return_value=schedule
+        ):
+            response = self.client.get("/api/progress/stats")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["current_streak_days"], 1)
+
     def test_capybara_status(self):
         res = self.client.get("/api/capybara/status")
         self.assertEqual(res.status_code, 200)
@@ -598,15 +623,98 @@ def test_scrum24_streak_preserves_actual_completion_rate(monkeypatch):
     monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
     monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
     monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
-    workout = progress.record_workout("squat", 49, 60, 7, completion_rate=49)
-    progress.submit_evaluation(
+    workout = progress.record_workout("squat", 49, 60, 7, completion_rate=49.25)
+    result = progress.submit_evaluation(
         EvaluationSubmitRequest(session_id=workout["id"], completion_rate=100, rpe=7, auto_apply=False)
     )
-    assert progress.WORKOUT_HISTORY[0]["completion_rate"] == 49
+    assert progress.WORKOUT_HISTORY[0]["completion_rate"] == 49.25
+    assert result["evaluation"]["completion_rate"] == 49.25
     assert progress.get_stats()["current_streak_days"] == 0
 
     progress.record_workout("squat", 50, 60, 7, completion_rate=50)
     assert progress.get_stats()["current_streak_days"] == 1
+
+
+def test_scrum25_evaluation_uses_stored_rate_and_rejects_invalid_streak_records(monkeypatch):
+    from backend.routers import progress
+    from backend.schemas import EvaluationSubmitRequest
+
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
+    monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+
+    workout = progress.record_workout(
+        "squat", 0, 600, 7, completion_rate=0, record_id="zero-reps"
+    )
+    response = progress.submit_evaluation(
+        EvaluationSubmitRequest(
+            session_id=workout["id"],
+            completion_rate=80.5,
+            rpe=7,
+            auto_apply=False,
+        )
+    )
+    assert response["evaluation"]["completion_rate"] == 0
+    assert progress.HAS_WORKED_OUT_TODAY is False
+    assert progress.get_stats()["current_streak_days"] == 0
+
+    abandoned = progress.record_workout(
+        "squat", 10, 600, 7, completion_rate=100, status="abandoned"
+    )
+    progress.submit_evaluation(
+        EvaluationSubmitRequest(
+            session_id=abandoned["id"],
+            completion_rate=100,
+            rpe=7,
+            auto_apply=False,
+        )
+    )
+    assert progress.get_stats()["current_streak_days"] == 0
+
+    invalid_rate = progress.record_workout(
+        "squat", 10, 600, 7, completion_rate=float("nan"), record_id="invalid-rate"
+    )
+    progress.submit_evaluation(
+        EvaluationSubmitRequest(
+            session_id=invalid_rate["id"],
+            completion_rate=100,
+            rpe=7,
+            auto_apply=False,
+        )
+    )
+    assert progress.WORKOUT_HISTORY[0]["status"] == "completed"
+    assert progress.HAS_WORKED_OUT_TODAY is False
+    assert progress.get_stats()["current_streak_days"] == 0
+    stats = progress.get_stats()
+    assert stats["average_completion_rate"] == 50.0
+    assert stats["invalid_completion_rate_records"] == 1
+
+    progress.WORKOUT_HISTORY[:] = [{
+        "id": "exercise-scope",
+        "actual_date": progress.date.today().isoformat(),
+        "completion_rate": 49.0,
+        "reps": 20,
+        "duration_sec": 30,
+        "status": "completed",
+        "exercises": [{
+            "id": "push_up",
+            "reps": 20,
+            "completion_rate": 100.0,
+        }],
+    }]
+    progress.HAS_WORKED_OUT_TODAY = False
+    result = progress.submit_evaluation(
+        EvaluationSubmitRequest(
+            session_id="exercise-scope",
+            scope="exercise",
+            exercise_id="push_up",
+            completion_rate=100,
+            rpe=7,
+            auto_apply=False,
+        )
+    )
+    assert result["evaluation"]["completion_rate"] == 100
+    assert progress.HAS_WORKED_OUT_TODAY is False
 
 
 if __name__ == "__main__":
