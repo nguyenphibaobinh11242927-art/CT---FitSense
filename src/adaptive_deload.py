@@ -94,14 +94,14 @@ def _validate_exercises(exercises: list[Exercise]) -> None:
         if not isinstance(exercise, dict):
             raise TypeError(f"exercises[{index}] must be a dictionary.")
         for field in ("weight_kg",):
-            if field in exercise:
+            if field in exercise and exercise[field] is not None:
                 _bounded_number(exercise[field], f"exercises[{index}].{field}", minimum=0)
         for field in ("reps", "target_reps"):
-            if field not in exercise:
+            if field not in exercise or exercise[field] is None:
                 continue
             _parse_reps_value(exercise[field], f"exercises[{index}].{field}")
         for field in ("duration_sec", "hold_sec", "hold_seconds", "rest_sec", "rest_seconds"):
-            if field not in exercise:
+            if field not in exercise or exercise[field] is None:
                 continue
             value = exercise[field]
             if type(value) is not int:
@@ -132,7 +132,7 @@ def _parse_reps_value(value: object, name: str) -> tuple[int, str, str]:
     match = _DURATION_RE.fullmatch(value)
     if match:
         return int(match.group(2)), "duration", match.group(4)
-    raise ValueError(f"{name} must contain a numeric rep count or duration in seconds.")
+    return 0, "unsupported", ""
 
 
 def _scaled_count(value: int, factor: float, minimum: int) -> int:
@@ -147,6 +147,8 @@ def _scaled_count(value: int, factor: float, minimum: int) -> int:
 
 def _scale_reps_value(value: int | str, factor: float) -> int | str:
     count, value_kind, suffix = _parse_reps_value(value, "reps")
+    if value_kind == "unsupported":
+        return value
     if value_kind == "range":
         upper = int(suffix)
         lower_scaled = _scale_count_without_increase(count, factor, 1)
@@ -229,19 +231,23 @@ def apply_deload_to_exercises(exercises: list[Exercise]) -> list[Exercise]:
                 raise ValueError("Scaled weight_kg is outside the supported numeric range.")
 
         for field in ("reps", "target_reps"):
-            if field in exercise:
+            if field in exercise and exercise[field] is not None:
                 exercise[field] = _scale_reps_value(exercise[field], DELOAD_FACTOR)
         for field in ("duration_sec", "hold_sec", "hold_seconds"):
-            if field in exercise:
+            if field in exercise and exercise[field] is not None:
                 exercise[field] = _scale_count_without_increase(
                     exercise[field], DELOAD_FACTOR, 5
                 )
         rest_fields = [
-            field for field in ("rest_sec", "rest_seconds") if field in exercise
+            field
+            for field in ("rest_sec", "rest_seconds")
+            if field in exercise and exercise[field] is not None
         ]
         if rest_fields:
             for field in rest_fields:
                 exercise[field] += 15
+        elif "rest_seconds" in exercise and "rest_sec" not in exercise:
+            exercise["rest_seconds"] = 75
         else:
             exercise["rest_sec"] = 75
     return adjusted
@@ -295,11 +301,15 @@ def adjust_exercises_for_strategy(
     for exercise in adjusted:
         if strategy == "minor_deload":
             for field in ("reps", "target_reps"):
-                if field in exercise:
+                if field in exercise and exercise[field] is not None:
                     exercise[field] = _scale_reps_value(exercise[field], multiplier)
-        elif strategy == "overload" and "reps" in exercise:
+        elif (
+            strategy == "overload"
+            and "reps" in exercise
+            and exercise["reps"] is not None
+        ):
             count, value_kind, suffix = _parse_reps_value(exercise["reps"], "reps")
-            if value_kind == "duration":
+            if value_kind in ("duration", "unsupported"):
                 continue
             if value_kind == "range":
                 upper = int(suffix)
@@ -321,6 +331,14 @@ def find_next_matching_session(
 
     from src.adaptive_weekly_plan import DAYS, muscle_tags
 
+    def primary_muscle_tags(exercise: dict) -> set[str]:
+        primary_muscle = exercise.get("primary_muscle")
+        if not primary_muscle:
+            primary_muscle = " ".join(exercise.get("primary_muscles", []))
+        if not primary_muscle:
+            return set()
+        return muscle_tags({"exercises": [{"primary_muscle": primary_muscle}]})
+
     target_ids = {
         str(ex.get("id") or ex.get("exercise_id"))
         for ex in source_exercises
@@ -330,14 +348,7 @@ def find_next_matching_session(
     for exercise in source_exercises:
         if not isinstance(exercise, dict):
             continue
-        normalized = {
-            **exercise,
-            "primary_muscle": exercise.get("primary_muscle")
-            or " ".join(exercise.get("primary_muscles", [])),
-            "secondary_muscle": exercise.get("secondary_muscle")
-            or " ".join(exercise.get("secondary_muscles", [])),
-        }
-        target_muscles.update(muscle_tags({"exercises": [normalized]}))
+        target_muscles.update(primary_muscle_tags(exercise))
     if not target_ids and not target_muscles:
         return None
 
@@ -352,29 +363,29 @@ def find_next_matching_session(
         days_until = (weekday - source_date.weekday()) % 7 or 7
         entries.append((days_until, index, day))
 
-    for _, day_index, day in sorted(entries):
-        if (
-            day.get("is_rest")
-            or day.get("workout_status") == "completed"
-            or day.get("is_completed")
-        ):
-            continue
-        exercise_indexes = []
-        for exercise_index, exercise in enumerate(day.get("exercises", [])):
-            if not isinstance(exercise, dict) or exercise.get("paused"):
+    ordered_entries = sorted(entries)
+    for match_by in ("id", "primary_muscle"):
+        for _, day_index, day in ordered_entries:
+            if (
+                day.get("is_rest")
+                or day.get("workout_status") == "completed"
+                or day.get("is_completed")
+            ):
                 continue
-            exercise_id = str(exercise.get("id") or exercise.get("exercise_id") or "")
-            normalized = {
-                **exercise,
-                "primary_muscle": exercise.get("primary_muscle")
-                or " ".join(exercise.get("primary_muscles", [])),
-                "secondary_muscle": exercise.get("secondary_muscle")
-                or " ".join(exercise.get("secondary_muscles", [])),
-            }
-            if exercise_id in target_ids or muscle_tags({"exercises": [normalized]}) & target_muscles:
-                exercise_indexes.append(exercise_index)
-        if exercise_indexes:
-            return day_index, exercise_indexes
+            exercise_indexes = []
+            for exercise_index, exercise in enumerate(day.get("exercises", [])):
+                if not isinstance(exercise, dict) or exercise.get("paused"):
+                    continue
+                exercise_id = str(exercise.get("id") or exercise.get("exercise_id") or "")
+                matches = (
+                    exercise_id in target_ids
+                    if match_by == "id"
+                    else bool(primary_muscle_tags(exercise) & target_muscles)
+                )
+                if matches:
+                    exercise_indexes.append(exercise_index)
+            if exercise_indexes:
+                return day_index, exercise_indexes
     return None
 
 

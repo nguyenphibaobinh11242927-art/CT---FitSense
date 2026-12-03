@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Literal, Optional
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import BaseModel, Field, StrictInt, field_validator
 
 
 class BMICalculationRequest(BaseModel):
@@ -182,5 +182,12 @@ class EvaluationSubmitRequest(BaseModel):
     duration_sec: Optional[int] = Field(default=0, ge=0)
     note: str = ""
     auto_apply: bool = True
+
+    @field_validator("completion_rate", mode="before")
+    @classmethod
+    def reject_boolean_completion_rate(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("completion_rate must be a number, not a boolean.")
+        return value
 
 

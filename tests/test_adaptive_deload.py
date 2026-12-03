@@ -108,6 +108,30 @@ class AdaptiveDeloadTests(unittest.TestCase):
         self.assertNotIn("rest_sec", adjusted[3])
         self.assertEqual(adjusted[4]["hold_seconds"], 3)
 
+    def test_none_and_unrecognized_planner_fields_are_preserved_without_crashing(self):
+        exercises = [
+            {
+                "reps": "12/hiệp",
+                "target_reps": "30-45s",
+                "hold_seconds": None,
+                "rest_sec": None,
+            },
+            {"reps": "30 giây", "duration_sec": None, "rest_seconds": None},
+            {"reps": None, "weight_kg": None, "hold_sec": None},
+        ]
+
+        adjusted = apply_deload_to_exercises(exercises)
+
+        self.assertEqual(adjusted[0]["reps"], "12/hiệp")
+        self.assertEqual(adjusted[0]["target_reps"], "30-45s")
+        self.assertIsNone(adjusted[0]["hold_seconds"])
+        self.assertEqual(adjusted[0]["rest_sec"], 75)
+        self.assertEqual(adjusted[1]["reps"], "30 giây")
+        self.assertIsNone(adjusted[1]["duration_sec"])
+        self.assertEqual(adjusted[1]["rest_seconds"], 75)
+        self.assertIsNone(adjusted[2]["reps"])
+        self.assertIsNone(adjusted[2]["weight_kg"])
+
     def test_half_up_rounding_and_minor_deload_preserve_low_rep_floor(self):
         self.assertEqual(
             adjust_exercises_for_strategy([{"reps": 10}], "deload", 0.85)[0]["reps"],
@@ -301,6 +325,72 @@ class NextMatchingSessionTests(unittest.TestCase):
             schedule,
             [{"id": "push_up", "primary_muscle": "Cơ ngực (Chest)"}],
             date(2026, 12, 2),
+        )
+        self.assertEqual(target, (1, [0]))
+
+    def test_exact_exercise_id_is_preferred_over_earlier_same_muscle_exercise(self):
+        schedule = [
+            {
+                "day": "Thứ 3",
+                "exercises": [{"id": "dumbbell_press", "primary_muscle": "Chest"}],
+            },
+            {
+                "day": "Thứ 4",
+                "exercises": [{"id": "push_up", "primary_muscle": "Chest"}],
+            },
+        ]
+        target = find_next_matching_session(
+            schedule,
+            [{"id": "push_up", "primary_muscle": "Chest"}],
+            date(2026, 11, 30),
+        )
+        self.assertEqual(target, (1, [0]))
+
+    def test_secondary_muscle_does_not_match_when_primary_muscle_is_different(self):
+        schedule = [
+            {
+                "day": "Thứ 3",
+                "exercises": [{
+                    "id": "mountain_climber",
+                    "primary_muscle": "Core",
+                    "secondary_muscle": "Chest",
+                }],
+            },
+            {
+                "day": "Thứ 4",
+                "exercises": [{
+                    "id": "dumbbell_press",
+                    "primary_muscle": "Chest",
+                    "secondary_muscle": "Triceps",
+                }],
+            },
+        ]
+        target = find_next_matching_session(
+            schedule,
+            [{"id": "push_up", "primary_muscle": "Chest"}],
+            date(2026, 11, 30),
+        )
+        self.assertEqual(target, (1, [0]))
+
+    def test_quads_deload_does_not_match_friday_cardio_by_secondary_muscle(self):
+        schedule = [
+            {
+                "day": "Thứ 3",
+                "exercises": [{
+                    "id": "jumping_jack",
+                    "primary_muscle": "Cardio",
+                    "secondary_muscle": "Quads",
+                }],
+            },
+            {
+                "day": "Thứ 5",
+                "exercises": [{"id": "leg_press", "primary_muscle": "Quads"}],
+            },
+        ]
+        target = find_next_matching_session(
+            schedule,
+            [{"id": "squat", "primary_muscle": "Quads"}],
+            date(2026, 11, 30),
         )
         self.assertEqual(target, (1, [0]))
 

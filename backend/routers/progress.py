@@ -619,14 +619,17 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
     )
 
     duration_sec = payload.duration_sec
-    if (duration_sec is None or duration_sec == 0) and target_w:
-        duration_sec = (
-            target_w.get("active_seconds")
-            if target_w.get("active_seconds") is not None
-            else target_w.get("duration_sec")
+    if target_w:
+        recorded_duration = next(
+            (
+                target_w.get(field)
+                for field in ("duration_sec", "duration_seconds", "active_seconds")
+                if target_w.get(field) is not None
+            ),
+            None,
         )
-        if duration_sec is None:
-            duration_sec = target_w.get("duration_seconds")
+        if recorded_duration is not None:
+            duration_sec = recorded_duration
     duration_sec = duration_sec or 0
 
     if payload.scope == "exercise":
@@ -690,6 +693,52 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
 
             email = resolve_authenticated_session(request)[0] or "guest"
         current_schedule = get_user_schedule(email)
+
+    if current_schedule:
+        source_ids = {
+            str(exercise.get("id") or exercise.get("exercise_id"))
+            for exercise in source_exercises
+            if isinstance(exercise, dict)
+            and (exercise.get("id") or exercise.get("exercise_id"))
+        }
+        source_ids.update(
+            str(exercise_id)
+            for exercise_id in (
+                payload.exercise_id,
+                target_w.get("exercise_id") if target_w else None,
+            )
+            if exercise_id
+        )
+        if target_w:
+            source_ids.update(
+                str(entry["exercise_id"])
+                for entry in target_w.get("sets", [])
+                if isinstance(entry, dict) and entry.get("exercise_id")
+            )
+        unresolved_ids = source_ids - {
+            str(exercise.get("id") or exercise.get("exercise_id"))
+            for exercise in source_exercises
+            if isinstance(exercise, dict)
+            and (exercise.get("id") or exercise.get("exercise_id"))
+        }
+        for exercise_id in sorted(unresolved_ids):
+            scheduled_exercise = next(
+                (
+                    exercise
+                    for day_entry in current_schedule
+                    if isinstance(day_entry, dict)
+                    for exercise in day_entry.get("exercises", [])
+                    if isinstance(exercise, dict)
+                    and str(exercise.get("id") or exercise.get("exercise_id") or "")
+                    == exercise_id
+                ),
+                None,
+            )
+            source_exercises.append(
+                deepcopy(scheduled_exercise)
+                if scheduled_exercise is not None
+                else {"id": exercise_id}
+            )
 
     source_date = date.today()
     if target_w:
@@ -843,7 +892,11 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
             target_w["rpe"] = user_rpe
             if payload.note:
                 target_w["notes"] = payload.note
-    elif payload.session_id != "none" and (comp > 0 or duration_sec >= 600):
+    elif (
+        payload.session_id != "none"
+        and completed_reps > 0
+        and (comp > 0 or duration_sec >= 600)
+    ):
         fallback_exercise_id = payload.exercise_id or "push_up"
         record_workout(
             exercise_id=fallback_exercise_id,

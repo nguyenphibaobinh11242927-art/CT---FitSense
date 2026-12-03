@@ -607,6 +607,17 @@ class TestBackendAPI(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["current_streak_days"], 1)
 
+    def test_evaluation_rejects_boolean_completion_rate(self):
+        for completion_rate in (True, False):
+            with self.subTest(completion_rate=completion_rate):
+                response = self.client.post("/api/progress/evaluate", json={
+                    "session_id": "boolean-completion-rate",
+                    "completion_rate": completion_rate,
+                    "rpe": 5,
+                    "auto_apply": False,
+                })
+                self.assertEqual(response.status_code, 422)
+
     def test_capybara_status(self):
         res = self.client.get("/api/capybara/status")
         self.assertEqual(res.status_code, 200)
@@ -715,6 +726,119 @@ def test_scrum25_evaluation_uses_stored_rate_and_rejects_invalid_streak_records(
     )
     assert result["evaluation"]["completion_rate"] == 100
     assert progress.HAS_WORKED_OUT_TODAY is False
+
+
+def test_scrum25_known_workout_duration_overrides_payload_duration(monkeypatch):
+    from backend.routers import progress
+    from backend.schemas import EvaluationSubmitRequest
+
+    today = date.today().isoformat()
+    workout = {
+        "id": "stored-duration",
+        "actual_date": today,
+        "exercise_id": "squat",
+        "completion_rate": 49.0,
+        "reps": 1,
+        "completed_reps": 1,
+        "duration_sec": 30,
+        "status": "completed",
+    }
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [workout])
+    monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+
+    result = progress.submit_evaluation(EvaluationSubmitRequest(
+        session_id="stored-duration",
+        completion_rate=100,
+        duration_sec=900,
+        rpe=5,
+        auto_apply=False,
+    ))
+
+    assert result["evaluation"]["duration_sec"] == 30
+    assert progress.HAS_WORKED_OUT_TODAY is False
+    assert progress.get_stats()["current_streak_days"] == 0
+
+
+def test_scrum25_ad_hoc_zero_rep_evaluation_does_not_record_workout(monkeypatch):
+    from backend.routers import progress
+    from backend.schemas import EvaluationSubmitRequest
+
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
+    monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+
+    progress.submit_evaluation(EvaluationSubmitRequest(
+        session_id="ad-hoc-zero-reps",
+        completion_rate=80,
+        duration_sec=600,
+        rpe=5,
+        auto_apply=False,
+    ))
+
+    assert progress.WORKOUT_HISTORY == []
+    assert progress.HAS_WORKED_OUT_TODAY is False
+
+
+def test_scrum25_unknown_exercise_id_falls_back_to_schedule_for_auto_apply(monkeypatch):
+    from backend.routers import planner, progress
+    from backend.schemas import EvaluationSubmitRequest
+    from src.adaptive_weekly_plan import DAYS
+
+    today = date.today()
+    workout = {
+        "id": "custom-row-session",
+        "actual_date": today.isoformat(),
+        "exercise_id": "inverted_row",
+        "completion_rate": 60.0,
+        "reps": 12,
+        "completed_reps": 12,
+        "duration_sec": 60,
+        "status": "completed",
+    }
+    schedule = [{
+        "day": DAYS[(today.weekday() + 1) % 7],
+        "is_rest": False,
+        "workout_status": "planned",
+        "exercises": [{
+            "id": "inverted_row",
+            "name": "Inverted Row",
+            "primary_muscle": "Back",
+            "reps": "12/hiệp",
+            "target_reps": "30-45s",
+            "weight_kg": 10.0,
+            "duration_sec": None,
+            "hold_seconds": None,
+            "rest_sec": None,
+        }],
+    }]
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [workout])
+    monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+    monkeypatch.setattr(progress, "AUTO_APPLIED_BASELINES", {})
+    monkeypatch.setattr(planner, "get_user_schedule", lambda email: schedule)
+    synchronized = []
+    monkeypatch.setattr(
+        planner,
+        "_sync_action_plan",
+        lambda email, updated: synchronized.append(updated),
+    )
+
+    result = progress.submit_evaluation(EvaluationSubmitRequest(
+        session_id="custom-row-session",
+        completion_rate=60,
+        rpe=7,
+        auto_apply=True,
+    ))
+
+    assert result["success"] is True
+    assert synchronized
+    adjusted = synchronized[0][0]["exercises"][0]
+    assert adjusted["id"] == "inverted_row"
+    assert adjusted["reps"] == "12/hiệp"
+    assert adjusted["target_reps"] == "30-45s"
+    assert adjusted["weight_kg"] == 8.5
+    assert adjusted["rest_sec"] == 75
 
 
 if __name__ == "__main__":

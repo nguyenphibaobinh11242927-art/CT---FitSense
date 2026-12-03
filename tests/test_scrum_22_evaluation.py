@@ -743,7 +743,15 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
         test_email = "edge_auto_apply@fitsense.vn"
         self.client.headers["X-FitSense-Session"] = issue_client_session(test_email, Response())
 
-        # 1. Gửi 2 lần cùng session_id mới chưa có trong WORKOUT_HISTORY -> chỉ tạo đúng 1 bản ghi w-custom
+        # 1. Hai lần đánh giá cùng session cập nhật một workout có dữ liệu thực, không nhân đôi lịch sử.
+        progress_mod.record_workout(
+            exercise_id="push_up",
+            reps=12,
+            duration_sec=300,
+            rpe=6,
+            completion_rate=80,
+            record_id="w-custom",
+        )
         for rpe_val in (6, 7):
             res = self.client.post("/api/progress/evaluate", json={
                 "session_id": "w-custom", "completion_rate": 80, "rpe": rpe_val, "auto_apply": False,

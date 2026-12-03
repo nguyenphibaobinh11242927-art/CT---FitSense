@@ -25,7 +25,11 @@ Với khối lượng thực tế \(V_{\text{actual}}\) và kế hoạch
 Hệ số tải mới là \(\alpha = 0.85\). Khi deload, `weight_kg` được làm tròn đến
 bước 0.5 kg gần nhất (nửa bước làm tròn lên); `reps`/`target_reps` có sàn 1;
 `duration_sec`, `hold_sec` và `hold_seconds` có sàn 5 giây. Các trường không
-liên quan được giữ nguyên.
+liên quan được giữ nguyên. Với `reps`/`target_reps`, định dạng số, chuỗi số,
+khoảng số và thời lượng giây được hỗ trợ; chuỗi tự do không phân tích được được
+giữ nguyên thay vì làm hỏng toàn bộ đánh giá. Nếu có `rest_sec` hoặc
+`rest_seconds`, tăng thời gian nghỉ thêm 15 giây; nếu thiếu giá trị nghỉ hợp lệ,
+dùng mặc định `rest_sec = 75`.
 
 Một buổi chỉ đủ điều kiện Streak khi buổi tập đã hoàn tất, có ít nhất một rep
 thực tế và đạt một trong hai ngưỡng:
@@ -56,8 +60,11 @@ Day; ngày không phải Rest Day bị bỏ lỡ giữa hai buổi sẽ làm chu
   không âm.
 - `current_streak` là số nguyên không âm; ngày đầu vào là `datetime.date` (không
   nhận `datetime.datetime`), ngày đạt gần nhất không được nằm sau ngày hiện tại.
-- Danh sách bài tập phải là danh sách dictionary. Các tải trọng số phải không âm;
-  reps/thời lượng phải là số nguyên không âm.
+- Danh sách bài tập phải là danh sách dictionary. Giá trị `None` ở trường tải
+  tùy chọn được giữ nguyên, không scale. `weight_kg` phải không âm; reps nhận số
+  nguyên hoặc chuỗi (số, khoảng số, thời lượng giây), chuỗi không hỗ trợ được
+  giữ nguyên; `duration_sec`, `hold_sec`, `hold_seconds`, `rest_sec` và
+  `rest_seconds` nếu có giá trị thì phải là số nguyên không âm.
 - Đầu vào sai kiểu gây `TypeError`; giá trị ngoài miền gây `ValueError`.
 
 ## Mã giả
@@ -96,8 +103,17 @@ BEGIN
         adjusted_exercises <- DEEP_COPY(Exercises)
         FOR EACH exercise IN adjusted_exercises
             Scale weight_kg by factor and round to nearest 0.5 kg
-            Scale reps and target_reps; enforce minimum 1
-            Scale duration_sec, hold_sec, hold_seconds; enforce minimum 5
+            IF reps/target_reps is not NULL and has a supported format THEN
+                Scale value while preserving its type/format; enforce minimum 1
+            ELSE
+                Preserve reps/target_reps unchanged
+            END IF
+            Scale non-NULL duration_sec, hold_sec, hold_seconds; enforce minimum 5
+            IF rest_sec or rest_seconds has a numeric value THEN
+                Add 15 seconds to each supplied rest field
+            ELSE
+                Set the existing rest field, or rest_sec, to 75 seconds
+            END IF
         END FOR
     ELSE
         should_deload <- FALSE
@@ -148,7 +164,7 @@ flowchart TD
     C1 -- Không --> X[/Phát sinh TypeError hoặc ValueError/]
     C1 -- Có --> D["rho = clamp(V_actual / V_planned, 0, 1)"]
     D --> E{"rho < 0.70<br/>hoặc RPE >= 9?"}
-    E -- Có --> F["factor = 0.85<br/>Deep-copy và scale tải bài tập"]
+    E -- Có --> F["factor = 0.85<br/>Scale tải; tăng nghỉ +15s"]
     E -- Không --> G["factor = 1.00<br/>Deep-copy bài tập"]
     F --> H{"status = completed<br/>và completed_reps > 0?"}
     G --> H
@@ -196,10 +212,14 @@ Streamlit đều gọi `evaluate_post_workout()`; `progress_analytics.py` dùng
 `completion_rate` theo thang 0–100, giữ độ chính xác thập phân khi có dữ liệu
 gốc trong lịch sử và chuyển sang ratio 0–1 tại ranh giới helper.
 
-Khi bật `auto_apply`, backend chỉ điều chỉnh bài cùng nhóm cơ ở buổi kế tiếp
-chưa hoàn thành, giữ nguyên kiểu reps (số, khoảng như `"10-12"` hoặc thời lượng
-như `"45s"`), dùng `ROUND_HALF_UP`, không tăng reps/thời lượng khi deload và
-cộng 15 giây vào key thời gian nghỉ hiện có. Điều kiện Streak dùng dữ liệu buổi
+Khi bật `auto_apply`, backend ưu tiên khớp bài tập theo ID; nếu không có ID khớp,
+chỉ dùng nhóm cơ chính (không dùng nhóm cơ phụ) để tìm buổi kế tiếp chưa hoàn
+thành. Khi ID không có trong catalog, ID từ buổi tập/lịch vẫn được giữ để tìm
+đúng bài trong lịch. Chuỗi reps không nhận diện được được giữ nguyên; định dạng
+được hỗ trợ (số, khoảng như `"10-12"` hoặc thời lượng như `"45s"`) giữ kiểu khi
+scale, dùng `ROUND_HALF_UP`, không tăng reps/thời lượng khi deload. Thời gian
+nghỉ tăng 15 giây khi có giá trị hợp lệ, nếu không dùng mặc định 75 giây. Điều
+kiện Streak dùng dữ liệu buổi
 hoàn tất: cần có reps thực tế lớn hơn 0 và đạt `rho >= 50%` hoặc thời lượng vận
 động ít nhất 600 giây (600s đạt); buổi bỏ dở, completion rate
 ngoài miền, hoặc không có reps không được tính. Các ngày Rest Day có trong lịch
