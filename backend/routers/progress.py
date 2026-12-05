@@ -14,6 +14,7 @@ from src.progress_analytics import (
     compute_streak,
     qualifies_for_streak,
 )
+from src.muscle_recovery import build_recovery_heatmap
 
 router = APIRouter(prefix="/api/progress", tags=["Progress & Evaluation"])
 
@@ -407,12 +408,14 @@ def record_workout(
     if qualifies_for_streak(comp_rate, duration_sec):
         HAS_WORKED_OUT_TODAY = True
 
+    now_dt = datetime.now()
     record = {
         "id": record_id or f"w-{len(WORKOUT_HISTORY) + 1:02d}",
         "exercise_id": exercise_id,
         "exercise_name": ex_name,
         "actual_date": date.today().isoformat(),
-        "timestamp": datetime.now().strftime("%d/%m/%Y %H:%M"),
+        "completed_at": now_dt.isoformat(timespec="seconds"),
+        "timestamp": now_dt.strftime("%d/%m/%Y %H:%M"),
         "reps": reps,
         "duration_sec": duration_sec,
         "calories": calories,
@@ -782,77 +785,14 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
 
 
 @router.get("/heatmap")
-def get_recovery_heatmap():
-    """Returns muscle recovery status matrix based on workout history and soreness feedback."""
-    latest_soreness = []
-    if EVALUATION_HISTORY:
-        latest_soreness = EVALUATION_HISTORY[0].get("soreness", [])
-    
-    is_quads_sore = any("đùi" in s.lower() or "gối" in s.lower() for s in latest_soreness)
-    is_glutes_sore = any("mông" in s.lower() for s in latest_soreness)
-    is_chest_sore = any("ngực" in s.lower() for s in latest_soreness)
-    is_back_sore = any("lưng" in s.lower() or "cột sống" in s.lower() for s in latest_soreness)
-    is_triceps_sore = any("tay" in s.lower() or "cổ tay" in s.lower() for s in latest_soreness)
-    
-    base_recovery = [
-        {
-            "muscle_key": "chest",
-            "name": "Ngực (Chest)",
-            "recovery_pct": 50 if is_chest_sore else (85 if HAS_WORKED_OUT_TODAY else 95),
-            "hours_left": 24 if is_chest_sore else (6 if HAS_WORKED_OUT_TODAY else 0),
-            "status": "Mỏi cơ / Cần nghỉ" if is_chest_sore else ("Đang hồi phục" if HAS_WORKED_OUT_TODAY else "Sẵn sàng tập"),
-            "color": "#EF4444" if is_chest_sore else ("#38BDF8" if not HAS_WORKED_OUT_TODAY else "#F59E0B"),
-        },
-        {
-            "muscle_key": "back",
-            "name": "Lưng & Xô (Back)",
-            "recovery_pct": 55 if is_back_sore else 100,
-            "hours_left": 20 if is_back_sore else 0,
-            "status": "Mỏi cơ / Cần nghỉ" if is_back_sore else "Sẵn sàng tập",
-            "color": "#EF4444" if is_back_sore else "#4ADE80",
-        },
-        {
-            "muscle_key": "quads",
-            "name": "Đùi trước (Quads)",
-            "recovery_pct": 45 if is_quads_sore else 75,
-            "hours_left": 26 if is_quads_sore else 8,
-            "status": "Mỏi cơ / Cần nghỉ" if is_quads_sore else "Đang hồi phục",
-            "color": "#EF4444" if is_quads_sore else "#F59E0B",
-        },
-        {
-            "muscle_key": "glutes",
-            "name": "Mông (Glutes)",
-            "recovery_pct": 50 if is_glutes_sore else 80,
-            "hours_left": 22 if is_glutes_sore else 6,
-            "status": "Mỏi cơ / Cần nghỉ" if is_glutes_sore else "Đang hồi phục",
-            "color": "#EF4444" if is_glutes_sore else "#F59E0B",
-        },
-        {
-            "muscle_key": "triceps",
-            "name": "Tay sau (Triceps)",
-            "recovery_pct": 50 if is_triceps_sore else 70,
-            "hours_left": 20 if is_triceps_sore else 10,
-            "status": "Mỏi cơ / Cần nghỉ" if is_triceps_sore else "Đang hồi phục",
-            "color": "#EF4444" if is_triceps_sore else "#F59E0B",
-        },
-        {
-            "muscle_key": "shoulders",
-            "name": "Vai (Shoulders)",
-            "recovery_pct": 95,
-            "hours_left": 0,
-            "status": "Sẵn sàng tập",
-            "color": "#4ADE80",
-        },
-        {
-            "muscle_key": "core",
-            "name": "Bụng & Core",
-            "recovery_pct": 90,
-            "hours_left": 2,
-            "status": "Sẵn sàng tập",
-            "color": "#4ADE80",
-        },
-    ]
-    return {
-        "muscles": base_recovery,
-        "recommendation": "Dựa trên phản hồi mỏi cơ của bạn, AI đã tự động phân tích và điều chỉnh bảng nhiệt hồi phục sinh học!",
-    }
+def get_recovery_heatmap(theme: str = "dark"):
+    """SCRUM-26: Returns physiological muscle recovery matrix (48h large / 24h small) and anatomical SVG."""
+    from backend.routers.exercises import get_catalog
+
+    safe_theme = "light" if str(theme).lower() == "light" else "dark"
+    return build_recovery_heatmap(
+        WORKOUT_HISTORY,
+        EVALUATION_HISTORY,
+        catalog=get_catalog(),
+        theme=safe_theme,
+    )
