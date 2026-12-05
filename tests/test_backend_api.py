@@ -841,5 +841,100 @@ def test_scrum25_unknown_exercise_id_falls_back_to_schedule_for_auto_apply(monke
     assert adjusted["rest_sec"] == 75
 
 
+def test_evaluate_exercise_scope_does_not_leak_other_session_exercises(monkeypatch):
+    from backend.routers import planner, progress
+    from backend.schemas import EvaluationSubmitRequest
+    from src.adaptive_weekly_plan import DAYS
+
+    today = date.today()
+    workout = {
+        "id": "multi-scope-session",
+        "actual_date": today.isoformat(),
+        "exercise_id": "plank",
+        "completion_rate": 60.0,
+        "reps": 20,
+        "completed_reps": 20,
+        "duration_sec": 300,
+        "status": "completed",
+        "sets": [
+            {"exercise_id": "push_up", "reps": 10},
+            {"exercise_id": "plank", "reps": 10},
+        ],
+        "exercises": [
+            {"id": "push_up", "name": "Standard Push-up", "reps": 10, "completion_rate": 60.0, "primary_muscle": "Ngực (Chest)"},
+            {"id": "plank", "name": "Plank Tĩnh", "reps": 10, "completion_rate": 100.0, "primary_muscle": "Bụng & Core"},
+        ],
+    }
+    schedule = [{
+        "day": DAYS[(today.weekday() + 1) % 7],
+        "is_rest": False,
+        "workout_status": "planned",
+        "exercises": [
+            {"id": "push_up", "name": "Standard Push-up", "reps": "12", "rest_sec": 60, "primary_muscle": "Ngực (Chest)"},
+            {"id": "plank", "name": "Plank Tĩnh", "reps": "45s", "rest_sec": 45, "primary_muscle": "Bụng & Core"},
+        ],
+    }]
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [workout])
+    monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+    monkeypatch.setattr(progress, "AUTO_APPLIED_BASELINES", {})
+    monkeypatch.setattr(planner, "get_user_schedule", lambda email: schedule)
+    synchronized = []
+    monkeypatch.setattr(
+        planner,
+        "_sync_action_plan",
+        lambda email, updated: synchronized.append(updated),
+    )
+
+    result = progress.submit_evaluation(EvaluationSubmitRequest(
+        session_id="multi-scope-session",
+        scope="exercise",
+        exercise_id="push_up",
+        exercise_name="Standard Push-up",
+        completion_rate=60,
+        rpe=9,
+        auto_apply=True,
+    ))
+
+    assert result["success"] is True
+    assert synchronized
+    adjusted_push_up, adjusted_plank = synchronized[0][0]["exercises"]
+    assert adjusted_push_up["reps"] == "10"
+    assert adjusted_push_up["rest_sec"] == 75
+    assert adjusted_plank["reps"] == "45s"
+    assert adjusted_plank["rest_sec"] == 45
+
+
+def test_evaluate_prefers_active_seconds_over_duration_sec_like_analytics(monkeypatch):
+    from backend.routers import progress
+    from backend.schemas import EvaluationSubmitRequest
+
+    workout = {
+        "id": "active-seconds-precedence",
+        "actual_date": date.today().isoformat(),
+        "exercise_id": "squat",
+        "completion_rate": 20.0,
+        "reps": 5,
+        "completed_reps": 5,
+        "active_seconds": 120,
+        "duration_sec": 700,
+        "status": "completed",
+    }
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [workout])
+    monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+
+    result = progress.submit_evaluation(EvaluationSubmitRequest(
+        session_id="active-seconds-precedence",
+        completion_rate=20,
+        rpe=7,
+        auto_apply=False,
+    ))
+
+    assert result["evaluation"]["duration_sec"] == 120
+    assert progress.HAS_WORKED_OUT_TODAY is False
+    assert progress.get_stats()["current_streak_days"] == 0
+
+
 if __name__ == "__main__":
     unittest.main()

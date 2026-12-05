@@ -623,7 +623,7 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
         recorded_duration = next(
             (
                 target_w.get(field)
-                for field in ("duration_sec", "duration_seconds", "active_seconds")
+                for field in ("active_seconds", "duration_sec", "duration_seconds")
                 if target_w.get(field) is not None
             ),
             None,
@@ -701,15 +701,11 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
             if isinstance(exercise, dict)
             and (exercise.get("id") or exercise.get("exercise_id"))
         }
-        source_ids.update(
-            str(exercise_id)
-            for exercise_id in (
-                payload.exercise_id,
-                target_w.get("exercise_id") if target_w else None,
-            )
-            if exercise_id
-        )
-        if target_w:
+        if payload.exercise_id:
+            source_ids.add(str(payload.exercise_id))
+        if payload.scope != "exercise" and target_w:
+            if target_w.get("exercise_id"):
+                source_ids.add(str(target_w["exercise_id"]))
             source_ids.update(
                 str(entry["exercise_id"])
                 for entry in target_w.get("sets", [])
