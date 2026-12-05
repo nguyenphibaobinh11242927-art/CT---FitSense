@@ -6,6 +6,10 @@
 
 import { API } from "../api.js";
 import { Toast } from "../components/toast.js";
+import {
+  cleanupMuscleHeatmapTimer,
+  mountMuscleHeatmapSection,
+} from "../components/muscle_heatmap.js?v=3.0.1";
 
 function parseCompletionRate(value, fallback = 0) {
   if (value === null || value === undefined || value === "") return fallback;
@@ -70,6 +74,7 @@ export const ProgressView = {
   _plotlyRenderId: 0,
 
   resetState() {
+    cleanupMuscleHeatmapTimer();
     this.latestEvaluation = null;
     this.selectedSessionId = null;
     this.evalScope = "session";
@@ -315,57 +320,8 @@ export const ProgressView = {
           </div>
         </div>
 
-        <!-- 4. Muscle Recovery Heatmap Matrix -->
-        <div style="margin-bottom: 2rem;">
-          <h3 style="font-size: 1.25rem; font-weight: 800; margin-bottom: 1rem; display: flex; align-items: center; gap: 0.5rem;">
-            🔥 Bảng nhiệt Phục hồi 7 Nhóm cơ (Muscle Recovery Heatmap)
-          </h3>
-
-          <div class="heatmap-grid" style="margin-bottom: 1.25rem;">
-            ${muscles.map((m) => {
-              const isFull = m.recovery_pct >= 90;
-              const barColor = isFull ? "var(--accent-emerald)" : m.recovery_pct >= 70 ? "var(--accent-amber)" : "var(--accent-crimson)";
-              return `
-                <div class="heatmap-card">
-                  <div class="heatmap-header">
-                    <span class="heatmap-title">${escapeHtml(m.name)}</span>
-                    <span class="heatmap-pct" style="color: ${barColor};">${m.recovery_pct}%</span>
-                  </div>
-
-                  <div class="progress-bar-bg">
-                    <div class="progress-bar-fill" style="width: ${m.recovery_pct}%; background: ${barColor};"></div>
-                  </div>
-
-                  <div class="heatmap-footer">
-                    <span style="font-weight: 600; color: ${barColor};">${escapeHtml(m.status)}</span>
-                    <span>${m.hours_left > 0 ? `Còn ~${m.hours_left}h phục hồi` : "Phục hồi 100% ✨"}</span>
-                  </div>
-                </div>
-              `;
-            }).join("")}
-          </div>
-
-          <!-- Recommendations of what to train vs rest -->
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem;">
-            <div class="fitsense-card" style="border-left: 4px solid var(--accent-emerald);">
-              <h5 style="font-size: 0.95rem; font-weight: 700; color: var(--accent-emerald); margin-bottom: 0.4rem;">
-                ✅ Nhóm cơ đã phục hồi hoàn toàn — NÊN TẬP HÔM NAY:
-              </h5>
-              <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
-                ${readyMuscles.length > 0 ? readyMuscles.map((m) => `<span class="muscle-pill" style="border-color: var(--accent-emerald);">${escapeHtml(m.name)}</span>`).join("") : "<span>Chưa có nhóm cơ nào đạt 100%</span>"}
-              </div>
-            </div>
-
-            <div class="fitsense-card" style="border-left: 4px solid var(--accent-amber);">
-              <h5 style="font-size: 0.95rem; font-weight: 700; color: var(--accent-amber); margin-bottom: 0.4rem;">
-                ⚠️ Nhóm cơ đang mỏi — CẦN NGHỈ NGƠI:
-              </h5>
-              <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
-                ${fatiguedMuscles.length > 0 ? fatiguedMuscles.map((m) => `<span class="muscle-pill" style="border-color: var(--accent-amber);">${escapeHtml(m.name)}</span>`).join("") : "<span style='color: var(--text-muted);'>Tất cả các cơ đều đã sẵn sàng!</span>"}
-              </div>
-            </div>
-          </div>
-        </div>
+       <!-- 4. Muscle Recovery Heatmap Matrix (SCRUM-26) -->
+        <div id="scrum26-muscle-heatmap-root" style="margin-bottom: 2rem;"></div>
 
         <!-- 5. Rest Day Notice or Post-Workout Survey Section -->
         ${!shouldShowSurvey ? `
@@ -725,6 +681,10 @@ export const ProgressView = {
         </div>
       `;
 
+      const heatmapRoot = document.getElementById("scrum26-muscle-heatmap-root");
+      if (heatmapRoot) {
+        mountMuscleHeatmapSection(heatmapRoot, heatmapData);
+      }
       this.bindEvaluationEvents(container, history);
       this.renderPlotlyCharts(analyticsData);
       this.bindTimeframeEvents(container);
