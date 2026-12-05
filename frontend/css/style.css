@@ -632,6 +632,28 @@ input, select, textarea {
   flex-shrink: 0;
 }
 
+@media (max-width: 1120px) {
+  .header-inner {
+    flex-wrap: wrap;
+    row-gap: 0.5rem;
+    padding: 0.55rem 1rem;
+  }
+  .app-nav {
+    order: 3;
+    flex: 1 0 100%;
+    width: 100%;
+    justify-content: flex-start;
+    padding-top: 0.35rem;
+    border-top: 1px solid rgba(148, 163, 184, 0.16);
+  }
+}
+
+@media (max-width: 640px) {
+  .server-status {
+    display: none;
+  }
+}
+
 .server-status {
   display: flex;
   align-items: center;
@@ -724,7 +746,7 @@ input, select, textarea {
 .app-main {
   max-width: 1360px;
   margin: 0 auto;
-  padding: 1.75rem 1.5rem 5rem;
+  padding: 1.75rem 1.5rem 7.5rem;
 }
 
 .view-section {
@@ -1195,10 +1217,8 @@ input, select, textarea {
 .filter-pills-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.5rem;
-  overflow-x: auto;
-  padding-bottom: 0.4rem;
-  scrollbar-width: thin;
 }
 
 .filter-btn {
@@ -1643,7 +1663,7 @@ input[type="file"]::file-selector-button:hover {
   display: flex;
   align-items: flex-end;
   gap: 12px;
-  pointer-events: auto;
+  pointer-events: none;
   will-change: transform;
   touch-action: none;
 }
@@ -1673,7 +1693,7 @@ input[type="file"]::file-selector-button:hover {
 }
 
 .capy-speech-bubble {
-  max-width: 290px;
+  max-width: min(290px, calc(100vw - 132px));
   background: var(--bg-surface);
   border: 1px solid var(--border-glow);
   backdrop-filter: var(--glass-backdrop);
@@ -1687,6 +1707,7 @@ input[type="file"]::file-selector-button:hover {
   position: relative;
   animation: floatBubble 4s ease-in-out infinite;
   cursor: pointer;
+  pointer-events: auto;
   transition: opacity 0.35s ease, transform 0.35s ease, visibility 0.35s ease;
 }
 
@@ -1740,6 +1761,7 @@ input[type="file"]::file-selector-button:hover {
   width: 76px;
   height: 76px;
   cursor: grab;
+  pointer-events: auto;
   filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.4));
   transition: transform var(--transition-fast);
   animation: gentleBreathe 3s ease-in-out infinite;
@@ -3168,3 +3190,369 @@ input[type="file"]::file-selector-button:hover {
   }
 }
 
+/* ==========================================================================
+   SCRUM-26: MUSCLE HEATMAP & RECOVERY MATRIX (ANATOMICAL SVG + COUNTDOWN)
+   ========================================================================== */
+
+.mh-section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+  margin-bottom: 1.15rem;
+}
+
+.mh-section-title {
+  font-size: 1.25rem;
+  font-weight: 800;
+  margin: 0 0 0.25rem 0;
+  color: var(--text-primary);
+}
+
+.mh-section-sub {
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+  margin: 0;
+}
+
+.mh-summary-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.mh-summary-pill {
+  font-size: 0.78rem;
+  font-weight: 700;
+  padding: 0.3rem 0.7rem;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.mh-summary-pill.is-ready {
+  border-color: rgba(34, 197, 94, 0.45);
+  background: rgba(34, 197, 94, 0.12);
+}
+
+.mh-summary-pill.is-recovering {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.mh-summary-pill.is-fatigued {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.mh-layout {
+  display: grid;
+  grid-template-columns: minmax(300px, 410px) 1fr;
+  gap: 1.25rem;
+  align-items: start;
+  margin-bottom: 1rem;
+}
+
+.mh-anatomy-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  padding: 1.1rem;
+}
+
+.mh-anatomy-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 14px;
+}
+
+.mh-svg-bg {
+  fill: var(--bg-tertiary);
+  stroke: var(--border-color);
+  stroke-width: 1.5;
+}
+
+.mh-body-silhouette {
+  fill: rgba(148, 163, 184, 0.16);
+  stroke: rgba(148, 163, 184, 0.55);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.mh-svg-label {
+  font-size: 14px;
+  font-weight: 700;
+  fill: var(--text-primary);
+}
+
+.mh-svg-sub {
+  font-size: 11.5px;
+  font-weight: 600;
+  fill: var(--text-muted);
+}
+
+.mh-muscle-region {
+  cursor: pointer;
+  transition: fill-opacity 0.2s ease, filter 0.2s ease, stroke-width 0.2s ease;
+  outline: none;
+}
+
+.mh-muscle-region:hover,
+.mh-muscle-region:focus-visible {
+  fill-opacity: 0.95;
+  filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.55));
+}
+
+.mh-muscle-region.is-selected {
+  fill-opacity: 0.96;
+  filter: drop-shadow(0 0 10px rgba(56, 189, 248, 0.7));
+}
+
+.mh-legend {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+.mh-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-weight: 600;
+}
+
+.mh-legend-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.mh-inspector {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-left: 4px solid var(--accent-cyan);
+  border-radius: var(--radius-md);
+  padding: 0.8rem 0.95rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.mh-inspector-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.mh-inspector-name {
+  font-size: 0.98rem;
+  color: var(--text-primary);
+}
+
+.mh-size-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 0.16rem 0.55rem;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent-cyan);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.mh-inspector-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: 0.84rem;
+}
+
+.mh-countdown-chip {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 0.16rem 0.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.mh-inspector-foot {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.mh-matrix-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.mh-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.mh-filter-btn {
+  border-radius: 999px;
+  padding: 0.35rem 0.85rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.mh-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 0.85rem;
+}
+
+.mh-muscle-card {
+  width: 100%;
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.mh-muscle-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent-cyan);
+}
+
+.mh-muscle-card.is-selected {
+  border-color: var(--accent-cyan);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.25);
+}
+
+.mh-card-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+
+.mh-card-cycle {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.mh-card-countdown {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.mh-rec-banner {
+  margin-bottom: 1rem;
+  border-color: var(--accent-cyan);
+  font-size: 0.88rem;
+}
+
+.mh-rec-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 1rem;
+}
+
+.mh-rec-card.is-ready {
+  border-left: 4px solid var(--accent-emerald);
+}
+
+.mh-rec-card.is-rest {
+  border-left: 4px solid var(--accent-amber);
+}
+
+.mh-rec-title {
+  font-size: 0.94rem;
+  font-weight: 700;
+  margin: 0 0 0.55rem 0;
+}
+
+.mh-rec-title.is-ready {
+  color: var(--accent-emerald);
+}
+
+.mh-rec-title.is-rest {
+  color: var(--accent-amber);
+}
+
+.mh-pill-row {
+  display: flex;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.mh-pill-ready {
+  border-color: rgba(34, 197, 94, 0.55);
+  background: rgba(34, 197, 94, 0.12);
+}
+
+.mh-pill-recovering {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.mh-pill-fatigued {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.mh-empty-note {
+  font-size: 0.84rem;
+  color: var(--text-muted);
+}
+
+/* Light Theme Adjustments (SCRUM-26) */
+[data-theme="light"] .mh-svg-bg {
+  fill: #f8fafc;
+  stroke: #cbd5e1;
+}
+
+[data-theme="light"] .mh-body-silhouette {
+  fill: #e2e8f0;
+  stroke: #94a3b8;
+}
+
+[data-theme="light"] .mh-size-badge {
+  background: rgba(2, 132, 199, 0.1);
+  color: #0369a1;
+  border-color: rgba(2, 132, 199, 0.3);
+}
+
+/* Responsive Breakpoints (SCRUM-26: 768px before 480px) */
+@media (max-width: 960px) {
+  .mh-layout {
+    grid-template-columns: 1fr;
+  }
+  .mh-anatomy-svg {
+    max-width: 420px;
+    margin: 0 auto;
+  }
+}
+
+@media (max-width: 768px) {
+  .mh-cards-grid {
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  }
+}
+
+@media (max-width: 480px) {
+  .mh-cards-grid {
+    grid-template-columns: 1fr;
+  }
+  .mh-anatomy-card {
+    padding: 0.85rem;
+  }
+}

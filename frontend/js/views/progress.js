@@ -6,6 +6,23 @@
 
 import { API } from "../api.js";
 import { Toast } from "../components/toast.js";
+import {
+  cleanupMuscleHeatmapTimer,
+  mountMuscleHeatmapSection,
+} from "../components/muscle_heatmap.js?v=3.0.1";
+
+function parseCompletionRate(value, fallback = 0) {
+  if (value === null || value === undefined || value === "") return fallback;
+  const num = Number(value);
+  return Number.isFinite(num) ? Math.min(100, Math.max(0, num)) : fallback;
+}
+
+function formatCompletionRate(value) {
+  const num = parseCompletionRate(value, 0);
+  // Truncate to 1 decimal so values like 69.96% never display as 70% across Deload/Streak thresholds.
+  const truncated = Math.floor((num + 1e-9) * 10) / 10;
+  return Number.isInteger(truncated) ? String(truncated) : truncated.toFixed(1);
+}
 
 function escapeHtml(str) {
   return String(str ?? "")
@@ -57,6 +74,7 @@ export const ProgressView = {
   _plotlyRenderId: 0,
 
   resetState() {
+    cleanupMuscleHeatmapTimer();
     this.latestEvaluation = null;
     this.selectedSessionId = null;
     this.evalScope = "session";
@@ -95,8 +113,8 @@ export const ProgressView = {
       const muscles = heatmapData.muscles || [];
       const history = historyData.history || [];
       const hasHistory = history.length > 0;
-      const latestHistoryComp = hasHistory && history[0].completion_rate !== undefined
-        ? Math.round(history[0].completion_rate)
+      const latestHistoryComp = hasHistory
+        ? parseCompletionRate(history[0].completion_rate, 0)
         : 0;
       const evals = evalsData?.evaluations || [];
       this.evalsBySession = {};
@@ -146,9 +164,9 @@ export const ProgressView = {
       const initialEval = initialEvalKey ? this.evalsBySession[initialEvalKey] : null;
       const hasEvaluated = Boolean(initialEval);
       const initialCompRate = isExerciseScope
-        ? (activeExerciseObj ? Math.round(activeExerciseObj.completion_rate ?? 0) : 0)
-        : (selectedHistoryItem && selectedHistoryItem.completion_rate !== undefined
-          ? Math.round(selectedHistoryItem.completion_rate)
+        ? (activeExerciseObj ? parseCompletionRate(activeExerciseObj.completion_rate, 0) : 0)
+        : (selectedHistoryItem
+          ? parseCompletionRate(selectedHistoryItem.completion_rate, latestHistoryComp)
           : latestHistoryComp);
 
 
@@ -302,57 +320,8 @@ export const ProgressView = {
           </div>
         </div>
 
-        <!-- 4. Muscle Recovery Heatmap Matrix -->
-        <div style="margin-bottom: 2rem;">
-          <h3 style="font-size: 1.25rem; font-weight: 800; margin-bottom: 1rem; display: flex; align-items: center; gap: 0.5rem;">
-            🔥 Bảng nhiệt Phục hồi 7 Nhóm cơ (Muscle Recovery Heatmap)
-          </h3>
-
-          <div class="heatmap-grid" style="margin-bottom: 1.25rem;">
-            ${muscles.map((m) => {
-              const isFull = m.recovery_pct >= 90;
-              const barColor = isFull ? "var(--accent-emerald)" : m.recovery_pct >= 70 ? "var(--accent-amber)" : "var(--accent-crimson)";
-              return `
-                <div class="heatmap-card">
-                  <div class="heatmap-header">
-                    <span class="heatmap-title">${escapeHtml(m.name)}</span>
-                    <span class="heatmap-pct" style="color: ${barColor};">${m.recovery_pct}%</span>
-                  </div>
-
-                  <div class="progress-bar-bg">
-                    <div class="progress-bar-fill" style="width: ${m.recovery_pct}%; background: ${barColor};"></div>
-                  </div>
-
-                  <div class="heatmap-footer">
-                    <span style="font-weight: 600; color: ${barColor};">${escapeHtml(m.status)}</span>
-                    <span>${m.hours_left > 0 ? `Còn ~${m.hours_left}h phục hồi` : "Phục hồi 100% ✨"}</span>
-                  </div>
-                </div>
-              `;
-            }).join("")}
-          </div>
-
-          <!-- Recommendations of what to train vs rest -->
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1rem;">
-            <div class="fitsense-card" style="border-left: 4px solid var(--accent-emerald);">
-              <h5 style="font-size: 0.95rem; font-weight: 700; color: var(--accent-emerald); margin-bottom: 0.4rem;">
-                ✅ Nhóm cơ đã phục hồi hoàn toàn — NÊN TẬP HÔM NAY:
-              </h5>
-              <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
-                ${readyMuscles.length > 0 ? readyMuscles.map((m) => `<span class="muscle-pill" style="border-color: var(--accent-emerald);">${escapeHtml(m.name)}</span>`).join("") : "<span>Chưa có nhóm cơ nào đạt 100%</span>"}
-              </div>
-            </div>
-
-            <div class="fitsense-card" style="border-left: 4px solid var(--accent-amber);">
-              <h5 style="font-size: 0.95rem; font-weight: 700; color: var(--accent-amber); margin-bottom: 0.4rem;">
-                ⚠️ Nhóm cơ đang mỏi — CẦN NGHỈ NGƠI:
-              </h5>
-              <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;">
-                ${fatiguedMuscles.length > 0 ? fatiguedMuscles.map((m) => `<span class="muscle-pill" style="border-color: var(--accent-amber);">${escapeHtml(m.name)}</span>`).join("") : "<span style='color: var(--text-muted);'>Tất cả các cơ đều đã sẵn sàng!</span>"}
-              </div>
-            </div>
-          </div>
-        </div>
+       <!-- 4. Muscle Recovery Heatmap Matrix (SCRUM-26) -->
+        <div id="scrum26-muscle-heatmap-root" style="margin-bottom: 2rem;"></div>
 
         <!-- 5. Rest Day Notice or Post-Workout Survey Section -->
         ${!shouldShowSurvey ? `
@@ -406,8 +375,8 @@ export const ProgressView = {
                   <label style="font-size: 0.82rem; font-weight: 700; color: var(--accent-cyan); white-space: nowrap;">Chọn bài tập:</label>
                   <select class="form-control" id="eval-exercise-select" style="padding: 0.35rem 0.65rem; font-size: 0.85rem; max-width: 340px;">
                     ${sessionExercises.length > 0 ? sessionExercises.map((ex, idx) => `
-                      <option value="${escapeHtml(ex.id)}" data-name="${escapeHtml(ex.name)}" data-comp="${ex.completion_rate ?? 100}" data-reps="${ex.reps}" data-target="${ex.target_reps || ex.reps}" data-muscle="${escapeHtml(ex.primary_muscle || '')}" data-substitute="${escapeHtml(ex.substitute || '')}" ${ex.id === activeExerciseId ? 'selected' : ''}>
-                        Bài ${idx + 1}: ${escapeHtml((ex.name || '').split('(')[0].trim())} (${ex.reps} reps · AI: ${ex.completion_rate ?? 100}%)
+                      <option value="${escapeHtml(ex.id)}" data-name="${escapeHtml(ex.name)}" data-comp="${parseCompletionRate(ex.completion_rate, 100)}" data-reps="${ex.reps}" data-target="${ex.target_reps || ex.reps}" data-muscle="${escapeHtml(ex.primary_muscle || '')}" data-substitute="${escapeHtml(ex.substitute || '')}" ${ex.id === activeExerciseId ? 'selected' : ''}>
+                        Bài ${idx + 1}: ${escapeHtml((ex.name || '').split('(')[0].trim())} (${ex.reps} reps · AI: ${formatCompletionRate(ex.completion_rate ?? 100)}%)
                       </option>
                     `).join("") : '<option value="" data-comp="0">Buổi này chưa có danh sách bài</option>'}
                   </select>
@@ -422,8 +391,8 @@ export const ProgressView = {
                       const isSelected = initialSelectedSessionId ? (h.id === initialSelectedSessionId) : (i === 0);
                       const displayTitle = h.session_name || h.exercise_name;
                       return `
-                      <option value="${escapeHtml(h.id)}" data-reps="${h.reps}" data-comp="${h.completion_rate !== undefined ? Math.round(h.completion_rate) : 0}" ${isSelected ? "selected" : ""}>
-                        ${escapeHtml(displayTitle)} · 🕒 ${escapeHtml(h.timestamp || h.actual_date)} (${h.reps} reps · AI: ${h.completion_rate !== undefined ? Math.round(h.completion_rate) : 0}%)
+                      <option value="${escapeHtml(h.id)}" data-reps="${h.reps}" data-comp="${parseCompletionRate(h.completion_rate, 0)}" ${isSelected ? "selected" : ""}>
+                        ${escapeHtml(displayTitle)} · 🕒 ${escapeHtml(h.timestamp || h.actual_date)} (${h.reps} reps · AI: ${formatCompletionRate(h.completion_rate ?? 0)}%)
                       </option>
                     `;}).join("") : `<option value="none" data-comp="0">Chưa ghi nhận dữ liệu buổi tập (0%)</option>`}
                   </select>
@@ -435,7 +404,7 @@ export const ProgressView = {
                     <span id="eval-comp-label">🤖 ${this.evalScope === 'exercise' ? 'Tỉ lệ hoàn thành của bài tập này:' : 'Tỉ lệ hoàn thành của buổi tập này:'}</span>
                     <div style="display: flex; align-items: center; gap: 0.5rem;">
                       <span class="badge ${hasHistory ? 'badge-intermediate' : 'badge-outline'}" style="font-size: 0.72rem; padding: 0.2rem 0.5rem;" id="eval-comp-badge">${hasHistory ? '🔒 AI Verified' : 'Chưa có dữ liệu'}</span>
-                      <strong id="eval-comp-rate-val" style="color: var(--accent-cyan); font-size: 1.15rem;">${initialCompRate}%</strong>
+                      <strong id="eval-comp-rate-val" style="color: var(--accent-cyan); font-size: 1.15rem;">${formatCompletionRate(initialCompRate)}%</strong>
                     </div>
                   </label>
                   <!-- Thanh tiến trình cố định - đo đạc riêng cho 1 buổi tập hoặc bài tập -->
@@ -712,6 +681,10 @@ export const ProgressView = {
         </div>
       `;
 
+      const heatmapRoot = document.getElementById("scrum26-muscle-heatmap-root");
+      if (heatmapRoot) {
+        mountMuscleHeatmapSection(heatmapRoot, heatmapData);
+      }
       this.bindEvaluationEvents(container, history);
       this.renderPlotlyCharts(analyticsData);
       this.bindTimeframeEvents(container);
@@ -761,7 +734,8 @@ export const ProgressView = {
       if (!recContainer || recContainer.style.display === "none") return;
 
       const rpe = parseInt(rpeSlider?.value || 5, 10);
-      const comp = parseInt(compSlider?.value || 90, 10);
+      const comp = parseCompletionRate(compSlider?.value, 90);
+      const compText = formatCompletionRate(comp);
 
       const titleEl = document.getElementById("rec-title");
       const descEl = document.getElementById("rec-desc");
@@ -770,19 +744,19 @@ export const ProgressView = {
       if (comp < 70 || rpe >= 9) {
         if (badgeEl) { badgeEl.className = "badge badge-advanced"; badgeEl.textContent = "Deload -15%"; }
         if (titleEl) { titleEl.textContent = "🩹 Khuyến nghị Giảm tải (Deload Strategy -15%) 📉"; titleEl.style.color = "var(--accent-crimson)"; }
-        if (descEl) { descEl.textContent = `AI ghi nhận mức hoàn thành ${comp}% với độ gắng sức ${rpe}/10 😮‍💨. Hành động: Tự động giảm 15% số reps hoặc tăng thời gian nghỉ giữa hiệp thêm 15 giây cho buổi kế tiếp để bảo vệ khớp!`; }
+        if (descEl) { descEl.textContent = `AI ghi nhận mức hoàn thành ${compText}% với độ gắng sức ${rpe}/10 😮‍💨. Hành động: Tự động giảm 15% số reps hoặc tăng thời gian nghỉ giữa hiệp thêm 15 giây cho buổi kế tiếp để bảo vệ khớp!`; }
       } else if ((comp >= 70 && comp < 85) || (rpe === 8 && comp < 90)) {
         if (badgeEl) { badgeEl.className = "badge badge-intermediate"; badgeEl.textContent = "Minor Deload -5%"; }
         if (titleEl) { titleEl.textContent = "🛡️ Khuyến nghị Giảm nhẹ Củng cố Thể lực (-5%) 📉"; titleEl.style.color = "var(--accent-amber)"; }
-        if (descEl) { descEl.textContent = `Khối lượng tập vừa qua hơi vượt ngưỡng nhẹ (${comp}%, RPE ${rpe}/10) 😐. Hành động: Tự động tinh chỉnh giảm nhẹ -5% số reps và chuẩn hóa form động tác!`; }
+        if (descEl) { descEl.textContent = `Khối lượng tập vừa qua hơi vượt ngưỡng nhẹ (${compText}%, RPE ${rpe}/10) 😐. Hành động: Tự động tinh chỉnh giảm nhẹ -5% số reps và chuẩn hóa form động tác!`; }
       } else if (comp >= 90 && rpe <= 6) {
         if (badgeEl) { badgeEl.className = "badge badge-emerald"; badgeEl.textContent = "Overload +10%"; }
         if (titleEl) { titleEl.textContent = "🚀 Khuyến nghị Tăng tiến Tải trọng (Progressive Overload +10%) 🔥"; titleEl.style.color = "var(--accent-emerald)"; }
-        if (descEl) { descEl.textContent = `Xuất sắc! Bạn đạt ${comp}% giáo án mà vẫn giữ nhịp độ rất tốt (RPE ${rpe}/10) 💪. Hành động: Buổi sau sẽ tự động tăng 2 reps/set hoặc gợi ý biến thể nâng cao để bứt phá giới hạn!`; }
+        if (descEl) { descEl.textContent = `Xuất sắc! Bạn đạt ${compText}% giáo án mà vẫn giữ nhịp độ rất tốt (RPE ${rpe}/10) 💪. Hành động: Buổi sau sẽ tự động tăng 2 reps/set hoặc gợi ý biến thể nâng cao để bứt phá giới hạn!`; }
       } else {
         if (badgeEl) { badgeEl.className = "badge badge-intermediate"; badgeEl.textContent = "Optimal Maintenance"; }
         if (titleEl) { titleEl.textContent = "⚖️ Khuyến nghị Giữ nguyên Nhịp độ (Optimal Maintenance) 😊"; titleEl.style.color = "var(--accent-cyan)"; }
-        if (descEl) { descEl.textContent = `Hiệu suất cân bằng tuyệt vời (${comp}% giáo án, RPE ${rpe}/10) ✨. Hành động: Duy trì khối lượng và nhịp tập hiện tại để xây dựng nền tảng bền vững cho chu kỳ tuần tới! 🦫`; }
+        if (descEl) { descEl.textContent = `Hiệu suất cân bằng tuyệt vời (${compText}% giáo án, RPE ${rpe}/10) ✨. Hành động: Duy trì khối lượng và nhịp tập hiện tại để xây dựng nền tảng bền vững cho chu kỳ tuần tới! 🦫`; }
       }
     };
 
@@ -874,8 +848,8 @@ export const ProgressView = {
         const activeExId = hasCurrentEx ? this.selectedExerciseId : selectedSession.exercises[0].id;
         this.selectedExerciseId = activeExId;
         exSelect.innerHTML = selectedSession.exercises.map((ex, idx) => `
-          <option value="${escapeHtml(ex.id)}" data-name="${escapeHtml(ex.name)}" data-comp="${ex.completion_rate ?? 100}" data-reps="${ex.reps}" data-target="${ex.target_reps || ex.reps}" data-muscle="${escapeHtml(ex.primary_muscle || '')}" data-substitute="${escapeHtml(ex.substitute || '')}" ${ex.id === activeExId ? 'selected' : ''}>
-            Bài ${idx + 1}: ${escapeHtml((ex.name || '').split('(')[0].trim())} (${ex.reps} reps · AI: ${ex.completion_rate ?? 100}%)
+          <option value="${escapeHtml(ex.id)}" data-name="${escapeHtml(ex.name)}" data-comp="${parseCompletionRate(ex.completion_rate, 100)}" data-reps="${ex.reps}" data-target="${ex.target_reps || ex.reps}" data-muscle="${escapeHtml(ex.primary_muscle || '')}" data-substitute="${escapeHtml(ex.substitute || '')}" ${ex.id === activeExId ? 'selected' : ''}>
+            Bài ${idx + 1}: ${escapeHtml((ex.name || '').split('(')[0].trim())} (${ex.reps} reps · AI: ${formatCompletionRate(ex.completion_rate ?? 100)}%)
           </option>
         `).join("");
       } else {
@@ -891,28 +865,19 @@ export const ProgressView = {
       const currentExId = isExerciseScope ? (exSelect?.value || null) : null;
 
       // Update completion rate progress
-      let compNum = 0;
-      let labelText = "🤖 Tỉ lệ hoàn thành của buổi tập này:";
-      if (isExerciseScope) {
-        const opt = exSelect?.selectedOptions?.[0];
-        const val = opt?.getAttribute("data-comp");
-        compNum = (opt && opt.value && opt.value !== "none" && val !== null && val !== undefined && val !== "")
-          ? Math.round(parseFloat(val))
-          : 0;
-        labelText = "🤖 Tỉ lệ hoàn thành của bài tập này:";
-      } else {
-        const opt = sessionSelect?.selectedOptions?.[0];
-        const val = opt?.getAttribute("data-comp");
-        compNum = (opt && opt.value && opt.value !== "none" && val !== null && val !== undefined && val !== "")
-          ? Math.round(parseFloat(val))
-          : 0;
-        labelText = "🤖 Tỉ lệ hoàn thành của buổi tập này:";
-      }
+      const opt = (isExerciseScope ? exSelect : sessionSelect)?.selectedOptions?.[0];
+      const val = opt?.getAttribute("data-comp");
+      const compNum = (opt && opt.value && opt.value !== "none")
+        ? parseCompletionRate(val, 0)
+        : 0;
+      const labelText = isExerciseScope
+        ? "🤖 Tỉ lệ hoàn thành của bài tập này:"
+        : "🤖 Tỉ lệ hoàn thành của buổi tập này:";
 
       const compLabel = document.getElementById("eval-comp-label");
       if (compLabel) compLabel.textContent = labelText;
-      if (compSlider) compSlider.value = compNum;
-      if (compDisplay) compDisplay.textContent = `${compNum}%`;
+      if (compSlider) compSlider.value = String(compNum);
+      if (compDisplay) compDisplay.textContent = `${formatCompletionRate(compNum)}%`;
       const fillBar = document.getElementById("eval-comp-progress-fill");
       if (fillBar) fillBar.style.width = `${compNum}%`;
 
@@ -1069,8 +1034,9 @@ export const ProgressView = {
       const exerciseOpt = exSelect?.selectedOptions?.[0];
       const exerciseName = isExerciseScope ? (exerciseOpt?.getAttribute("data-name") || exerciseOpt?.text || "") : null;
       const durationSec = selectedSession?.duration_sec ?? selectedSession?.duration_seconds ?? 0;
+      const activeSeconds = selectedSession?.active_seconds ?? null;
 
-      const comp = parseInt(compSlider?.value || 90, 10);
+      const comp = parseCompletionRate(compSlider?.value, 90);
       const rpe = parseInt(rpeSlider?.value || 5, 10);
       const domsSeverity = document.getElementById("eval-doms-severity")?.value || "moderate";
       const satisfaction = document.getElementById("eval-satisfaction")?.value || "satisfied";
@@ -1092,6 +1058,7 @@ export const ProgressView = {
           completion_rate: comp,
           rpe,
           duration_sec: durationSec,
+          ...(activeSeconds !== null ? { active_seconds: activeSeconds } : {}),
           soreness: checkedSoreness,
           doms_severity: domsSeverity,
           satisfaction: satisfaction,
@@ -1106,7 +1073,7 @@ export const ProgressView = {
         this.selectedSessionId = sessionId;
         if (isExerciseScope) this.selectedExerciseId = exerciseId;
         Toast.success(res.message || "🎉 Đã ghi nhận đánh giá thành công!");
-        import("../components/capybara.js?v=3.0.0").then((m) => m.Capybara.refresh());
+        import("../components/capybara.js?v=3.0.1").then((m) => m.Capybara.refresh());
         await this.render(true);
 
         const recContainer = document.getElementById("eval-recommendation-container");

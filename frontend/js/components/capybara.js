@@ -71,6 +71,11 @@ export const Capybara = {
 
     // Start leisurely ambient wandering along screen bottom
     this.startWandering();
+
+    if (!this._resizeBound) {
+      this._resizeBound = true;
+      window.addEventListener("resize", () => this.clampWithinScreen());
+    }
   },
 
   setupInteractions() {
@@ -172,7 +177,9 @@ export const Capybara = {
     if (this.isChatOpen || this.isPaused || this.isDragging) return;
 
     const screenWidth = window.innerWidth;
-    const maxWalkLeft = Math.max(120, screenWidth - 280);
+    const companionWidth = this.elementWidth || 378;
+    const maxWalkLeft = Math.max(0, screenWidth - 28 - companionWidth - 16);
+    if (maxWalkLeft < 50) return;
     const targetOffset = -Math.floor(Math.random() * maxWalkLeft);
 
     const distance = Math.abs(targetOffset - this.currentX);
@@ -322,7 +329,7 @@ export const Capybara = {
     try {
       const data = await API.capybara.status();
       this.quotes = data.all_quotes || [data.quote];
-      this.avatarEl.innerHTML = data.svg;
+      if (this.avatarEl) this.avatarEl.innerHTML = data.svg;
       this.setSpeech(data.quote);
     } catch (e) {
       console.warn("Could not load capybara status:", e);

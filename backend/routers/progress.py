@@ -2,18 +2,27 @@
 
 from copy import deepcopy
 from datetime import date, datetime, timedelta
+import math
 from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from backend.weekly_action_storage import synchronized_plan
 from backend.schemas import EvaluationSubmitRequest
+from src.adaptive_deload import (
+    adjust_exercises_for_strategy,
+    evaluate_post_workout,
+    find_next_matching_session,
+    scheduled_rest_dates,
+)
 from src.progress_analytics import (
     build_progress_analytics,
     compute_personal_records,
     compute_streak,
+    last_qualified_workout_date,
     qualifies_for_streak,
 )
+from src.muscle_recovery import build_recovery_heatmap
 
 router = APIRouter(prefix="/api/progress", tags=["Progress & Evaluation"])
 
@@ -393,6 +402,7 @@ def record_workout(
     mode: Optional[str] = None,
     sets: Optional[list[dict[str, Any]]] = None,
     record_id: Optional[str] = None,
+    active_seconds: Optional[float] = None,
 ) -> dict[str, Any]:
     global HAS_WORKED_OUT_TODAY
     
@@ -404,15 +414,18 @@ def record_workout(
     comp_rate = completion_rate if completion_rate is not None else (
         100.0 if status == "completed" else 0.0
     )
-    if qualifies_for_streak(comp_rate, duration_sec):
+    effective_duration = active_seconds if active_seconds is not None else duration_sec
+    if qualifies_for_streak(comp_rate, effective_duration, reps, status):
         HAS_WORKED_OUT_TODAY = True
 
+    now_dt = datetime.now()
     record = {
         "id": record_id or f"w-{len(WORKOUT_HISTORY) + 1:02d}",
         "exercise_id": exercise_id,
         "exercise_name": ex_name,
         "actual_date": date.today().isoformat(),
-        "timestamp": datetime.now().strftime("%d/%m/%Y %H:%M"),
+        "completed_at": now_dt.isoformat(timespec="seconds"),
+        "timestamp": now_dt.strftime("%d/%m/%Y %H:%M"),
         "reps": reps,
         "duration_sec": duration_sec,
         "calories": calories,
@@ -422,6 +435,8 @@ def record_workout(
         "completion_rate": comp_rate,
         "status": status,
     }
+    if active_seconds is not None:
+        record["active_seconds"] = active_seconds
     if mode is not None:
         record["mode"] = mode
     if sets is not None:
@@ -443,7 +458,7 @@ def get_analytics(timeframe: str = "week"):
     return build_progress_analytics(WORKOUT_HISTORY, timeframe=timeframe)
 
 @router.get("/stats")
-def get_stats():
+def get_stats(request: Request = None):
     total_workouts = len(WORKOUT_HISTORY)
     total_reps = sum(w.get("reps", 0) for w in WORKOUT_HISTORY)
     total_calories = round(sum(w.get("calories", 0) for w in WORKOUT_HISTORY), 1)
@@ -451,14 +466,21 @@ def get_stats():
     rpe_scores = [w.get("rpe", 7) for w in WORKOUT_HISTORY if w.get("rpe", 7) is not None]
     avg_rpe = round(sum(rpe_scores) / len(rpe_scores), 1) if rpe_scores else 0.0
     
-    streak = compute_streak(WORKOUT_HISTORY)
+    schedule = None
+    if request is not None:
+        from backend.routers.auth import resolve_authenticated_session
+        from backend.routers.planner import get_user_schedule
+
+        email = resolve_authenticated_session(request)[0] or "guest"
+        schedule = get_user_schedule(email)
+    streak = compute_streak(WORKOUT_HISTORY, weekly_schedule=schedule)
     
-    # Calculate average completion rate
-    if total_workouts == 0:
-        avg_completion_rate = 0.0
-    else:
-        rates = [w.get("completion_rate", 100.0) for w in WORKOUT_HISTORY]
-        avg_completion_rate = round(sum(rates) / len(rates), 1)
+    rates = [
+        workout.get("completion_rate")
+        for workout in WORKOUT_HISTORY
+        if _is_valid_completion_rate(workout.get("completion_rate"))
+    ]
+    avg_completion_rate = round(sum(rates) / len(rates), 1) if rates else 0.0
 
     return {
         "total_workouts": total_workouts,
@@ -467,6 +489,7 @@ def get_stats():
         "total_duration_min": total_duration_min,
         "average_rpe": avg_rpe,
         "average_completion_rate": avg_completion_rate,
+        "invalid_completion_rate_records": total_workouts - len(rates),
         **streak,
         "personal_records": compute_personal_records(WORKOUT_HISTORY),
         "weekly_volume": WEEKLY_VOLUME,
@@ -558,19 +581,13 @@ def _exercise_matches_evaluation(ex: dict[str, Any], payload: EvaluationSubmitRe
     return False
 
 
-def _apply_rep_adjustment(curr_reps: Any, strategy: str, multiplier: float) -> Any:
-    if isinstance(curr_reps, int):
-        if strategy in ("deload", "minor_deload"):
-            return max(5, round(curr_reps * multiplier))
-        if strategy == "overload":
-            return min(50, curr_reps + 2)
-    elif isinstance(curr_reps, str) and curr_reps.isdigit():
-        val = int(curr_reps)
-        if strategy in ("deload", "minor_deload"):
-            return max(5, round(val * multiplier))
-        if strategy == "overload":
-            return min(50, val + 2)
-    return curr_reps
+def _is_valid_completion_rate(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and 0 <= value <= 100
+    except OverflowError:
+        return False
 
 
 @router.post("/evaluate")
@@ -583,46 +600,231 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
             detail="Chưa có buổi tập nào để đánh giá. Hãy hoàn thành ít nhất một buổi tập trước khi gửi khảo sát!",
         )
 
-    comp = payload.completion_rate
+    comp = float(payload.completion_rate)
     user_rpe = payload.rpe
     
     # Locate target workout if session_id provided to obtain duration and context
     target_w = next((w for w in WORKOUT_HISTORY if w.get("id") == payload.session_id), None) if payload.session_id else None
+    target_ex = None
+    if target_w and payload.scope == "exercise" and payload.exercise_id:
+        target_ex = next(
+            (ex for ex in target_w.get("exercises", []) if ex.get("id") == payload.exercise_id),
+            None,
+        )
+
+    if target_ex is not None:
+        raw_completion_rate = target_ex.get("completion_rate")
+    else:
+        raw_completion_rate = target_w.get("completion_rate") if target_w else None
+    raw_rate_valid = raw_completion_rate is None or _is_valid_completion_rate(raw_completion_rate)
+    if raw_completion_rate is not None and raw_rate_valid:
+        comp = float(raw_completion_rate)
+    session_completion_rate = target_w.get("completion_rate") if target_w else None
+    session_rate_valid = (
+        session_completion_rate is None
+        or _is_valid_completion_rate(session_completion_rate)
+    )
+
     duration_sec = payload.duration_sec
-    if (duration_sec is None or duration_sec == 0) and target_w:
-        duration_sec = target_w.get("duration_sec") or target_w.get("duration_seconds") or 0
+    if payload.active_seconds is not None:
+        duration_sec = payload.active_seconds
+    elif target_w:
+        recorded_duration = next(
+            (
+                target_w.get(field)
+                for field in ("active_seconds", "duration_sec", "duration_seconds")
+                if target_w.get(field) is not None
+            ),
+            None,
+        )
+        if recorded_duration is not None:
+            duration_sec = recorded_duration
     duration_sec = duration_sec or 0
 
-    # CT Section 4.5 Streak condition: rho >= 50% OR T_active >= 600 seconds
-    if qualifies_for_streak(comp, duration_sec):
-        HAS_WORKED_OUT_TODAY = True
+    if payload.scope == "exercise":
+        if target_ex is not None:
+            source_exercises = [target_ex]
+        elif payload.exercise_id:
+            from backend.routers.exercises import get_catalog
 
-    # CT Section 4.4 4-Tier Adaptive Formulation
-    if comp < 70 or user_rpe >= 9:
-        strategy = "deload"
+            catalog = get_catalog()
+            source_exercises = [
+                exercise for exercise in catalog
+                if exercise.get("id") == payload.exercise_id
+            ]
+        else:
+            source_exercises = []
+    elif target_w and isinstance(target_w.get("exercises"), list) and target_w["exercises"]:
+        source_exercises = target_w["exercises"]
+    else:
+        source_exercises = []
+        exercise_ids = set()
+        if payload.exercise_id:
+            exercise_ids.add(payload.exercise_id)
+        if target_w:
+            if target_w.get("exercise_id"):
+                exercise_ids.add(target_w["exercise_id"])
+            for entry in target_w.get("sets", []):
+                if isinstance(entry, dict) and entry.get("exercise_id"):
+                    exercise_ids.add(entry["exercise_id"])
+        if exercise_ids:
+            from backend.routers.exercises import get_catalog
+
+            catalog = get_catalog()
+            source_exercises = [exercise for exercise in catalog if exercise.get("id") in exercise_ids]
+
+    raw_completed_reps = (
+        target_w.get("completed_reps", target_w.get("reps", 0))
+        if target_w
+        else 0
+    )
+    if isinstance(raw_completed_reps, str) and raw_completed_reps.isascii() and raw_completed_reps.isdigit():
+        raw_completed_reps = int(raw_completed_reps)
+    completed_reps = raw_completed_reps if type(raw_completed_reps) is int and raw_completed_reps > 0 else 0
+    if target_w is None:
+        completed_reps = 0
+    workout_status = target_w.get("status") if target_w else "completed"
+    if workout_status not in ("completed", "abandoned"):
+        workout_status = "abandoned"
+    streak_status = (
+        workout_status
+        if session_rate_valid
+        else "abandoned"
+    )
+
+    email = "guest"
+    current_schedule = []
+    if payload.auto_apply or request is not None:
+        from backend.routers.planner import get_user_schedule
+
+        if request is not None:
+            from backend.routers.auth import resolve_authenticated_session
+
+            email = resolve_authenticated_session(request)[0] or "guest"
+        current_schedule = get_user_schedule(email)
+
+    if current_schedule:
+        source_ids = {
+            str(exercise.get("id") or exercise.get("exercise_id"))
+            for exercise in source_exercises
+            if isinstance(exercise, dict)
+            and (exercise.get("id") or exercise.get("exercise_id"))
+        }
+        if payload.exercise_id:
+            source_ids.add(str(payload.exercise_id))
+        if payload.scope != "exercise" and target_w:
+            if target_w.get("exercise_id"):
+                source_ids.add(str(target_w["exercise_id"]))
+            source_ids.update(
+                str(entry["exercise_id"])
+                for entry in target_w.get("sets", [])
+                if isinstance(entry, dict) and entry.get("exercise_id")
+            )
+        unresolved_ids = source_ids - {
+            str(exercise.get("id") or exercise.get("exercise_id"))
+            for exercise in source_exercises
+            if isinstance(exercise, dict)
+            and (exercise.get("id") or exercise.get("exercise_id"))
+        }
+        for exercise_id in sorted(unresolved_ids):
+            scheduled_exercise = next(
+                (
+                    exercise
+                    for day_entry in current_schedule
+                    if isinstance(day_entry, dict)
+                    for exercise in day_entry.get("exercises", [])
+                    if isinstance(exercise, dict)
+                    and str(exercise.get("id") or exercise.get("exercise_id") or "")
+                    == exercise_id
+                ),
+                None,
+            )
+            source_exercises.append(
+                deepcopy(scheduled_exercise)
+                if scheduled_exercise is not None
+                else {"id": exercise_id}
+            )
+
+    source_date = date.today()
+    if target_w:
+        try:
+            source_date = min(date.fromisoformat(str(target_w.get("actual_date", ""))), date.today())
+        except ValueError:
+            pass
+    schedule_target = (
+        find_next_matching_session(current_schedule, source_exercises, source_date)
+        if payload.auto_apply and current_schedule and source_exercises
+        else None
+    )
+    next_exercises = []
+    if schedule_target is not None:
+        day_index, exercise_indexes = schedule_target
+        next_exercises = [
+            deepcopy(current_schedule[day_index]["exercises"][index])
+            for index in exercise_indexes
+        ]
+
+    streak_history = []
+    for workout in WORKOUT_HISTORY:
+        try:
+            workout_date = date.fromisoformat(str(workout.get("actual_date", "")))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if workout_date < source_date:
+            streak_history.append(workout)
+    preceding_date = source_date - timedelta(days=1)
+    last_qualified_date = last_qualified_workout_date(streak_history, preceding_date)
+    rest_dates = scheduled_rest_dates(
+        current_schedule,
+        last_qualified_date + timedelta(days=1) if last_qualified_date else source_date,
+        source_date,
+    )
+    streak_state = compute_streak(streak_history, preceding_date, current_schedule)
+    post_workout = evaluate_post_workout(
+        actual_volume=comp,
+        planned_volume=100.0,
+        rpe=user_rpe,
+        active_minutes=duration_sec / 60,
+        current_streak=streak_state["current_streak_days"],
+        last_qualified_date=last_qualified_date,
+        current_date=source_date,
+        exercises=next_exercises,
+        completed_reps=completed_reps,
+        status=streak_status,
+        scheduled_rest_days=rest_dates,
+        streak_completion_ratio=(
+            float(session_completion_rate) / 100
+            if session_completion_rate is not None and session_rate_valid
+            else 0.0
+        ),
+    )
+    if (
+        target_w is not None
+        and source_date == date.today()
+        and post_workout["streak_result"]["qualified"]
+    ):
+        HAS_WORKED_OUT_TODAY = True
+    # Keep display copy here; the core helper owns all strategy thresholds.
+    strategy_info = post_workout["strategy"]
+    strategy = strategy_info["strategy"]
+    rep_delta = strategy_info["rep_delta"]
+    multiplier = strategy_info["multiplier"]
+    if strategy == "deload":
         rec_title = "Khuyến nghị Giảm tải (Deload Strategy -15%) 📉"
         rec_action = "Tự động giảm 15% số reps (hoặc bớt 1 set) và tăng thời gian nghỉ giữa hiệp thêm 15 giây cho buổi kế tiếp để bảo vệ khớp!"
         rec_badge = "badge-advanced"
-        multiplier = 0.85
-    elif (70 <= comp < 85) or (user_rpe == 8 and comp < 90):
-        strategy = "minor_deload"
+    elif strategy == "minor_deload":
         rec_title = "Khuyến nghị Giảm nhẹ Củng cố Thể lực (-5%) 📉"
         rec_action = "Tự động tinh chỉnh nhẹ -5% số reps và tập trung chuẩn hóa kỹ thuật form trước khi tăng tải trở lại."
         rec_badge = "badge-warning"
-        multiplier = 0.95
-    elif comp >= 90 and user_rpe <= 6:
-        strategy = "overload"
+    elif strategy == "overload":
         rec_title = "Khuyến nghị Tăng tiến Tải trọng (Progressive Overload +10%) 🔥"
         rec_action = "Xuất sắc! Buổi sau sẽ tự động tăng 2 reps/set hoặc gợi ý biến thể nâng cao để bứt phá giới hạn!"
         rec_badge = "badge-emerald"
-        multiplier = 1.10
     else:
-        # Tier 3 & Balanced Effort (Optimal Maintenance)
-        strategy = "maintenance"
         rec_title = "Khuyến nghị Giữ nguyên Nhịp độ (Optimal Maintenance) 😊"
         rec_action = "Hiệu suất cân bằng tuyệt vời! Duy trì khối lượng và nhịp tập hiện tại để xây dựng nền tảng bền vững cho chu kỳ tuần tới!"
         rec_badge = "badge-intermediate"
-        multiplier = 1.00
 
     # Lời khuyên phục hồi giãn cơ & bù nước (Yêu cầu 69)
     recovery_items = []
@@ -640,6 +842,11 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
     hydration_ml = min(800, max(300, round(minutes * 18 / 50) * 50))
     hydration_advice = f"Uống từng ngụm nhỏ khoảng {hydration_ml}ml nước lọc hoặc bù điện giải trong 30 phút sau khi tập."
 
+    resolved_active_seconds = (
+        payload.active_seconds
+        if payload.active_seconds is not None
+        else (target_w.get("active_seconds") if target_w else None)
+    )
     eval_record = {
         "id": f"eval-{len(EVALUATION_HISTORY) + 1:02d}",
         "session_id": payload.session_id,
@@ -654,6 +861,7 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
         "doms_severity": payload.doms_severity or "moderate",
         "satisfaction": payload.satisfaction or "satisfied",
         "duration_sec": duration_sec,
+        **({"active_seconds": resolved_active_seconds} if resolved_active_seconds is not None else {}),
         "note": payload.note,
         "auto_apply": payload.auto_apply,
         "recommendation": {
@@ -695,19 +903,22 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
             target_w["rpe"] = user_rpe
             if payload.note:
                 target_w["notes"] = payload.note
-    elif comp > 0 and payload.session_id != "none":
-        est_reps = max(10, round(36 * comp / 100))
+    elif (
+        payload.session_id != "none"
+        and completed_reps > 0
+        and (comp > 0 or duration_sec >= 600)
+    ):
         fallback_exercise_id = payload.exercise_id or "push_up"
-        is_completed = qualifies_for_streak(comp, duration_sec)
         record_workout(
             exercise_id=fallback_exercise_id,
-            reps=est_reps,
+            reps=completed_reps,
             duration_sec=duration_sec,
             rpe=user_rpe,
             notes=payload.note or f"Đánh giá hoàn thành {comp}% (RPE {user_rpe}/10)",
-            calories=round(est_reps * 0.4 + 45.0, 1),
+            calories=45.0 if duration_sec else 0.0,
             day=payload.session_label or "Buổi tập vừa thực hiện",
-            status="completed" if is_completed else "abandoned",
+            completion_rate=comp,
+            status="completed",
             record_id=payload.session_id or None,
         )
 
@@ -716,63 +927,88 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
     # Adaptive AI schedule adjustment if user selected auto_apply and has valid workout context
     has_valid_workout_context = payload.session_id != "none" and (target_w is not None or comp > 0)
     if payload.auto_apply and has_valid_workout_context:
-        try:
-            from backend.routers.auth import resolve_authenticated_session
-            from backend.routers.planner import _sync_action_plan, get_user_schedule
+        from backend.routers.planner import _sync_action_plan
 
-            email = resolve_authenticated_session(request)[0] or "guest"
-            current_schedule = get_user_schedule(email)
-            schedule = deepcopy(current_schedule)
-            if schedule:
-                base_session_key = payload.session_id or "__adhoc__"
-                apply_key = (
-                    f"{base_session_key}:{payload.exercise_id}"
-                    if payload.scope == "exercise" and payload.exercise_id
-                    else base_session_key
-                )
-                baseline = AUTO_APPLIED_BASELINES.get((email, apply_key))
+        schedule = deepcopy(current_schedule)
+        if schedule:
+            base_session_key = payload.session_id or "__adhoc__"
+            apply_key = (
+                f"{base_session_key}:{payload.exercise_id}"
+                if payload.scope == "exercise" and payload.exercise_id
+                else base_session_key
+            )
+            baseline = AUTO_APPLIED_BASELINES.get((email, apply_key))
 
-                if strategy == "maintenance":
-                    if baseline:
-                        for (d_idx, e_idx), orig_reps in baseline.items():
-                            if 0 <= d_idx < len(schedule):
-                                day_entry = schedule[d_idx]
-                                if day_entry.get("is_rest") or day_entry.get("workout_status") == "completed" or day_entry.get("is_completed"):
-                                    continue
-                                exs = day_entry.get("exercises", [])
-                                if 0 <= e_idx < len(exs) and not exs[e_idx].get("paused"):
-                                    exs[e_idx]["reps"] = orig_reps
-                else:
-                    if baseline is None:
-                        baseline = {}
-                        for d_idx, d in enumerate(schedule):
-                            if d.get("is_rest") or d.get("workout_status") == "completed" or d.get("is_completed"):
-                                continue
-                            for e_idx, ex in enumerate(d.get("exercises", [])):
-                                if ex.get("paused") or (payload.scope == "exercise" and not _exercise_matches_evaluation(ex, payload)):
-                                    continue
-                                baseline[(d_idx, e_idx)] = ex.get("reps")
-
-                    for d_idx, d in enumerate(schedule):
-                        if d.get("is_rest"):
+            if strategy == "maintenance":
+                if baseline:
+                    for (day_index, exercise_index), original in baseline.items():
+                        if not 0 <= day_index < len(schedule):
                             continue
-                        # Protect completed workouts from being modified retrospectively
-                        if d.get("workout_status") == "completed" or d.get("is_completed"):
+                        day_entry = schedule[day_index]
+                        exercises = day_entry.get("exercises", [])
+                        if (
+                            day_entry.get("is_rest")
+                            or day_entry.get("workout_status") == "completed"
+                            or day_entry.get("is_completed")
+                            or not 0 <= exercise_index < len(exercises)
+                            or exercises[exercise_index].get("paused")
+                        ):
                             continue
-                        for e_idx, ex in enumerate(d.get("exercises", [])):
-                            # Respect scope: if scope is 'exercise', only adjust the targeted exercise
-                            if ex.get("paused") or (payload.scope == "exercise" and not _exercise_matches_evaluation(ex, payload)):
-                                continue
-                            source_reps = baseline.get((d_idx, e_idx), ex.get("reps"))
-                            ex["reps"] = _apply_rep_adjustment(source_reps, strategy, multiplier)
+                        for field in (
+                            "reps",
+                            "target_reps",
+                            "duration_sec",
+                            "hold_sec",
+                            "hold_seconds",
+                            "weight_kg",
+                            "rest_sec",
+                            "rest_seconds",
+                        ):
+                            if field in original:
+                                exercises[exercise_index][field] = deepcopy(original[field])
+                            else:
+                                exercises[exercise_index].pop(field, None)
+            else:
+                if baseline is None and schedule_target is not None:
+                    day_index, exercise_indexes = schedule_target
+                    baseline = {
+                        (day_index, exercise_index): deepcopy(schedule[day_index]["exercises"][exercise_index])
+                        for exercise_index in exercise_indexes
+                    }
 
-                if schedule != current_schedule:
-                    _sync_action_plan(email, schedule)
-                    current_schedule[:] = schedule
-                if baseline is not None:
-                    AUTO_APPLIED_BASELINES[(email, apply_key)] = baseline
-        except Exception:
-            pass
+                if baseline:
+                    valid_locations = []
+                    originals = []
+                    for (day_index, exercise_index), original in baseline.items():
+                        if not 0 <= day_index < len(schedule):
+                            continue
+                        day_entry = schedule[day_index]
+                        exercises = day_entry.get("exercises", [])
+                        if (
+                            day_entry.get("is_rest")
+                            or day_entry.get("workout_status") == "completed"
+                            or day_entry.get("is_completed")
+                            or not 0 <= exercise_index < len(exercises)
+                            or exercises[exercise_index].get("paused")
+                        ):
+                            continue
+                        valid_locations.append((day_index, exercise_index))
+                        originals.append(deepcopy(original))
+
+                    adjusted = adjust_exercises_for_strategy(
+                        originals,
+                        strategy,
+                        multiplier,
+                        rep_delta,
+                    )
+                    for (day_index, exercise_index), exercise in zip(valid_locations, adjusted):
+                        schedule[day_index]["exercises"][exercise_index] = exercise
+                    if valid_locations:
+                        AUTO_APPLIED_BASELINES[(email, apply_key)] = baseline
+
+            if schedule != current_schedule:
+                _sync_action_plan(email, schedule)
+                current_schedule[:] = schedule
     
     return {
         "success": True,
@@ -782,77 +1018,14 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
 
 
 @router.get("/heatmap")
-def get_recovery_heatmap():
-    """Returns muscle recovery status matrix based on workout history and soreness feedback."""
-    latest_soreness = []
-    if EVALUATION_HISTORY:
-        latest_soreness = EVALUATION_HISTORY[0].get("soreness", [])
-    
-    is_quads_sore = any("đùi" in s.lower() or "gối" in s.lower() for s in latest_soreness)
-    is_glutes_sore = any("mông" in s.lower() for s in latest_soreness)
-    is_chest_sore = any("ngực" in s.lower() for s in latest_soreness)
-    is_back_sore = any("lưng" in s.lower() or "cột sống" in s.lower() for s in latest_soreness)
-    is_triceps_sore = any("tay" in s.lower() or "cổ tay" in s.lower() for s in latest_soreness)
-    
-    base_recovery = [
-        {
-            "muscle_key": "chest",
-            "name": "Ngực (Chest)",
-            "recovery_pct": 50 if is_chest_sore else (85 if HAS_WORKED_OUT_TODAY else 95),
-            "hours_left": 24 if is_chest_sore else (6 if HAS_WORKED_OUT_TODAY else 0),
-            "status": "Mỏi cơ / Cần nghỉ" if is_chest_sore else ("Đang hồi phục" if HAS_WORKED_OUT_TODAY else "Sẵn sàng tập"),
-            "color": "#EF4444" if is_chest_sore else ("#38BDF8" if not HAS_WORKED_OUT_TODAY else "#F59E0B"),
-        },
-        {
-            "muscle_key": "back",
-            "name": "Lưng & Xô (Back)",
-            "recovery_pct": 55 if is_back_sore else 100,
-            "hours_left": 20 if is_back_sore else 0,
-            "status": "Mỏi cơ / Cần nghỉ" if is_back_sore else "Sẵn sàng tập",
-            "color": "#EF4444" if is_back_sore else "#4ADE80",
-        },
-        {
-            "muscle_key": "quads",
-            "name": "Đùi trước (Quads)",
-            "recovery_pct": 45 if is_quads_sore else 75,
-            "hours_left": 26 if is_quads_sore else 8,
-            "status": "Mỏi cơ / Cần nghỉ" if is_quads_sore else "Đang hồi phục",
-            "color": "#EF4444" if is_quads_sore else "#F59E0B",
-        },
-        {
-            "muscle_key": "glutes",
-            "name": "Mông (Glutes)",
-            "recovery_pct": 50 if is_glutes_sore else 80,
-            "hours_left": 22 if is_glutes_sore else 6,
-            "status": "Mỏi cơ / Cần nghỉ" if is_glutes_sore else "Đang hồi phục",
-            "color": "#EF4444" if is_glutes_sore else "#F59E0B",
-        },
-        {
-            "muscle_key": "triceps",
-            "name": "Tay sau (Triceps)",
-            "recovery_pct": 50 if is_triceps_sore else 70,
-            "hours_left": 20 if is_triceps_sore else 10,
-            "status": "Mỏi cơ / Cần nghỉ" if is_triceps_sore else "Đang hồi phục",
-            "color": "#EF4444" if is_triceps_sore else "#F59E0B",
-        },
-        {
-            "muscle_key": "shoulders",
-            "name": "Vai (Shoulders)",
-            "recovery_pct": 95,
-            "hours_left": 0,
-            "status": "Sẵn sàng tập",
-            "color": "#4ADE80",
-        },
-        {
-            "muscle_key": "core",
-            "name": "Bụng & Core",
-            "recovery_pct": 90,
-            "hours_left": 2,
-            "status": "Sẵn sàng tập",
-            "color": "#4ADE80",
-        },
-    ]
-    return {
-        "muscles": base_recovery,
-        "recommendation": "Dựa trên phản hồi mỏi cơ của bạn, AI đã tự động phân tích và điều chỉnh bảng nhiệt hồi phục sinh học!",
-    }
+def get_recovery_heatmap(theme: str = "dark"):
+    """SCRUM-26: Returns physiological muscle recovery matrix (48h large / 24h small) and anatomical SVG."""
+    from backend.routers.exercises import get_catalog
+
+    safe_theme = "light" if str(theme).lower() == "light" else "dark"
+    return build_recovery_heatmap(
+        WORKOUT_HISTORY,
+        EVALUATION_HISTORY,
+        catalog=get_catalog(),
+        theme=safe_theme,
+    )
