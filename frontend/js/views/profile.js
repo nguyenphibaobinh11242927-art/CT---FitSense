@@ -2,7 +2,7 @@
  * FitSense Profile & Biometrics View
  */
 
-import { API } from "../api.js";
+import { API } from "../api.js?v=3.0.0";
 import { Toast } from "../components/toast.js";
 
 export const ProfileView = {
@@ -336,6 +336,7 @@ export const ProfileView = {
             Toast.success(`🛡️ AI đã tự động thay thế ${res.schedule_changes.length} bài tập trong Kế hoạch tuần để bảo vệ bạn khỏi chấn thương!`);
           }, 800);
         }
+        document.dispatchEvent(new CustomEvent("capy:plan-updated"));
         this.profileData = updatedPayload;
         
         // Update user badge in navbar

@@ -4,7 +4,7 @@
  * Personal Records (PRs), Weekly Volume Chart, and 7-Muscle Heatmap Matrix.
  */
 
-import { API } from "../api.js";
+import { API } from "../api.js?v=3.0.0";
 import { Toast } from "../components/toast.js";
 import {
   cleanupMuscleHeatmapTimer,
@@ -72,6 +72,8 @@ export const ProgressView = {
   timeframe: "week",
   lastRenderTime: 0,
   _plotlyRenderId: 0,
+  _themeListenerBound: false,
+  _lastAnalyticsData: null,
 
   resetState() {
     cleanupMuscleHeatmapTimer();
@@ -88,6 +90,16 @@ export const ProgressView = {
   async render(forceRefresh = false) {
     const container = document.getElementById("view-progress");
     if (!container) return;
+
+    if (!this._themeListenerBound && typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      this._themeListenerBound = true;
+      document.addEventListener("fitsense:theme-changed", () => {
+        const sec = document.getElementById("view-progress");
+        if (sec?.classList.contains("active") && this._lastAnalyticsData) {
+          this.renderPlotlyCharts(this._lastAnalyticsData);
+        }
+      });
+    }
 
     const now = Date.now();
     if (!forceRefresh && container.children.length > 0 && (now - this.lastRenderTime < 30000)) {
@@ -1073,6 +1085,9 @@ export const ProgressView = {
         this.selectedSessionId = sessionId;
         if (isExerciseScope) this.selectedExerciseId = exerciseId;
         Toast.success(res.message || "🎉 Đã ghi nhận đánh giá thành công!");
+        if (autoApply) {
+          document.dispatchEvent(new CustomEvent("capy:plan-updated"));
+        }
         import("../components/capybara.js?v=3.0.1").then((m) => m.Capybara.refresh());
         await this.render(true);
 
@@ -1099,6 +1114,7 @@ export const ProgressView = {
   },
 
   renderPlotlyCharts(analyticsData) {
+    this._lastAnalyticsData = analyticsData;
     const repsEl = document.getElementById("plotly-reps-chart");
     const plankEl = document.getElementById("plotly-plank-chart");
     if (!repsEl || !plankEl) return;
@@ -1159,6 +1175,9 @@ export const ProgressView = {
       xaxis: { gridcolor: gridColor },
       yaxis: { gridcolor: gridColor, rangemode: "tozero" },
     };
+
+    repsEl.innerHTML = "";
+    plankEl.innerHTML = "";
 
     window.Plotly.newPlot(
       repsEl,

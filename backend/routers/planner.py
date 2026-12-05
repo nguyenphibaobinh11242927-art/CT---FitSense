@@ -19,7 +19,7 @@ from src.profile import load_profile
 from src.planner_generation import DEFAULT_DAYS, generate_ai_schedule, planner_profile_filters, profile_goal_id
 from src.school_ai import FitAIServiceError, complete_with_school_ai
 from src.adaptive_weekly_plan import DAYS, generate_next_week_schedule, recovery_warnings, start_actual_workout
-from src.exercise_library import compatible_replacements, resolve_exercise
+from src.exercise_library import EQUIPMENT, MUSCLES, compatible_replacements, resolve_exercise
 from src.planner_view import parse_uploaded_plan
 from src.workout_planner import WorkoutPlanError
 
@@ -362,9 +362,9 @@ def swap_exercise(payload: ExerciseSwapRequest, request: Request):
             "sets": current.get("sets", 3),
             "reps": current.get("reps", 12),
             "rest_sec": current.get("rest_sec", 60),
-            "primary_muscle": ", ".join(new_ex["primary_muscles"]),
-            "secondary_muscle": ", ".join(new_ex["secondary_muscles"]),
-            "equipment": ", ".join(new_ex["equipment"]) or "Bodyweight",
+            "primary_muscle": ", ".join(MUSCLES.get(m, m) for m in new_ex["primary_muscles"]),
+            "secondary_muscle": ", ".join(MUSCLES.get(m, m) for m in new_ex["secondary_muscles"]),
+            "equipment": ", ".join(EQUIPMENT.get(e, e) for e in new_ex["equipment"]) or "Bodyweight",
             "difficulty": new_ex["difficulty"],
             "substitute": current.get("name"),
         }
@@ -578,13 +578,19 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
                     new_ex["name"] = rep_name
                     if rep.get("primary_muscles"):
                         pm = rep["primary_muscles"]
-                        new_ex["primary_muscle"] = pm[0] if isinstance(pm, list) else pm
+                        new_ex["primary_muscle"] = (
+                            ", ".join(MUSCLES.get(m, m) for m in pm) if isinstance(pm, list) else MUSCLES.get(pm, pm)
+                        )
                     if rep.get("secondary_muscles"):
                         sm = rep["secondary_muscles"]
-                        new_ex["secondary_muscle"] = ", ".join(sm) if isinstance(sm, list) else sm
+                        new_ex["secondary_muscle"] = (
+                            ", ".join(MUSCLES.get(m, m) for m in sm) if isinstance(sm, list) else MUSCLES.get(sm, sm)
+                        )
                     if rep.get("equipment"):
                         eq = rep["equipment"]
-                        new_ex["equipment"] = eq[0] if isinstance(eq, list) else eq
+                        new_ex["equipment"] = (
+                            ", ".join(EQUIPMENT.get(e, e) for e in eq) if isinstance(eq, list) else EQUIPMENT.get(eq, eq)
+                        )
                     conflict_desc = "khớp gối" if "knee" in conflicts else ("cổ tay" if "wrist" in conflicts else ", ".join(conflicts))
                     new_ex["substitute"] = f"Thay thế cho {old_name} do hạn chế {conflict_desc}"
                     new_exercises.append(new_ex)

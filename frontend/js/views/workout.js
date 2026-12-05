@@ -3,7 +3,7 @@
  * Full MediaPipe Pose Tracking (Skeleton & Joints), Live Joint Angles, Real Webcam & Video Upload
  */
 
-import { API } from "../api.js";
+import { API } from "../api.js?v=3.0.0";
 import { Toast } from "../components/toast.js";
 import { createVoiceCoach } from "/assets/webcam/voice_coach.mjs?v=voice-feedback-3";
 import { createCameraPositionMonitor, POSITION_MESSAGES } from "../camera_position.mjs?v=3.0.1";
@@ -2618,6 +2618,9 @@ export const WorkoutView = {
     const overlay = document.getElementById("hud-rest-overlay");
     if (overlay) overlay.style.display = "none";
     Toast.success(outcome === "abandoned" ? "Đã lưu buổi tập với trạng thái bỏ dở." : "Đã ghi nhận buổi tập vào nhật ký!");
+    if (typeof document !== "undefined" && typeof document.dispatchEvent === "function" && typeof CustomEvent === "function") {
+      document.dispatchEvent(new CustomEvent("capy:plan-updated"));
+    }
     await window.navigateTo("progress", true);
     return result;
   },

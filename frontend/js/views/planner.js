@@ -2,9 +2,23 @@
  * FitSense Weekly Planner View
  */
 
-import { API } from "../api.js";
+import { API } from "../api.js?v=3.0.0";
 import { Toast } from "../components/toast.js";
 import { showConfirmModal } from "../components/modal.js";
+
+const MUSCLE_LABELS_VI = {
+  chest: "Ngực",
+  back: "Lưng / xô",
+  shoulders: "Vai",
+  triceps: "Tay sau",
+  biceps: "Tay trước",
+  core: "Bụng / core",
+  glutes: "Mông",
+  quads: "Đùi trước",
+  hamstrings: "Đùi sau",
+  calves: "Bắp chân",
+  hip_flexors: "Cơ gập hông",
+};
 
 export const PlannerView = {
   scheduleData: null,
@@ -734,6 +748,9 @@ export const PlannerView = {
     try {
       const data = await API.exercises.alternatives(exId, prescribed?.id);
       const alternatives = data.alternatives || [];
+      const currentSchedule = this.scheduleData?.schedule || [];
+      const activeDayObj = currentSchedule.find((d) => d.day.toLowerCase() === day.toLowerCase());
+      const scheduledIds = new Set((activeDayObj?.exercises || []).map((e) => e.id).filter(Boolean));
 
       if (alternatives.length === 0) {
         modalBody.innerHTML = `
@@ -758,9 +775,10 @@ export const PlannerView = {
               <div>
                 <div style="font-weight: 700; font-size: 1rem; color: var(--text-primary);">${alt.name}</div>
                 <div style="font-size: 0.8rem; color: var(--text-muted);">${alt.name_en} • ${alt.category}</div>
-                <div style="display: flex; gap: 0.4rem; margin-top: 0.4rem;">
+                <div style="display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.4rem;">
                   <span class="badge badge-beginner">${alt.difficulty}</span>
-                  <span class="muscle-pill">${(alt.primary_muscles || []).join(", ")}</span>
+                  <span class="muscle-pill">${(alt.primary_muscles || []).map((m) => MUSCLE_LABELS_VI[m] || m).join(", ")}</span>
+                  ${scheduledIds.has(alt.id) ? `<span class="badge badge-outline" style="font-size: 0.72rem;">Đã có trong buổi</span>` : ""}
                   ${alt.id === prescribed?.id ? `<span class="muscle-pill">${prescribed.sets} hiệp × ${prescribed.reps} rep · Nghỉ ${prescribed.rest_sec}s</span>` : ""}
                 </div>
               </div>

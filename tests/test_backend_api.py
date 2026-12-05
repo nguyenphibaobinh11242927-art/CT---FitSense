@@ -1055,5 +1055,118 @@ def test_evaluate_honors_explicit_payload_active_seconds(monkeypatch):
     assert progress.HAS_WORKED_OUT_TODAY is True
 
 
+def test_exercise_catalog_upper_body_descriptions_and_alternatives():
+    from backend.main import app
+
+    client = TestClient(app)
+    w_raise = client.get("/api/exercises/standing_w_raise").json()
+    self_curl = client.get("/api/exercises/self_resisted_curl").json()
+
+    assert "Lateral Lunge" not in w_raise["description"]
+    assert "Chùng chân" not in w_raise["description"]
+    assert "squat" not in w_raise["alternatives"]
+    assert "Wall Sit" not in self_curl["description"]
+    assert "Ngồi dựa tường" not in self_curl["description"]
+    assert "squat" not in self_curl["alternatives"]
+
+
+def test_profile_and_exercises_use_per_client_session_token(monkeypatch):
+    from backend.main import app
+    from backend.routers import auth
+
+    client = TestClient(app)
+    token_user_a = "tok-e2e-reg-user-a"
+    email_a = "reg.user.a@fitsense.local"
+    email_other = "other.global@fitsense.local"
+    saved_profiles = {}
+
+    monkeypatch.setattr(auth, "CURRENT_SESSION", {"user_email": email_other, "is_logged_in": True})
+    monkeypatch.setattr(
+        "backend.routers.profile.load_profile",
+        lambda e: saved_profiles.get(e),
+    )
+    monkeypatch.setattr(
+        "backend.routers.profile.save_profile",
+        lambda e, data: saved_profiles.__setitem__(e, data),
+    )
+    monkeypatch.setattr(
+        "backend.routers.profile.realign_schedule_with_profile",
+        lambda e, data: [],
+    )
+    monkeypatch.setattr(
+        "backend.routers.exercises.load_profile",
+        lambda e: saved_profiles.get(e),
+    )
+
+    with patch.dict(auth.SESSION_TOKENS, {token_user_a: {"user_email": email_a, "is_logged_in": True}}):
+        headers = {"X-FitSense-Session": token_user_a}
+        put_res = client.put("/api/profile", json={
+            "name": "User A",
+            "email": email_a,
+            "age": 24,
+            "gender": "Nam",
+            "height_cm": 172.0,
+            "weight_kg": 66.0,
+            "days_per_week": 4,
+            "session_duration_minutes": 45,
+            "goal": "Sức bền",
+            "fitness_level": "Beginner (Người mới bắt đầu)",
+            "environment": "Tại nhà (Home Workout)",
+            "restrictions": ["Khớp gối yếu (Tránh Squat quá sâu, Jumping)"],
+            "equipment": ["Không có dụng cụ (Chỉ tập Bodyweight)"],
+        }, headers=headers)
+        assert put_res.status_code == 200
+        assert email_a in saved_profiles
+        assert email_other not in saved_profiles
+
+        got_prof = client.get("/api/profile", headers=headers).json()
+        assert got_prof["email"] == email_a
+
+        alts = client.get("/api/exercises/squat/alternatives", headers=headers).json()["alternatives"]
+        assert all("knee" not in alt.get("avoid_if", []) for alt in alts)
+
+
+def test_planner_swap_stores_vietnamese_muscle_and_equipment_labels(monkeypatch):
+    from copy import deepcopy
+    from backend.main import app
+    from backend.routers import auth, planner
+
+    client = TestClient(app)
+    token = "tok-e2e-reg-swap-vi"
+    email = "reg.swap.vi@fitsense.local"
+    monkeypatch.setattr(planner, "load_profile", lambda e: {})
+    with (
+        patch.dict(auth.SESSION_TOKENS, {token: {"user_email": email, "is_logged_in": True}}),
+        patch.dict(planner.USER_SCHEDULES, {email: deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)}),
+    ):
+        res = client.post("/api/planner/swap", json={
+            "day": "Thứ 3",
+            "current_exercise_id": "squat",
+            "new_exercise_id": "calf_raise",
+            "exercise_index": 0,
+        }, headers={"X-FitSense-Session": token})
+        assert res.status_code == 200
+        swapped = res.json()["day"]["exercises"][0]
+        assert swapped["id"] == "calf_raise"
+        assert swapped["primary_muscle"] == "Bắp chân"
+        assert swapped["equipment"] == "Bodyweight"
+
+
+def test_frontend_modules_use_single_api_module_specifier():
+    import re
+    from pathlib import Path
+
+    js_root = Path(__file__).resolve().parents[1] / "frontend" / "js"
+    api_import_re = re.compile(r"""from\s+["']([^"']*api\.js[^"']*)["']""")
+    specifiers = set()
+    for path in js_root.rglob("*.js"):
+        text = path.read_text(encoding="utf-8")
+        for match in api_import_re.finditer(text):
+            spec = match.group(1)
+            assert spec.endswith("api.js?v=3.0.0"), f"{path} imports {spec} instead of api.js?v=3.0.0"
+            specifiers.add(spec.split("/")[-1])
+    assert specifiers == {"api.js?v=3.0.0"}
+
+
 if __name__ == "__main__":
     unittest.main()

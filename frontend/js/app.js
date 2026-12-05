@@ -6,15 +6,15 @@
 import { API } from "./api.js?v=3.0.0";
 import { Store } from "./state.js?v=3.0.0";
 import { Toast } from "./components/toast.js?v=3.0.0";
-import { Capybara } from "./components/capybara.js?v=3.0.1";
+import { Capybara } from "./components/capybara.js?v=3.0.2";
 import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.1";
 
-import { DashboardView } from "./views/dashboard.js?v=3.0.0";
-import { PlannerView } from "./views/planner.js?v=3.0.0";
-import { LibraryView } from "./views/library.js?v=3.0.0";
-import { WorkoutView } from "./views/workout.js?v=3.0.3";
-import { ProgressView } from "./views/progress.js?v=3.0.1";
-import { ProfileView } from "./views/profile.js?v=3.0.0";
+import { DashboardView } from "./views/dashboard.js?v=3.0.1";
+import { PlannerView } from "./views/planner.js?v=3.0.2";
+import { LibraryView } from "./views/library.js?v=3.0.1";
+import { WorkoutView } from "./views/workout.js?v=3.0.5";
+import { ProgressView } from "./views/progress.js?v=3.0.3";
+import { ProfileView } from "./views/profile.js?v=3.0.2";
 
 const VIEWS = {
   dashboard: DashboardView,
@@ -247,6 +247,9 @@ class FitSenseApp {
         document.documentElement.setAttribute("data-theme", next);
         localStorage.setItem("fitsense_theme", next);
         themeToggleBtn.textContent = next === "dark" ? "🌙" : "☀️";
+        if (typeof CustomEvent === "function") {
+          document.dispatchEvent(new CustomEvent("fitsense:theme-changed", { detail: { theme: next } }));
+        }
         Toast.info(`Đã chuyển sang chế độ ${next === "dark" ? "Obsidian Dark" : "Frost Light"}`);
       });
     }

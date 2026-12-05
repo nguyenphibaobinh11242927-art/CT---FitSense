@@ -4,7 +4,7 @@
  * Smart Responsive Speech Bubble & Free Drag-and-Drop
  */
 
-import { API } from "../api.js";
+import { API } from "../api.js?v=3.0.0";
 
 export const Capybara = {
   element: null,

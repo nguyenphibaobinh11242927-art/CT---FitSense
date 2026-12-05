@@ -16,10 +16,11 @@
 | Remote URL chuẩn & `.gitignore` | ✅ **Đã chuẩn hóa** | Remote `CT---FitSense.git`; allowlist rõ các tài liệu chính thức trong `docs/`. |
 | Tình trạng merge conflict & lỗi khoảng trắng (`git diff --check`) | ✅ **`0` conflict / `0` lỗi** | Đã tích hợp đầy đủ **Sprint 1–5 (`SCRUM-11 → 34`)**, kể cả `SCRUM-25`, `SCRUM-26`, `SCRUM-27`, `25127301` (`active_seconds` chọn lọc) và `SCRUM-28`. |
 | Biên dịch cú pháp toàn bộ Python (`compileall`) | ✅ **Pass (Exit 0)** | Kiểm tra trên `backend/`, `src/`, `tests/`, `run_server.py`. |
-| Kiểm thử tự động Python (`unittest` + `pytest`, `FITAI_API_KEY=""`) | ✅ **276 `unittest` OK · 389 `pytest` PASS (+219 subtests)** | Tổng **29 tệp test Python** (`0` fail, `0` skipped); mở rộng thêm so với mốc chụp **246 Python** trong Báo cáo/Slide `SCRUM-27`. |
+| Kiểm thử tự động Python (`unittest` + `pytest`, `FITAI_API_KEY=""`) | ✅ **276 `unittest` OK · 393 `pytest` PASS (+219 subtests)** | Tổng **29 tệp test Python** (`0` fail, `0` skipped); mở rộng thêm 4 test hồi quy E2E (`06/12/2026`) so với mốc chụp **246 Python** trong Báo cáo/Slide `SCRUM-27`. |
 | Kiểm thử tự động JavaScript (`node --test tests/*.mjs`) | ⚠️ **18 tệp `.mjs` sẵn sàng (chưa chạy trên máy chốt thiếu Node.js)** | Máy Windows chốt bản cuối không cài Node.js; trên môi trường có Node.js trước đó, nhóm ghi nhận **104/104 ca JS PASS** (`docs/FitSense_Bao_Cao_Cuoi_Ky_Nhom3_CSC10014.docx`). |
+| Kiểm thử E2E Trình duyệt sống (`http://localhost:8000`, `06/12/2026`) | ✅ **Pass toàn bộ luồng không cần phần cứng người thật** | Auth Gate, Đăng ký/Đăng nhập/Đăng xuất, Theme Dark/Light, Dashboard, Profile BMI & Khớp gối (`march_in_place` đồng bộ tức thì sang Planner), Thư viện 28 bài, Swap tiếng Việt, Manual Workout Timer/Streak, Progress Heatmap 10 cơ & Plotly + Deload `-15%`, Chat Capybara + lịch sử theo tài khoản & Swagger `/docs` (`0` HTTP >= 400 lỗi ứng dụng). |
 
-> **Ghi chú đồng bộ số liệu với `SCRUM-27`:** Bộ slide (`docs/fitsense_presentation.html`) và Báo cáo cuối kỳ (`docs/FitSense_Bao_Cao_Cuoi_Ky_Nhom3_CSC10014.docx`) ghi nhận số liệu tại thời điểm soạn báo cáo (`158+` commits, `246 Python + 104 JS = 350 tests` trên `42` tệp). Sau khi tích hợp hoàn chỉnh `SCRUM-25`, `SCRUM-26`, `187e24c`/`d46e541`, `25127301` và `SCRUM-28`, mã nguồn chính thức trên `main` đạt **29 tệp Python + 18 tệp JS = 47 tệp kiểm thử**, với **276 `unittest` / 389 `pytest` (+219 subtests) PASS 100%**.
+> **Ghi chú đồng bộ số liệu với `SCRUM-27`:** Bộ slide (`docs/fitsense_presentation.html`) và Báo cáo cuối kỳ (`docs/FitSense_Bao_Cao_Cuoi_Ky_Nhom3_CSC10014.docx`) ghi nhận số liệu tại thời điểm soạn báo cáo (`158+` commits, `246 Python + 104 JS = 350 tests` trên `42` tệp). Sau khi tích hợp hoàn chỉnh `SCRUM-25`, `SCRUM-26`, `187e24c`/`d46e541`, `25127301`, `SCRUM-28` và bộ test hồi quy hậu kiểm E2E, mã nguồn chính thức trên `main` đạt **29 tệp Python + 18 tệp JS = 47 tệp kiểm thử**, với **276 `unittest` / 393 `pytest` (+219 subtests) PASS 100%**.
 
 ---
 
@@ -39,7 +40,7 @@
 | `febc64d` (`PR #37`) | `feature/m05-scrum-26-muscle-heatmap` | Sprint 5 (`SCRUM-26`) | Bảng nhiệt phục hồi 10 nhóm cơ (chu kỳ 48h nhóm lớn / 24h nhóm nhỏ) tích hợp dữ liệu buổi tập & DOMS thực tế, SVG XSS-safe & countdown trực tiếp. |
 | `74440de` | `docs/scrum-27-slides-report` | Sprint 5 (`SCRUM-27`) | Báo cáo cuối kỳ toàn diện (`FitSense_Bao_Cao_Cuoi_Ky_Nhom3_CSC10014.docx`) & bộ Slide trình chiếu HTML tương tác (`fitsense_presentation.html`). |
 | `c2f608e` | `origin/25127301` (merge chọn lọc) | Sprint 4–5 (`SCRUM-24`/`25`) | Bảo toàn toàn bộ quy tắc chuẩn `SCRUM-25` & `187e24c`; tích hợp bổ sung pause active timer khi ẩn tab (`visibilitychange`), truyền tham số tùy chọn `active_seconds` qua `/api/session/finish` & `/api/progress/evaluate` và đồng bộ `docs/SCRUM-24_TEST_CASES.md`. |
-| `PR #28` | `feature/m01-scrum-28-logbook-packaging` | Sprint 5 (`SCRUM-28`) | Rà soát bảo mật & vệ sinh Repo, đồng bộ chéo `README.md`, chốt Logbook cuối kỳ & đóng gói nhánh `main`. |
+| `PR #28` (`a20d562` + hậu kiểm E2E) | `feature/m01-scrum-28-logbook-packaging` → `main` | Sprint 5 (`SCRUM-28`) | Rà soát bảo mật & vệ sinh Repo, đồng bộ chéo `README.md`, chốt Logbook cuối kỳ, chạy kiểm thử E2E trình duyệt sống (`06/12/2026`) & khắc phục đồng bộ phiên `api.js?v=3.0.0`, cập nhật nhãn tiếng Việt khi đổi bài, invalidation `capy:plan-updated`, tương phản UI Light/Dark + đồng bộ trục Plotly và sửa mô tả `standing_w_raise` / `self_resisted_curl`. |
 
 ---
 
@@ -67,6 +68,7 @@
 - [x] Review, tích hợp & merge **`SCRUM-25`** (`PR #36`), sửa độ chính xác `completion_rate` & active timer (`187e24c`, `d46e541`) và merge chọn lọc `origin/25127301` (`c2f608e`).
 - [x] Hoàn thiện & merge **`SCRUM-26`** (`PR #37` — Bảng nhiệt phục hồi 10 nhóm cơ thực tế).
 - [x] Hoàn thiện & merge **`SCRUM-27`** (`74440de` — Slide HTML & Báo cáo cuối kỳ `.docx`).
-- [x] Xác minh toàn bộ mã nguồn Python biên dịch sạch (`compileall`), FastAPI App & các API cốt lõi phản hồi `200 OK`, bộ kiểm thử **`unittest` đạt 276/276 OK** và **`pytest` đạt 389/389 PASS (+219 subtests)** trên `main`.
+- [x] Xác minh toàn bộ mã nguồn Python biên dịch sạch (`compileall`), FastAPI App & các API cốt lõi phản hồi `200 OK`, bộ kiểm thử **`unittest` đạt 276/276 OK** và **`pytest` đạt 393/393 PASS (+219 subtests)** trên `main`.
+- [x] Kiểm thử E2E trực tiếp trên trình duyệt Chrome (`http://localhost:8000`, `06/12/2026`) toàn bộ tính năng không cần thao tác người thật (`0` HTTP >= 400 app error, `0` uncaught `pageerror`) và đồng bộ sửa lỗi trực tiếp trước khi đóng gói.
 - [x] Đồng bộ chéo `README.md`, chốt bản cuối `docs/Logbook_Nhom3_FitSense.md` (`SCRUM-28` / `PR #28`) khớp Bảng 20 Báo cáo cuối kỳ và push lên `origin/main`.
-- [ ] **Lưu ý phần cứng ngoài trước buổi bảo vệ (nếu cần):** Chạy lại `node --test tests/*.mjs` trên máy có cài Node.js và kiểm tra nhanh Safari/iOS nếu thuyết trình trực tiếp trên thiết bị Apple.
+- [ ] **Bước kiểm tra thủ công cuối cùng có người thật (trước khi nộp/bảo vệ):** Kiểm tra thực địa **Webcam AI Pose + Cử chỉ Giơ tay / Chữ X**, **Microphone Voice Coach + STT/TTS Chat Capybara**, trình duyệt **Safari/iOS thiết bị thật**, và chạy `node --test tests/*.mjs` trên máy có Node.js.

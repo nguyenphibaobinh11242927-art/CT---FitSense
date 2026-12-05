@@ -5,32 +5,54 @@
 
 const BASE_URL = window.location.origin;
 const SESSION_TOKEN_STORAGE_KEY = "fitsense_session_token";
+let storageAvailable = true;
+
+function normalizeSessionToken(token) {
+  const trimmed = token ? String(token).trim() : "";
+  return trimmed || null;
+}
+
+function readStoredSessionToken() {
+  if (!storageAvailable) return activeSessionToken;
+  try {
+    if (typeof sessionStorage !== "undefined" && typeof sessionStorage.getItem === "function") {
+      return normalizeSessionToken(sessionStorage.getItem(SESSION_TOKEN_STORAGE_KEY));
+    }
+  } catch {
+    storageAvailable = false;
+  }
+  return activeSessionToken;
+}
+
 let activeSessionToken = (() => {
   try {
-    return typeof sessionStorage !== "undefined"
-      ? sessionStorage.getItem(SESSION_TOKEN_STORAGE_KEY)
-      : null;
+    if (typeof sessionStorage !== "undefined" && typeof sessionStorage.getItem === "function") {
+      return normalizeSessionToken(sessionStorage.getItem(SESSION_TOKEN_STORAGE_KEY));
+    }
   } catch {
-    return null;
+    storageAvailable = false;
   }
+  return null;
 })();
 
 function getSessionToken() {
+  activeSessionToken = readStoredSessionToken();
   return activeSessionToken;
 }
 
 function setSessionToken(token) {
-  activeSessionToken = token ? String(token).trim() : null;
+  activeSessionToken = normalizeSessionToken(token);
+  if (!storageAvailable) return;
   try {
     if (typeof sessionStorage !== "undefined") {
-      if (activeSessionToken) {
+      if (activeSessionToken && typeof sessionStorage.setItem === "function") {
         sessionStorage.setItem(SESSION_TOKEN_STORAGE_KEY, activeSessionToken);
-      } else {
+      } else if (!activeSessionToken && typeof sessionStorage.removeItem === "function") {
         sessionStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
       }
     }
   } catch {
-    // Ignore storage access errors
+    storageAvailable = false;
   }
 }
 
@@ -43,7 +65,7 @@ async function request(endpoint, options = {}) {
     ...fetchOptions
   } = options;
 
-  const tokenToSend = sessionToken !== undefined ? sessionToken : activeSessionToken;
+  const tokenToSend = sessionToken !== undefined ? sessionToken : getSessionToken();
   const headers = {
     "Content-Type": "application/json",
     ...(tokenToSend ? { "X-FitSense-Session": tokenToSend } : {}),
