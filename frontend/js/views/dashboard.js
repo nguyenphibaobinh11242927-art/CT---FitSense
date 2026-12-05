@@ -3,7 +3,6 @@
  */
 
 import { API } from "../api.js";
-import { Store } from "../state.js";
 
 export const DashboardView = {
   lastRenderTime: 0,

@@ -1111,7 +1111,7 @@ export const ProgressView = {
         this.selectedSessionId = sessionId;
         if (isExerciseScope) this.selectedExerciseId = exerciseId;
         Toast.success(res.message || "🎉 Đã ghi nhận đánh giá thành công!");
-        import("../components/capybara.js?v=3.0.0").then((m) => m.Capybara.refresh());
+        import("../components/capybara.js?v=3.0.1").then((m) => m.Capybara.refresh());
         await this.render(true);
 
         const recContainer = document.getElementById("eval-recommendation-container");

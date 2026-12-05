@@ -632,6 +632,28 @@ input, select, textarea {
   flex-shrink: 0;
 }
 
+@media (max-width: 1120px) {
+  .header-inner {
+    flex-wrap: wrap;
+    row-gap: 0.5rem;
+    padding: 0.55rem 1rem;
+  }
+  .app-nav {
+    order: 3;
+    flex: 1 0 100%;
+    width: 100%;
+    justify-content: flex-start;
+    padding-top: 0.35rem;
+    border-top: 1px solid rgba(148, 163, 184, 0.16);
+  }
+}
+
+@media (max-width: 640px) {
+  .server-status {
+    display: none;
+  }
+}
+
 .server-status {
   display: flex;
   align-items: center;
@@ -724,7 +746,7 @@ input, select, textarea {
 .app-main {
   max-width: 1360px;
   margin: 0 auto;
-  padding: 1.75rem 1.5rem 5rem;
+  padding: 1.75rem 1.5rem 7.5rem;
 }
 
 .view-section {
@@ -1195,10 +1217,8 @@ input, select, textarea {
 .filter-pills-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 0.5rem;
-  overflow-x: auto;
-  padding-bottom: 0.4rem;
-  scrollbar-width: thin;
 }
 
 .filter-btn {
@@ -1643,7 +1663,7 @@ input[type="file"]::file-selector-button:hover {
   display: flex;
   align-items: flex-end;
   gap: 12px;
-  pointer-events: auto;
+  pointer-events: none;
   will-change: transform;
   touch-action: none;
 }
@@ -1673,7 +1693,7 @@ input[type="file"]::file-selector-button:hover {
 }
 
 .capy-speech-bubble {
-  max-width: 290px;
+  max-width: min(290px, calc(100vw - 132px));
   background: var(--bg-surface);
   border: 1px solid var(--border-glow);
   backdrop-filter: var(--glass-backdrop);
@@ -1687,6 +1707,7 @@ input[type="file"]::file-selector-button:hover {
   position: relative;
   animation: floatBubble 4s ease-in-out infinite;
   cursor: pointer;
+  pointer-events: auto;
   transition: opacity 0.35s ease, transform 0.35s ease, visibility 0.35s ease;
 }
 
@@ -1740,6 +1761,7 @@ input[type="file"]::file-selector-button:hover {
   width: 76px;
   height: 76px;
   cursor: grab;
+  pointer-events: auto;
   filter: drop-shadow(0 6px 16px rgba(0, 0, 0, 0.4));
   transition: transform var(--transition-fast);
   animation: gentleBreathe 3s ease-in-out infinite;
