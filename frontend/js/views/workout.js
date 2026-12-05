@@ -347,6 +347,7 @@ export const WorkoutView = {
   sessionStartTime: 0,
   activeDurationMs: 0,
   activeSpanStartTime: 0,
+  activeTimeVisibilityHandler: null,
   sessionTimerInterval: null,
   restCountdownTimer: null,
 
@@ -874,6 +875,7 @@ export const WorkoutView = {
     prescription = {}
   ) {
     this.leave();
+    this.bindActiveTimeVisibilityListener();
     this.sessionStartTime = 0;
     this.activeDurationMs = 0;
     this.activeSpanStartTime = 0;
@@ -1434,9 +1436,26 @@ export const WorkoutView = {
     });
   },
 
+  clearActiveTimeVisibilityListener() {
+    if (!this.activeTimeVisibilityHandler || typeof document === "undefined" || typeof document.removeEventListener !== "function") return;
+    document.removeEventListener("visibilitychange", this.activeTimeVisibilityHandler);
+    this.activeTimeVisibilityHandler = null;
+  },
+
+  bindActiveTimeVisibilityListener() {
+    this.clearActiveTimeVisibilityListener();
+    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+    this.activeTimeVisibilityHandler = () => {
+      this.syncActiveTimer();
+      this.updateSessionTimerDisplay();
+    };
+    document.addEventListener("visibilitychange", this.activeTimeVisibilityHandler);
+  },
+
   syncActiveTimer(now = Date.now()) {
+    const visible = typeof document === "undefined" || !document.hidden;
     const trackingPaused = this.workoutMode === "ai" && this.videoSourceType !== "none" && this.poseTrackingLost;
-    const shouldRun = Boolean(this.isWorkingOut && !this.isResting && !this.sessionClosed && !trackingPaused);
+    const shouldRun = Boolean(this.isWorkingOut && !this.isResting && !this.sessionClosed && !trackingPaused && visible);
     if (shouldRun) {
       if (!this.activeSpanStartTime) this.activeSpanStartTime = now;
     } else if (this.activeSpanStartTime) {
@@ -2522,6 +2541,7 @@ export const WorkoutView = {
     }
     this.isWorkingOut = false;
     this.syncActiveTimer();
+    this.clearActiveTimeVisibilityListener();
     this.poseEpoch++;
     clearTimeout(this.setCompletionTimer);
     this.setCompletionTimer = null;
@@ -2589,7 +2609,7 @@ export const WorkoutView = {
       sessionId,
       exerciseId: this.exerciseId,
       completedReps: this.workoutMode === "manual" ? reps : undefined,
-      durationSeconds, rpe, notes, day: this.day, outcome,
+      durationSeconds, activeSeconds: durationSeconds, rpe, notes, day: this.day, outcome,
     });
     if (sessionId !== this.sessionId) return result;
     this.sessionClosed = true;

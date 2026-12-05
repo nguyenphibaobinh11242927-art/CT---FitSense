@@ -936,5 +936,124 @@ def test_evaluate_prefers_active_seconds_over_duration_sec_like_analytics(monkey
     assert progress.get_stats()["current_streak_days"] == 0
 
 
+def test_session_finish_active_seconds_streak_boundary_and_calories(monkeypatch):
+    from backend.main import app
+    from backend.routers import progress, session
+
+    client = TestClient(app)
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+    monkeypatch.setattr(session, "ACTIVE_SESSIONS", {})
+
+    s1 = client.post("/api/session/start", json={
+        "exercise_id": "squat", "target_reps": 20, "total_sets": 1, "mode": "manual",
+    }).json()["session_id"]
+    res_599 = client.post("/api/session/finish", json={
+        "session_id": s1, "exercise_id": "squat", "completed_reps": 5,
+        "duration_seconds": 900, "active_seconds": 599,
+    })
+    assert res_599.status_code == 200
+    body_599 = res_599.json()
+    assert body_599["record"]["active_seconds"] == 599
+    assert body_599["calories_burned"] == round(5 * 0.4 + (599 / 60) * 4, 1)
+    assert progress.HAS_WORKED_OUT_TODAY is False
+    assert progress.get_stats()["current_streak_days"] == 0
+
+    s2 = client.post("/api/session/start", json={
+        "exercise_id": "squat", "target_reps": 20, "total_sets": 1, "mode": "manual",
+    }).json()["session_id"]
+    res_600 = client.post("/api/session/finish", json={
+        "session_id": s2, "exercise_id": "squat", "completed_reps": 5,
+        "duration_seconds": 900, "active_seconds": 600,
+    })
+    assert res_600.status_code == 200
+    assert res_600.json()["record"]["active_seconds"] == 600
+    assert progress.HAS_WORKED_OUT_TODAY is True
+    assert progress.get_stats()["current_streak_days"] == 1
+
+
+def test_session_finish_omitting_active_seconds_falls_back_to_duration(monkeypatch):
+    from backend.main import app
+    from backend.routers import progress, session
+
+    client = TestClient(app)
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+    monkeypatch.setattr(session, "ACTIVE_SESSIONS", {})
+
+    sid = client.post("/api/session/start", json={
+        "exercise_id": "squat", "target_reps": 20, "total_sets": 1, "mode": "manual",
+    }).json()["session_id"]
+    res = client.post("/api/session/finish", json={
+        "session_id": sid, "exercise_id": "squat", "completed_reps": 5,
+        "duration_seconds": 600,
+    })
+    assert res.status_code == 200
+    body = res.json()
+    assert "active_seconds" not in body["record"]
+    assert body["calories_burned"] == round(5 * 0.4 + (600 / 60) * 4, 1)
+    assert progress.HAS_WORKED_OUT_TODAY is True
+    assert progress.get_stats()["current_streak_days"] == 1
+
+
+def test_active_seconds_validation_rejects_invalid_values():
+    import pytest
+    from pydantic import ValidationError
+    from backend.schemas import EvaluationSubmitRequest, SessionFinishRequest
+
+    for bad in (True, False, -1, float("nan"), float("inf")):
+        with pytest.raises(ValidationError):
+            SessionFinishRequest(
+                session_id="s-val",
+                exercise_id="squat",
+                duration_seconds=60,
+                active_seconds=bad,
+            )
+        with pytest.raises(ValidationError):
+            EvaluationSubmitRequest(active_seconds=bad)
+
+
+def test_evaluate_honors_explicit_payload_active_seconds(monkeypatch):
+    from backend.main import app
+    from backend.routers import progress
+
+    client = TestClient(app)
+    workout = {
+        "id": "explicit-active-sec",
+        "actual_date": date.today().isoformat(),
+        "exercise_id": "squat",
+        "completion_rate": 20.0,
+        "reps": 5,
+        "completed_reps": 5,
+        "duration_sec": 900,
+        "status": "completed",
+    }
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [workout])
+    monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+
+    res_599 = client.post("/api/progress/evaluate", json={
+        "session_id": "explicit-active-sec",
+        "completion_rate": 20,
+        "rpe": 6,
+        "active_seconds": 599,
+        "auto_apply": False,
+    })
+    assert res_599.status_code == 200
+    assert res_599.json()["evaluation"]["active_seconds"] == 599
+    assert progress.HAS_WORKED_OUT_TODAY is False
+
+    res_600 = client.post("/api/progress/evaluate", json={
+        "session_id": "explicit-active-sec",
+        "completion_rate": 20,
+        "rpe": 6,
+        "active_seconds": 600,
+        "auto_apply": False,
+    })
+    assert res_600.status_code == 200
+    assert res_600.json()["evaluation"]["active_seconds"] == 600
+    assert progress.HAS_WORKED_OUT_TODAY is True
+
+
 if __name__ == "__main__":
     unittest.main()

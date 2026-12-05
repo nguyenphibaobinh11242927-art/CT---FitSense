@@ -402,6 +402,7 @@ def record_workout(
     mode: Optional[str] = None,
     sets: Optional[list[dict[str, Any]]] = None,
     record_id: Optional[str] = None,
+    active_seconds: Optional[float] = None,
 ) -> dict[str, Any]:
     global HAS_WORKED_OUT_TODAY
     
@@ -413,7 +414,8 @@ def record_workout(
     comp_rate = completion_rate if completion_rate is not None else (
         100.0 if status == "completed" else 0.0
     )
-    if qualifies_for_streak(comp_rate, duration_sec, reps, status):
+    effective_duration = active_seconds if active_seconds is not None else duration_sec
+    if qualifies_for_streak(comp_rate, effective_duration, reps, status):
         HAS_WORKED_OUT_TODAY = True
 
     now_dt = datetime.now()
@@ -433,6 +435,8 @@ def record_workout(
         "completion_rate": comp_rate,
         "status": status,
     }
+    if active_seconds is not None:
+        record["active_seconds"] = active_seconds
     if mode is not None:
         record["mode"] = mode
     if sets is not None:
@@ -622,7 +626,9 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
     )
 
     duration_sec = payload.duration_sec
-    if target_w:
+    if payload.active_seconds is not None:
+        duration_sec = payload.active_seconds
+    elif target_w:
         recorded_duration = next(
             (
                 target_w.get(field)
@@ -836,6 +842,11 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
     hydration_ml = min(800, max(300, round(minutes * 18 / 50) * 50))
     hydration_advice = f"Uống từng ngụm nhỏ khoảng {hydration_ml}ml nước lọc hoặc bù điện giải trong 30 phút sau khi tập."
 
+    resolved_active_seconds = (
+        payload.active_seconds
+        if payload.active_seconds is not None
+        else (target_w.get("active_seconds") if target_w else None)
+    )
     eval_record = {
         "id": f"eval-{len(EVALUATION_HISTORY) + 1:02d}",
         "session_id": payload.session_id,
@@ -850,6 +861,7 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
         "doms_severity": payload.doms_severity or "moderate",
         "satisfaction": payload.satisfaction or "satisfied",
         "duration_sec": duration_sec,
+        **({"active_seconds": resolved_active_seconds} if resolved_active_seconds is not None else {}),
         "note": payload.note,
         "auto_apply": payload.auto_apply,
         "recommendation": {

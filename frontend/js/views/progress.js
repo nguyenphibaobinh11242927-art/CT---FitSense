@@ -1034,6 +1034,7 @@ export const ProgressView = {
       const exerciseOpt = exSelect?.selectedOptions?.[0];
       const exerciseName = isExerciseScope ? (exerciseOpt?.getAttribute("data-name") || exerciseOpt?.text || "") : null;
       const durationSec = selectedSession?.duration_sec ?? selectedSession?.duration_seconds ?? 0;
+      const activeSeconds = selectedSession?.active_seconds ?? null;
 
       const comp = parseCompletionRate(compSlider?.value, 90);
       const rpe = parseInt(rpeSlider?.value || 5, 10);
@@ -1057,6 +1058,7 @@ export const ProgressView = {
           completion_rate: comp,
           rpe,
           duration_sec: durationSec,
+          ...(activeSeconds !== null ? { active_seconds: activeSeconds } : {}),
           soreness: checkedSoreness,
           doms_severity: domsSeverity,
           satisfaction: satisfaction,
