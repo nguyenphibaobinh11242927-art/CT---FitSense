@@ -46,6 +46,8 @@ export const DashboardView = {
       const hmMuscles = Array.isArray(heatmapData?.muscles) ? heatmapData.muscles : [];
       const hmReady = hmMuscles.filter((m) => m.recovery_pct >= 85);
       const hmResting = hmMuscles.filter((m) => m.recovery_pct < 85);
+      const hmStillTicking = hmMuscles.filter((m) => (m.remaining_seconds ?? 0) > 0);
+      const hmFullyRecovered = hmMuscles.length > 0 && hmStillTicking.length === 0 && hmMuscles.every((m) => m.recovery_pct >= 100);
 
       const brandLogoSvg = (document.querySelector(".brand-logo")?.innerHTML || "")
         .replace(/hdrPinkG/g, "homeBannerPinkG")
@@ -210,7 +212,14 @@ export const DashboardView = {
                       ${escapeHtml(m.short_name || m.name)}: ${m.recovery_pct}% (${escapeHtml(m.countdown_text || `${m.hours_left}h`)})
                     </span>
                   `).join("")
-                : `<span class="muscle-pill mh-pill-ready">✅ Toàn bộ ${hmMuscles.length} nhóm cơ đã phục hồi 100% — Sẵn sàng bứt phá!</span>`
+                : hmFullyRecovered
+                  ? `<span class="muscle-pill mh-pill-ready">✅ Toàn bộ ${hmMuscles.length} nhóm cơ đã phục hồi 100% — Sẵn sàng bứt phá!</span>`
+                  : `<span class="muscle-pill mh-pill-ready">✅ Toàn bộ ${hmMuscles.length} nhóm cơ đã sẵn sàng tập (≥85%)</span>` +
+                    hmStillTicking.slice(0, 4).map((m) => `
+                      <span class="muscle-pill mh-pill-ready">
+                        ${escapeHtml(m.short_name || m.name)}: ${m.recovery_pct}% (${escapeHtml(m.countdown_text || `${m.hours_left}h`)})
+                      </span>
+                    `).join("")
               }
             </div>
           </div>

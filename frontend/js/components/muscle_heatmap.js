@@ -137,19 +137,52 @@ export function formatCountdown(remainingSeconds) {
 }
 
 export function computeLiveMuscleState(muscle, syncedAtMs, nowMs = Date.now()) {
-  const baseRemSec = Math.max(0, Math.round(Number(muscle?.remaining_seconds ?? (muscle?.hours_left || 0) * 3600)));
-  const elapsedSec = Math.max(0, Math.floor((nowMs - syncedAtMs) / 1000));
-  const remainingSeconds = Math.max(0, baseRemSec - elapsedSec);
   const totalHours = Number(muscle?.recovery_hours_needed) || (muscle?.size_group === "large" ? 48 : 24);
   const totalSec = totalHours * 3600;
+  const elapsedSec = Math.max(0, Math.floor((nowMs - syncedAtMs) / 1000));
+  const activeLoads = Array.isArray(muscle?.active_loads) ? muscle.active_loads : null;
 
+  let remainingSeconds;
   let recoveryPct;
-  if (remainingSeconds <= 0) {
-    recoveryPct = 100;
-  } else if (elapsedSec === 0 && muscle?.recovery_pct !== undefined && muscle?.recovery_pct !== null) {
-    recoveryPct = Math.max(0, Math.min(100, Math.round(Number(muscle.recovery_pct))));
+
+  if (activeLoads && activeLoads.length > 0) {
+    let workoutFatigue = 0;
+    let sorenessFatigue = 0;
+    let maxRemSec = 0;
+
+    for (const load of activeLoads) {
+      const loadHours = Number(load?.recovery_hours) || totalHours;
+      const loadTotalSec = loadHours * 3600;
+      const baseLoadRem = Math.max(0, Math.round(Number(load?.remaining_seconds ?? 0)));
+      const liveLoadRem = Math.max(0, baseLoadRem - elapsedSec);
+      if (liveLoadRem <= 0) continue;
+
+      if (liveLoadRem > maxRemSec) maxRemSec = liveLoadRem;
+      const residual = liveLoadRem / loadTotalSec;
+      if (load?.kind === "soreness") {
+        sorenessFatigue = Math.max(sorenessFatigue, residual);
+      } else {
+        workoutFatigue = Math.min(1, workoutFatigue + residual);
+      }
+    }
+
+    remainingSeconds = maxRemSec;
+    if (remainingSeconds <= 0) {
+      recoveryPct = 100;
+    } else {
+      const totalFatigue = Math.min(1, Math.max(workoutFatigue, sorenessFatigue));
+      recoveryPct = Math.max(0, Math.min(99, Math.round((1 - totalFatigue) * 100)));
+    }
   } else {
-    recoveryPct = Math.max(0, Math.min(99, Math.round((1 - remainingSeconds / totalSec) * 100)));
+    const baseRemSec = Math.max(0, Math.round(Number(muscle?.remaining_seconds ?? (muscle?.hours_left || 0) * 3600)));
+    remainingSeconds = Math.max(0, baseRemSec - elapsedSec);
+    if (remainingSeconds <= 0) {
+      recoveryPct = 100;
+    } else if (elapsedSec === 0 && muscle?.recovery_pct !== undefined && muscle?.recovery_pct !== null) {
+      recoveryPct = Math.max(0, Math.min(99, Math.round(Number(muscle.recovery_pct))));
+    } else {
+      recoveryPct = Math.max(0, Math.min(99, Math.round((1 - remainingSeconds / totalSec) * 100)));
+    }
   }
 
   const tierInfo = classifyRecoveryTier(recoveryPct);

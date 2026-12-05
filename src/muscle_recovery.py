@@ -519,9 +519,25 @@ def compute_muscle_recovery(
 
     workout_fatigue: dict[str, float] = {spec["muscle_key"]: 0.0 for spec in MUSCLE_SPECS}
     soreness_fatigue: dict[str, float] = {spec["muscle_key"]: 0.0 for spec in MUSCLE_SPECS}
+    active_loads: dict[str, list[dict[str, Any]]] = {spec["muscle_key"]: [] for spec in MUSCLE_SPECS}
+    max_ends_at: dict[str, datetime | None] = {spec["muscle_key"]: None for spec in MUSCLE_SPECS}
     last_trained: dict[str, datetime | None] = {spec["muscle_key"]: None for spec in MUSCLE_SPECS}
     last_exercise: dict[str, str | None] = {spec["muscle_key"]: None for spec in MUSCLE_SPECS}
     soreness_flagged: dict[str, bool] = {spec["muscle_key"]: False for spec in MUSCLE_SPECS}
+
+    def _record_active_load(mkey: str, kind: str, ends_at: datetime, t_rec_hours: int) -> None:
+        rem_sec = max(0, round((ends_at - ref_now).total_seconds()))
+        if rem_sec <= 0:
+            return
+        active_loads[mkey].append({
+            "kind": kind,
+            "ends_at": ends_at.isoformat(timespec="seconds"),
+            "remaining_seconds": rem_sec,
+            "recovery_hours": t_rec_hours,
+        })
+        prev_end = max_ends_at[mkey]
+        if prev_end is None or ends_at > prev_end:
+            max_ends_at[mkey] = ends_at
 
     # 1. Accumulate physiological recovery from workout history
     for record in history or []:
@@ -540,16 +556,18 @@ def compute_muscle_recovery(
             spec = MUSCLE_SPEC_BY_KEY.get(muscle_key)
             if spec is None:
                 continue
-            t_rec = float(spec["recovery_hours"])
+            t_rec = int(spec["recovery_hours"])
 
             prev_dt = last_trained[muscle_key]
             if prev_dt is None or event_dt > prev_dt:
                 last_trained[muscle_key] = event_dt
                 last_exercise[muscle_key] = ex_label
 
-            residual = max(0.0, weight - (delta_hours / t_rec))
+            residual = max(0.0, weight - (delta_hours / float(t_rec)))
             if residual > 0:
                 workout_fatigue[muscle_key] = min(1.0, workout_fatigue[muscle_key] + residual)
+                ends_at = event_dt + timedelta(hours=weight * float(t_rec))
+                _record_active_load(muscle_key, "workout", ends_at, t_rec)
 
     # 2. Blend recent post-workout soreness feedback (within recovery window)
     for ev in evaluations or []:
@@ -567,11 +585,13 @@ def compute_muscle_recovery(
             spec = MUSCLE_SPEC_BY_KEY.get(muscle_key)
             if spec is None:
                 continue
-            t_rec = float(spec["recovery_hours"])
-            residual = max(0.0, s_weight - (delta_hours / t_rec))
+            t_rec = int(spec["recovery_hours"])
+            residual = max(0.0, s_weight - (delta_hours / float(t_rec)))
             if residual > 0:
                 soreness_flagged[muscle_key] = True
                 soreness_fatigue[muscle_key] = max(soreness_fatigue[muscle_key], residual)
+                ends_at = ev_dt + timedelta(hours=s_weight * float(t_rec))
+                _record_active_load(muscle_key, "soreness", ends_at, t_rec)
 
     # 3. Assemble final recovery entries
     results: list[dict[str, Any]] = []
@@ -579,14 +599,16 @@ def compute_muscle_recovery(
         mkey = spec["muscle_key"]
         t_rec = int(spec["recovery_hours"])
         total_fatigue = min(1.0, max(workout_fatigue[mkey], soreness_fatigue[mkey]))
-        recovery_pct = max(0, min(100, round((1.0 - total_fatigue) * 100)))
-        remaining_seconds = 0 if recovery_pct >= 100 else max(0, round(total_fatigue * t_rec * 3600))
+        end_dt = max_ends_at[mkey]
+        remaining_seconds = max(0, round((end_dt - ref_now).total_seconds())) if end_dt is not None else 0
+        if remaining_seconds <= 0:
+            recovery_pct = 100
+            recovery_ends_at = None
+        else:
+            recovery_pct = max(0, min(99, round((1.0 - total_fatigue) * 100)))
+            recovery_ends_at = end_dt.isoformat(timespec="seconds")
+
         hours_left = _round_hours_left(remaining_seconds)
-        recovery_ends_at = (
-            (ref_now + timedelta(seconds=remaining_seconds)).isoformat(timespec="seconds")
-            if remaining_seconds > 0
-            else None
-        )
         tier_info = classify_recovery_status(recovery_pct)
         trained_dt = last_trained[mkey]
 
@@ -602,6 +624,7 @@ def compute_muscle_recovery(
             "remaining_seconds": remaining_seconds,
             "countdown_text": format_countdown(remaining_seconds),
             "recovery_ends_at": recovery_ends_at,
+            "active_loads": active_loads[mkey],
             "status": tier_info["status"],
             "tier": tier_info["tier"],
             "color": tier_info["color"],
@@ -619,9 +642,15 @@ def build_heatmap_recommendation(muscles: list[dict[str, Any]]) -> str:
     fatigued = [m["short_name"] for m in muscles if m["recovery_pct"] < 50]
     recovering = [m["short_name"] for m in muscles if 50 <= m["recovery_pct"] < 85]
     ready = [m["short_name"] for m in muscles if m["recovery_pct"] >= 85]
+    all_fully_recovered = all(
+        (m.get("remaining_seconds") or 0) <= 0 and m.get("recovery_pct", 100) >= 100
+        for m in muscles
+    )
 
     if not fatigued and not recovering:
-        return "Toàn bộ 10 nhóm cơ đã phục hồi 100% — bạn có thể tự tin thực hiện bất kỳ giáo án nào hôm nay!"
+        if all_fully_recovered:
+            return "Toàn bộ 10 nhóm cơ đã phục hồi 100% — bạn có thể tự tin thực hiện bất kỳ giáo án nào hôm nay!"
+        return "Toàn bộ 10 nhóm cơ đã sẵn sàng tập (≥85%) — bạn có thể tự tin thực hiện giáo án hôm nay!"
     if fatigued and ready:
         return (
             f"Nhóm cơ {', '.join(fatigued[:3])} đang cần nghỉ phục hồi; "
@@ -768,29 +797,56 @@ def build_recovery_heatmap(
     }
 
 
+def _merge_session_record(base: dict[str, Any], incoming: dict[str, Any]) -> dict[str, Any]:
+    """Merge two records with the same session_id without losing exercise or muscle metadata."""
+    merged = dict(base)
+    for key, val in incoming.items():
+        if val is None or val == "" or val == [] or val == {}:
+            continue
+        if key not in merged or merged[key] in (None, "", [], {}):
+            merged[key] = val
+    return merged
+
+
 def collect_streamlit_history(state: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Extract workout history & evaluations from Streamlit session_state for recovery calculation."""
-    history: list[dict[str, Any]] = []
-    seen_ids: set[str] = set()
+    merged_by_sid: dict[str, dict[str, Any]] = {}
+    anonymous_records: list[dict[str, Any]] = []
 
     results = state.get("workout_results")
     if isinstance(results, dict):
         for sid, rec in results.items():
-            if isinstance(rec, dict):
-                item = dict(rec)
-                item.setdefault("id", str(sid))
-                seen_ids.add(str(sid))
-                history.append(item)
+            if not isinstance(rec, dict):
+                continue
+            sid_str = str(rec.get("session_id") or rec.get("id") or sid).strip()
+            item = dict(rec)
+            item.setdefault("id", sid_str)
+            item.setdefault("session_id", sid_str)
+            if sid_str:
+                merged_by_sid[sid_str] = (
+                    _merge_session_record(merged_by_sid[sid_str], item)
+                    if sid_str in merged_by_sid
+                    else item
+                )
+            else:
+                anonymous_records.append(item)
 
     events = state.get("workout_event_history")
     if isinstance(events, list):
         for ev in events:
             if not isinstance(ev, dict):
                 continue
-            sid = str(ev.get("session_id") or "")
-            if sid and sid in seen_ids:
-                continue
-            history.append(dict(ev))
+            sid_str = str(ev.get("session_id") or ev.get("id") or "").strip()
+            if sid_str:
+                merged_by_sid[sid_str] = (
+                    _merge_session_record(merged_by_sid[sid_str], ev)
+                    if sid_str in merged_by_sid
+                    else dict(ev)
+                )
+            else:
+                anonymous_records.append(dict(ev))
+
+    history = list(merged_by_sid.values()) + anonymous_records
 
     evaluations: list[dict[str, Any]] = []
     eval_hist = state.get("evaluation_history")
