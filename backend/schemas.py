@@ -151,6 +151,7 @@ class SessionFinishRequest(BaseModel):
     day: Optional[str] = None
     target_reps: Optional[int] = None
     outcome: Literal["completed", "abandoned"] = "completed"
+    exercises: Optional[list[dict[str, Any]]] = None
 
     @field_validator("active_seconds", mode="before")
     @classmethod

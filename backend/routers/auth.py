@@ -38,11 +38,13 @@ def get_auth_config():
                 client_id = data.get("google_client_id", "").strip()
         except Exception:
             pass
-    if not client_id:
+    using_default = not bool(client_id)
+    if using_default:
         client_id = DEFAULT_GOOGLE_CLIENT_ID
     return {
         "google_client_id": client_id,
         "google_auth_enabled": bool(client_id),
+        "is_default_client_id": using_default,
     }
 
 

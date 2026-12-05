@@ -401,14 +401,16 @@ def record_workout(
     status: str = "completed",
     mode: Optional[str] = None,
     sets: Optional[list[dict[str, Any]]] = None,
+    exercises: Optional[list[dict[str, Any]]] = None,
     record_id: Optional[str] = None,
     active_seconds: Optional[float] = None,
 ) -> dict[str, Any]:
     global HAS_WORKED_OUT_TODAY
     
     from backend.routers.exercises import get_catalog
+    from src.exercise_library import resolve_exercise
     catalog = get_catalog()
-    ex = next((e for e in catalog if e["id"] == exercise_id), None)
+    ex = next((e for e in catalog if e["id"] == exercise_id), None) or resolve_exercise(exercise_id, catalog)
     ex_name = ex["name"] if ex else exercise_id
     
     comp_rate = completion_rate if completion_rate is not None else (
@@ -441,6 +443,8 @@ def record_workout(
         record["mode"] = mode
     if sets is not None:
         record["sets"] = sets
+    if exercises:
+        record["exercises"] = exercises
     WORKOUT_HISTORY.insert(0, record)
     return record
 

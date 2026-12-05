@@ -4,7 +4,7 @@
  * Smart Responsive Speech Bubble & Free Drag-and-Drop
  */
 
-import { API } from "../api.js?v=3.0.0";
+import { API } from "../api.js?v=3.0.1";
 
 export const Capybara = {
   element: null,
@@ -132,7 +132,7 @@ export const Capybara = {
         } else if (elapsed < 350 && dragDistance < 6) {
           // Plain click on Capybara: Open Capybara AI Chat Dialog (SCRUM-31)!
           this.setChatOpen(true);
-          import("./capybara_chat.js?v=3.0.1").then((m) => m.CapybaraChat?.open());
+          import("./capybara_chat.js?v=3.0.2").then((m) => m.CapybaraChat?.open());
         }
       };
 
@@ -178,7 +178,7 @@ export const Capybara = {
 
     const screenWidth = window.innerWidth;
     const companionWidth = this.elementWidth || 378;
-    const maxWalkLeft = Math.max(0, screenWidth - 28 - companionWidth - 16);
+    const maxWalkLeft = Math.min(48, Math.max(0, screenWidth - 16 - companionWidth - 16));
     if (maxWalkLeft < 50) return;
     const targetOffset = -Math.floor(Math.random() * maxWalkLeft);
 

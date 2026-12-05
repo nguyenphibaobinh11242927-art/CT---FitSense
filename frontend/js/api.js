@@ -258,7 +258,7 @@ export const API = {
       method: "POST",
       body: JSON.stringify({ session_id: sessionId, paused }),
     }),
-    finish: ({ sessionId, exerciseId, completedReps, durationSeconds, activeSeconds = undefined, rpe = 7, notes = "", day = null, outcome = "completed" }) => request("/api/session/finish", {
+    finish: ({ sessionId, exerciseId, completedReps, durationSeconds, activeSeconds = undefined, rpe = 7, notes = "", day = null, outcome = "completed", exercises = undefined }) => request("/api/session/finish", {
       method: "POST",
       body: JSON.stringify({
         session_id: sessionId,
@@ -266,6 +266,7 @@ export const API = {
         completed_reps: completedReps,
         duration_seconds: durationSeconds,
         ...(activeSeconds !== undefined && activeSeconds !== null ? { active_seconds: activeSeconds } : {}),
+        ...(Array.isArray(exercises) && exercises.length > 0 ? { exercises } : {}),
         rpe,
         feedback_notes: notes,
         day,

@@ -3,7 +3,7 @@
  * Full MediaPipe Pose Tracking (Skeleton & Joints), Live Joint Angles, Real Webcam & Video Upload
  */
 
-import { API } from "../api.js?v=3.0.0";
+import { API } from "../api.js?v=3.0.1";
 import { Toast } from "../components/toast.js";
 import { createVoiceCoach } from "/assets/webcam/voice_coach.mjs?v=voice-feedback-3";
 import { createCameraPositionMonitor, POSITION_MESSAGES } from "../camera_position.mjs?v=3.0.1";
@@ -2603,13 +2603,69 @@ export const WorkoutView = {
     }
   },
 
+  buildCompletedExercisesPayload(totalReps, durationSeconds) {
+    const repsByIdx = new Map();
+    for (const [key, count] of this.manualSetReps.entries()) {
+      const val = Math.max(0, parseInt(count, 10) || 0);
+      if (val <= 0) continue;
+      let exIdx = null;
+      try {
+        const parsed = JSON.parse(key);
+        if (Array.isArray(parsed) && Number.isInteger(parsed[0])) exIdx = parsed[0];
+      } catch {
+        // Ignore malformed key
+      }
+      if (exIdx !== null) {
+        repsByIdx.set(exIdx, (repsByIdx.get(exIdx) || 0) + val);
+      }
+    }
+
+    const completed = [];
+    (this.exerciseList || []).forEach((ex, idx) => {
+      const doneReps = repsByIdx.get(idx) || 0;
+      if (doneReps <= 0) return;
+      const sets = Math.max(1, parseInt(ex?.sets, 10) || 3);
+      const repsPerSet = Math.max(1, parseInt(ex?.reps, 10) || this.targetReps || 10);
+      const item = {
+        id: ex?.id || this.exerciseId,
+        name: ex?.name || this.exerciseName,
+        reps: doneReps,
+        target_reps: sets * repsPerSet,
+        primary_muscle: ex?.primary_muscle || "",
+      };
+      if (ex?.substitute) item.substitute = ex.substitute;
+      completed.push(item);
+    });
+
+    if (completed.length === 0 && (totalReps > 0 || durationSeconds > 0)) {
+      const curEx = this.exerciseList?.[this.currentExerciseIdx];
+      const sets = Math.max(1, parseInt(curEx?.sets, 10) || this.totalSets || 3);
+      const repsPerSet = Math.max(1, parseInt(curEx?.reps, 10) || this.targetReps || 10);
+      const item = {
+        id: curEx?.id || this.exerciseId,
+        name: curEx?.name || this.exerciseName,
+        reps: totalReps,
+        target_reps: sets * repsPerSet,
+        primary_muscle: curEx?.primary_muscle || "",
+      };
+      if (curEx?.substitute) item.substitute = curEx.substitute;
+      completed.push(item);
+    }
+
+    return completed;
+  },
+
   async saveWorkoutResult(reps, durationSeconds, rpe, notes, outcome) {
     const sessionId = this.sessionId;
+    const exercisesPayload = this.workoutMode === "manual"
+      ? this.buildCompletedExercisesPayload(reps, durationSeconds)
+      : undefined;
     const result = await API.session.finish({
       sessionId,
       exerciseId: this.exerciseId,
       completedReps: this.workoutMode === "manual" ? reps : undefined,
       durationSeconds, activeSeconds: durationSeconds, rpe, notes, day: this.day, outcome,
+      exercises: exercisesPayload,
     });
     if (sessionId !== this.sessionId) return result;
     this.sessionClosed = true;

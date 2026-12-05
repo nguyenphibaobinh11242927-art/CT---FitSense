@@ -2,7 +2,7 @@
  * FitSense Weekly Planner View
  */
 
-import { API } from "../api.js?v=3.0.0";
+import { API } from "../api.js?v=3.0.1";
 import { Toast } from "../components/toast.js";
 import { showConfirmModal } from "../components/modal.js";
 

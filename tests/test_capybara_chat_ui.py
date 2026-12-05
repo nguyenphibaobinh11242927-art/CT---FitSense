@@ -141,7 +141,7 @@ class TestCapybaraChatUI(unittest.TestCase):
         # Self-initialization
         self.assertIn("if (!this.modal) this.init();", chat_js)
         # Consistent ?v=3.0.0 import
-        self.assertIn('import("./capybara_chat.js?v=3.0.1")', comp_js)
+        self.assertIn('import("./capybara_chat.js?v=3.0.2")', comp_js)
 
     def test_plotly_is_not_loaded_at_page_startup(self):
         with open(self.html_path, "r", encoding="utf-8") as f:

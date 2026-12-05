@@ -60,77 +60,87 @@ class TestBackendAPI(unittest.TestCase):
         )
 
     def test_auth_me_and_login(self):
+        import tempfile
         import uuid
+        from pathlib import Path
+        import src.profile as profile_mod
+
         unique_email = f"user_{uuid.uuid4().hex[:8]}@fitsense.vn"
 
-        # Initial state: not logged in (no demo user pre-created)
-        self.client.post("/api/auth/logout")
-        res = self.client.get("/api/auth/me")
-        self.assertEqual(res.status_code, 200)
-        data = res.json()
-        self.assertFalse(data["is_logged_in"])
-        self.assertIsNone(data["user"])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            with (
+                patch.object(auth, "USERS_FILE", tmp_root / "users.json"),
+                patch.object(profile_mod, "PROFILE_DIR", tmp_root / "profiles"),
+            ):
+                # Initial state: not logged in (no demo user pre-created)
+                self.client.post("/api/auth/logout")
+                res = self.client.get("/api/auth/me")
+                self.assertEqual(res.status_code, 200)
+                data = res.json()
+                self.assertFalse(data["is_logged_in"])
+                self.assertIsNone(data["user"])
 
-        # Register a new user
-        reg_payload = {
-            "name": "Vận Động Viên Mới",
-            "email": unique_email,
-            "password": "Password123",
-            "height_cm": 172.0,
-            "weight_kg": 66.0,
-        }
-        res_reg = self.client.post("/api/auth/register", json=reg_payload)
-        self.assertEqual(res_reg.status_code, 200)
-        self.assertTrue(res_reg.json()["success"])
+                # Register a new user
+                reg_payload = {
+                    "name": "Vận Động Viên Mới",
+                    "email": unique_email,
+                    "password": "Password123",
+                    "height_cm": 172.0,
+                    "weight_kg": 66.0,
+                }
+                res_reg = self.client.post("/api/auth/register", json=reg_payload)
+                self.assertEqual(res_reg.status_code, 200)
+                self.assertTrue(res_reg.json()["success"])
 
-        # Me check after register
-        res_me = self.client.get("/api/auth/me")
-        self.assertTrue(res_me.json()["is_logged_in"])
-        self.assertEqual(res_me.json()["user"]["email"], unique_email)
+                # Me check after register
+                res_me = self.client.get("/api/auth/me")
+                self.assertTrue(res_me.json()["is_logged_in"])
+                self.assertEqual(res_me.json()["user"]["email"], unique_email)
 
-        # Login existing user
-        res_login = self.client.post("/api/auth/login", json={"email": unique_email, "password": "Password123"})
-        self.assertEqual(res_login.status_code, 200)
-        self.assertTrue(res_login.json()["success"])
+                # Login existing user
+                res_login = self.client.post("/api/auth/login", json={"email": unique_email, "password": "Password123"})
+                self.assertEqual(res_login.status_code, 200)
+                self.assertTrue(res_login.json()["success"])
 
-        # Test Auth Config
-        res_cfg = self.client.get("/api/auth/config")
-        self.assertEqual(res_cfg.status_code, 200)
-        self.assertIn("google_client_id", res_cfg.json())
+                # Test Auth Config
+                res_cfg = self.client.get("/api/auth/config")
+                self.assertEqual(res_cfg.status_code, 200)
+                self.assertIn("google_client_id", res_cfg.json())
 
-        # Test Google Auth - existing user
-        res_g_exist = self.client.post("/api/auth/google", json={"email": unique_email, "name": "Google User"})
-        self.assertEqual(res_g_exist.status_code, 200)
-        self.assertFalse(res_g_exist.json()["is_new_user"])
+                # Test Google Auth - existing user
+                res_g_exist = self.client.post("/api/auth/google", json={"email": unique_email, "name": "Google User"})
+                self.assertEqual(res_g_exist.status_code, 200)
+                self.assertFalse(res_g_exist.json()["is_new_user"])
 
-        # Test Google Auth - brand new user
-        new_g_email = f"googler_{uuid.uuid4().hex[:8]}@gmail.com"
-        res_g_new = self.client.post("/api/auth/google", json={"email": new_g_email, "name": "Google Newbie"})
-        self.assertEqual(res_g_new.status_code, 200)
-        self.assertTrue(res_g_new.json()["is_new_user"])
-        self.assertIn("google_data", res_g_new.json())
+                # Test Google Auth - brand new user
+                new_g_email = f"googler_{uuid.uuid4().hex[:8]}@gmail.com"
+                res_g_new = self.client.post("/api/auth/google", json={"email": new_g_email, "name": "Google Newbie"})
+                self.assertEqual(res_g_new.status_code, 200)
+                self.assertTrue(res_g_new.json()["is_new_user"])
+                self.assertIn("google_data", res_g_new.json())
 
-        # Complete Google registration onboarding
-        res_g_complete = self.client.post("/api/auth/google/complete-registration", json={
-            "email": new_g_email,
-            "name": "Google Newbie",
-            "height_cm": 175.0,
-            "weight_kg": 68.0,
-            "age": 23,
-            "gender": "Nam",
-            "goal": "Tăng cơ & Sức mạnh",
-            "fitness_level": "Beginner (Người mới bắt đầu)",
-            "environment": "Tại nhà (Home Workout)",
-            "restrictions": ["Không có hạn chế nào (Thể trạng hoàn toàn khỏe mạnh)"],
-            "equipment": ["Không có dụng cụ (Chỉ tập Bodyweight)"],
-        })
-        self.assertEqual(res_g_complete.status_code, 200)
-        self.assertTrue(res_g_complete.json()["success"])
+                # Complete Google registration onboarding
+                res_g_complete = self.client.post("/api/auth/google/complete-registration", json={
+                    "email": new_g_email,
+                    "name": "Google Newbie",
+                    "height_cm": 175.0,
+                    "weight_kg": 68.0,
+                    "age": 23,
+                    "gender": "Nam",
+                    "goal": "Tăng cơ & Sức mạnh",
+                    "fitness_level": "Beginner (Người mới bắt đầu)",
+                    "environment": "Tại nhà (Home Workout)",
+                    "restrictions": ["Không có hạn chế nào (Thể trạng hoàn toàn khỏe mạnh)"],
+                    "equipment": ["Không có dụng cụ (Chỉ tập Bodyweight)"],
+                })
+                self.assertEqual(res_g_complete.status_code, 200)
+                self.assertTrue(res_g_complete.json()["success"])
 
-        # Logout
-        res_logout = self.client.post("/api/auth/logout")
-        self.assertEqual(res_logout.status_code, 200)
-        self.assertTrue(res_logout.json()["success"])
+                # Logout
+                res_logout = self.client.post("/api/auth/logout")
+                self.assertEqual(res_logout.status_code, 200)
+                self.assertTrue(res_logout.json()["success"])
 
     def test_profile_bmi_calculation(self):
         res = self.client.post("/api/profile/bmi", json={"weight_kg": 65.0, "height_cm": 170.0})
@@ -1163,9 +1173,154 @@ def test_frontend_modules_use_single_api_module_specifier():
         text = path.read_text(encoding="utf-8")
         for match in api_import_re.finditer(text):
             spec = match.group(1)
-            assert spec.endswith("api.js?v=3.0.0"), f"{path} imports {spec} instead of api.js?v=3.0.0"
+            assert spec.endswith("api.js?v=3.0.1"), f"{path} imports {spec} instead of api.js?v=3.0.1"
             specifiers.add(spec.split("/")[-1])
-    assert specifiers == {"api.js?v=3.0.0"}
+    assert specifiers == {"api.js?v=3.0.1"}
+
+
+def test_session_finish_records_multi_exercise_breakdown_for_evaluation_and_heatmap():
+    from backend.main import app
+    from backend.routers import auth, progress, session
+
+    client = TestClient(app)
+    token = "tok-multi-ex-breakdown"
+    email = "multi.ex@fitsense.local"
+    saved_history = []
+    saved_evals = []
+    with (
+        patch.dict(auth.SESSION_TOKENS, {token: {"user_email": email, "is_logged_in": True}}),
+        patch.object(progress, "WORKOUT_HISTORY", saved_history),
+        patch.object(progress, "EVALUATION_HISTORY", saved_evals),
+        patch.dict(session.ACTIVE_SESSIONS, {}, clear=True),
+    ):
+        # 1) Manual multi-exercise payload records exercises breakdown + fuels per-exercise evaluation & heatmap
+        start_res = client.post("/api/session/start", json={
+            "exercise_id": "squat",
+            "target_reps": 12,
+            "day": "Thứ 3",
+            "total_sets": 3,
+            "mode": "manual",
+            "exercise_list": [
+                {"id": "squat", "name": "Squat Thể dục", "sets": 3, "reps": 12},
+                {"id": "glute_bridge", "name": "Glute Bridge", "sets": 3, "reps": 20},
+            ],
+        })
+        assert start_res.status_code == 200
+        sid = start_res.json()["session_id"]
+
+        fin_res = client.post("/api/session/finish", json={
+            "session_id": sid,
+            "exercise_id": "squat",
+            "completed_reps": 35,
+            "duration_seconds": 120,
+            "active_seconds": 120,
+            "rpe": 7,
+            "outcome": "completed",
+            "exercises": [
+                {"id": "squat", "name": "Squat Thể dục", "reps": 15, "target_reps": 36, "primary_muscle": "Đùi trước"},
+                {"id": "glute_bridge", "name": "Glute Bridge", "reps": 20, "target_reps": 60, "primary_muscle": "Mông"},
+            ],
+        })
+        assert fin_res.status_code == 200
+        record = fin_res.json()["record"]
+        assert [e["id"] for e in record["exercises"]] == ["squat", "glute_bridge"]
+        assert record["exercises"][0]["completion_rate"] == 41.7
+        assert record["exercises"][1]["completion_rate"] == 33.3
+
+        eval_res = client.post("/api/progress/evaluate", json={
+            "session_id": record["id"],
+            "scope": "exercise",
+            "exercise_id": "glute_bridge",
+            "exercise_name": "Glute Bridge",
+            "completion_rate": 33.3,
+            "rpe": 6,
+            "soreness": [],
+            "doms_severity": "moderate",
+            "satisfaction": "satisfied",
+            "auto_apply": False,
+        }, headers={"X-FitSense-Session": token})
+        assert eval_res.status_code == 200
+
+        heatmap_res = client.get("/api/progress/heatmap")
+        assert heatmap_res.status_code == 200
+        muscles = {m["muscle_key"]: m["recovery_pct"] for m in heatmap_res.json()["muscles"]}
+        assert muscles["quads"] < 100.0
+        assert muscles["glutes"] < 100.0
+
+        # 2) AI mode with set_reps across switched exercises also populates exercises
+        ai_start = client.post("/api/session/start", json={
+            "exercise_id": "pushup",
+            "target_reps": 10,
+            "total_sets": 3,
+            "mode": "ai",
+            "exercise_list": [
+                {"id": "push_up", "name": "Hít đất chuẩn", "sets": 3, "reps": 10},
+                {"id": "plank", "name": "Plank Tĩnh", "sets": 3, "reps": 30},
+            ],
+        })
+        ai_sid = ai_start.json()["session_id"]
+        for fid, ang in enumerate((170.0, 130.0, 85.0, 120.0, 165.0), start=1):
+            client.post("/api/session/fsm-rep", json={
+                "session_id": ai_sid,
+                "angle": ang,
+                "landmark_type": "elbow",
+                "frame_id": fid,
+            })
+        client.post("/api/session/switch-exercise", json={
+            "session_id": ai_sid,
+            "exercise_id": "plank",
+            "target_reps": 30,
+            "current_set": 1,
+            "total_sets": 3,
+            "exercise_index": 1,
+        })
+        ai_fin = client.post("/api/session/finish", json={
+            "session_id": ai_sid,
+            "exercise_id": "plank",
+            "completed_reps": 1,
+            "duration_seconds": 30,
+            "rpe": 6,
+            "outcome": "completed",
+        })
+        assert ai_fin.status_code == 200
+        ai_ex = ai_fin.json()["record"]["exercises"]
+        assert len(ai_ex) == 1 and ai_ex[0]["id"] == "pushup" and ai_ex[0]["reps"] == 1
+
+        # 3) Zero-rep zero-duration session yields no exercises so heatmap stays un-fatigued
+        z_start = client.post("/api/session/start", json={"exercise_id": "squat", "target_reps": 10, "mode": "manual"})
+        z_fin = client.post("/api/session/finish", json={
+            "session_id": z_start.json()["session_id"],
+            "exercise_id": "squat",
+            "completed_reps": 0,
+            "duration_seconds": 0,
+            "outcome": "abandoned",
+        })
+        assert z_fin.status_code == 200
+        assert "exercises" not in z_fin.json()["record"]
+
+
+def test_auth_config_exposes_is_default_client_id(monkeypatch):
+    from backend.main import app
+
+    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+    client = TestClient(app)
+    res = client.get("/api/auth/config")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["google_auth_enabled"] is True
+    assert "is_default_client_id" in body
+
+
+def test_frontend_css_has_no_undefined_variables():
+    import re
+    from pathlib import Path
+
+    css_dir = Path(__file__).resolve().parents[1] / "frontend" / "css"
+    css_text = "\n".join(p.read_text(encoding="utf-8") for p in css_dir.glob("*.css"))
+    defined = set(re.findall(r"(--[a-zA-Z0-9_-]+)\s*:", css_text))
+    used = set(re.findall(r"var\(\s*(--[a-zA-Z0-9_-]+)", css_text))
+    missing = sorted(used - defined)
+    assert missing == [], f"Undefined CSS variables: {missing}"
 
 
 if __name__ == "__main__":

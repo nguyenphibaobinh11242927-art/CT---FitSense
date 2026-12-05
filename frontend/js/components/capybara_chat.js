@@ -8,7 +8,7 @@
  * - 404/405 local fallback, singleton AudioContext, and companion state lock
  */
 
-import { API } from "../api.js?v=3.0.0";
+import { API } from "../api.js?v=3.0.1";
 import { Store } from "../state.js?v=3.0.0";
 import { Toast } from "./toast.js?v=3.0.0";
 import { createCapyAvatarElement, resolveCapyMood } from "./capybara_expressions.js?v=3.0.0";
