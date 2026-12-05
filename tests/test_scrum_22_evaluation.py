@@ -13,6 +13,7 @@ Kiểm thử toàn diện:
 """
 
 from copy import deepcopy
+from datetime import date
 from pathlib import Path
 import tempfile
 import unittest
@@ -88,7 +89,7 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
         self.assertIn("30 rep", label)
 
         pct, calc_label, detail = evaluation_view.compute_ai_completion_rate({}, selected_result=record)
-        self.assertEqual(pct, 83)  # round(30 * 100 / 36) = 83%
+        self.assertAlmostEqual(pct, 30 * 100 / 36)
         self.assertIn("30/36 reps", detail)
         self.assertEqual(label, calc_label)
 
@@ -148,6 +149,49 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
         self.assertEqual(res_overload["multiplier"], 1.10)
         self.assertEqual(res_overload["rep_delta"], 2)
 
+    def test_streamlit_deload_uses_shared_ratio_based_helper(self):
+        from src.adaptive_deload import compute_adaptive_adjustment
+
+        with patch(
+            "src.evaluation_view.select_adaptive_strategy",
+            wraps=compute_adaptive_adjustment,
+        ) as shared_strategy:
+            result = evaluation_view.compute_adaptive_adjustment(rho=65, rpe=7)
+
+        self.assertEqual(result["strategy"], "deload")
+        self.assertEqual(shared_strategy.call_args.args, (0.65, 7))
+
+    def test_api_deload_uses_shared_helper_with_percentage_converted_to_ratio(self):
+        import backend.routers.progress as progress_mod
+        from src.adaptive_deload import evaluate_adaptive_deload
+
+        cases = (
+            (69, 7, "deload"),
+            (70, 9, "deload"),
+            (70, 8, "minor_deload"),
+        )
+        with patch(
+            "src.adaptive_deload.evaluate_adaptive_deload",
+            wraps=evaluate_adaptive_deload,
+        ) as shared_deload:
+            for index, (completion_rate, rpe, expected_strategy) in enumerate(cases):
+                response = self.client.post("/api/progress/evaluate", json={
+                    "session_id": f"scrum25-shared-deload-{index}",
+                    "completion_rate": completion_rate,
+                    "rpe": rpe,
+                    "auto_apply": False,
+                })
+                self.assertEqual(response.status_code, 200)
+                recommendation = response.json()["evaluation"]["recommendation"]
+                self.assertEqual(recommendation["strategy"], expected_strategy)
+                if expected_strategy == "deload":
+                    self.assertEqual(recommendation["multiplier"], 0.85)
+
+        self.assertEqual(
+            [call.args for call in shared_deload.call_args_list],
+            [(0.69, 7, []), (0.70, 9, []), (0.70, 8, [])],
+        )
+
     def test_recovery_advice_and_hydration(self):
         """5. Kiểm tra lời khuyên phục hồi giãn cơ (Cool-down) và tính lượng nước bù."""
         # Kiểm tra bài tập giãn cơ cho Đùi trước và Ngực
@@ -173,13 +217,13 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
             {
                 "day": "Thứ 2",
                 "workout_status": "completed",
-                "exercises": [{"name": "Push-up", "reps": 12}],
+                "exercises": [{"id": "push_up", "name": "Push-up", "reps": 12}],
             },
             {
                 "day": "Thứ 4",
                 "workout_status": "planned",
                 "is_rest": False,
-                "exercises": [{"name": "Standard Push-up", "reps": 20}],
+                "exercises": [{"id": "push_up", "name": "Standard Push-up", "reps": 20}],
             },
             {
                 "day": "Thứ 6",
@@ -190,7 +234,12 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
         ]
 
         strat_deload = {"strategy": "deload", "multiplier": 0.85, "rep_delta": -2}
-        updated, count = evaluation_view.apply_adaptive_adjustment_to_schedule(dummy_schedule, strat_deload)
+        updated, count = evaluation_view.apply_adaptive_adjustment_to_schedule(
+            dummy_schedule,
+            strat_deload,
+            source_exercises=[{"id": "push_up", "name": "Standard Push-up"}],
+            source_date=date(2026, 12, 1),
+        )
 
         self.assertEqual(count, 1)
         # Thứ 2 đã completed nên giữ nguyên 12
@@ -200,16 +249,31 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
 
         # Thử nghiệm overload +2 reps
         strat_overload = {"strategy": "overload", "multiplier": 1.10, "rep_delta": 2}
-        updated_overload, count_overload = evaluation_view.apply_adaptive_adjustment_to_schedule(dummy_schedule, strat_overload)
+        updated_overload, count_overload = evaluation_view.apply_adaptive_adjustment_to_schedule(
+            dummy_schedule,
+            strat_overload,
+            source_exercises=[{"id": "push_up", "name": "Standard Push-up"}],
+            source_date=date(2026, 12, 1),
+        )
         self.assertEqual(count_overload, 1)
         self.assertEqual(updated_overload[1]["exercises"][0]["reps"], 22)
 
     def test_streak_earned_condition_ct_4_5(self):
         """7. Kiểm tra điều kiện duy trì chuỗi Streak theo CT 4.5 (rho >= 50% hoặc T >= 600s)."""
         # Hoàn thành 50% khối lượng -> Được streak
-        self.assertTrue(evaluation_view.check_is_streak_earned(rho=50, duration_sec=300))
-        # Tập đủ 10 phút (600s) dù rho chỉ 40% -> Được streak
-        self.assertTrue(evaluation_view.check_is_streak_earned(rho=40, duration_sec=600))
+        self.assertTrue(evaluation_view.check_is_streak_earned(
+            rho=50, duration_sec=300, is_completed=True, completed_reps=1
+        ))
+        # Đúng 600s trở lên đạt Streak dù rho chỉ 40%.
+        self.assertFalse(evaluation_view.check_is_streak_earned(
+            rho=40, duration_sec=599, is_completed=True, completed_reps=1
+        ))
+        self.assertTrue(evaluation_view.check_is_streak_earned(
+            rho=40, duration_sec=600, is_completed=True, completed_reps=1
+        ))
+        self.assertTrue(evaluation_view.check_is_streak_earned(
+            rho=40, duration_sec=601, is_completed=True, completed_reps=1
+        ))
         # Bỏ dở khi rho = 30% và thời gian mới 200s -> Không được streak
         self.assertFalse(evaluation_view.check_is_streak_earned(rho=30, duration_sec=200, is_completed=False))
 
@@ -391,29 +455,44 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
         self.assertEqual(res_90_rpe6["strategy"], "overload")
         self.assertEqual(res_90_rpe6["multiplier"], 1.10)
 
+    def test_adaptive_adjustment_rejects_invalid_rpe(self):
+        for rpe in (None, 0, 11, 5.5, True):
+            with self.subTest(rpe=rpe):
+                with self.assertRaises(ValueError):
+                    evaluation_view.compute_adaptive_adjustment(rho=80, rpe=rpe)
+
     def test_auto_apply_protects_completed_and_respects_exercise_scope(self):
         """13. Kiểm tra auto_apply không sửa lùi quá khứ và chỉ áp dụng đúng bài tập con khi chọn scope exercise."""
         from backend.routers.planner import USER_SCHEDULES
+        from src.adaptive_weekly_plan import DAYS
+
         test_email = "test_user_scrum22@fitsense.vn"
-        USER_SCHEDULES[test_email] = [
-            {
-                "day": "Thứ 2",
-                "workout_status": "completed",
-                "is_completed": True,
-                "is_rest": False,
-                "exercises": [{"id": "push_up", "name": "Push-up", "reps": 12}],
-            },
-            {
-                "day": "Thứ 4",
-                "workout_status": "planned",
-                "is_completed": False,
-                "is_rest": False,
-                "exercises": [
-                    {"id": "push_up", "name": "Push-up", "reps": 20},
-                    {"id": "squat", "name": "Squat", "reps": 30},
-                ],
-            },
-        ]
+        completed_index = (date.today().weekday() + 1) % len(DAYS)
+        target_index = (date.today().weekday() + 2) % len(DAYS)
+        USER_SCHEDULES[test_email] = []
+        for index, day_name in enumerate(DAYS):
+            if index == completed_index:
+                day = {
+                    "day": day_name,
+                    "workout_status": "completed",
+                    "is_completed": True,
+                    "is_rest": False,
+                    "exercises": [{"id": "push_up", "name": "Push-up", "reps": 12}],
+                }
+            elif index == target_index:
+                day = {
+                    "day": day_name,
+                    "workout_status": "planned",
+                    "is_completed": False,
+                    "is_rest": False,
+                    "exercises": [
+                        {"id": "push_up", "name": "Push-up", "reps": 20},
+                        {"id": "squat", "name": "Squat", "reps": 30},
+                    ],
+                }
+            else:
+                day = {"day": day_name, "is_rest": True, "exercises": []}
+            USER_SCHEDULES[test_email].append(day)
 
         from backend.routers.auth import CURRENT_SESSION
         orig_email = CURRENT_SESSION.get("user_email")
@@ -431,12 +510,9 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
             self.assertEqual(res.status_code, 200)
 
             sched = USER_SCHEDULES[test_email]
-            # Thứ 2 đã completed -> reps giữ nguyên 12, không bị sửa lùi
-            self.assertEqual(sched[0]["exercises"][0]["reps"], 12)
-            # Thứ 4 planned -> push_up bị Deload -15%: round(20 * 0.85) = 17
-            self.assertEqual(sched[1]["exercises"][0]["reps"], 17)
-            # Thứ 4 planned -> squat KHÔNG bị ảnh hưởng vì scope là exercise push_up
-            self.assertEqual(sched[1]["exercises"][1]["reps"], 30)
+            self.assertEqual(sched[completed_index]["exercises"][0]["reps"], 12)
+            self.assertEqual(sched[target_index]["exercises"][0]["reps"], 17)
+            self.assertEqual(sched[target_index]["exercises"][1]["reps"], 30)
         finally:
             CURRENT_SESSION["user_email"] = orig_email
 
@@ -517,6 +593,11 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
         self.assertEqual(self.client.post("/api/progress/evaluate", json={
             "completion_rate": 80, "rpe": 5, "satisfaction": "bad",
         }).status_code, 422)
+        for invalid_rpe in (None, True, 0, 11, 5.5):
+            with self.subTest(rpe=invalid_rpe):
+                self.assertEqual(self.client.post("/api/progress/evaluate", json={
+                    "completion_rate": 80, "rpe": invalid_rpe,
+                }).status_code, 422)
 
         # comp=90, rpe=8 ở scope="exercise": giữ maintenance nhất quán (không tự đổi title sang cảnh báo overload/deload)
         self.client.post("/api/auth/login", json={"email": "demo@fitsense.vn", "password": "demo123"})
@@ -552,20 +633,32 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
 
         # 2. Chưa mở Planner (USER_SCHEDULES chưa có key) -> auto_apply tự gọi get_user_schedule()
         res_deload_1 = self.client.post("/api/progress/evaluate", json={
-            "session_id": "sess-1", "completion_rate": 60, "rpe": 9, "auto_apply": True,
+            "session_id": "sess-1", "exercise_id": "push_up",
+            "completion_rate": 60, "rpe": 9, "auto_apply": True,
         })
         self.assertEqual(res_deload_1.status_code, 200)
         self.assertIn(test_email, USER_SCHEDULES)
-        # Thứ 2 push_up ban đầu "12" -> round(12 * 0.85) = 10
-        first_reps = USER_SCHEDULES[test_email][0]["exercises"][0]["reps"]
-        self.assertEqual(first_reps, 10)
+        baseline = progress_mod.AUTO_APPLIED_BASELINES[(test_email, "sess-1")]
+        self.assertEqual(len(baseline), 1)
+        (day_index, exercise_index), original = next(iter(baseline.items()))
+        expected_reps = progress_mod.adjust_exercises_for_strategy(
+            [original], "deload", 0.85, -2
+        )[0]["reps"]
+        self.assertEqual(
+            USER_SCHEDULES[test_email][day_index]["exercises"][exercise_index]["reps"],
+            expected_reps,
+        )
 
         # 3. Gửi lại lần 2 cùng session_id="sess-1" -> không nhân 0.85 thêm lần nữa
         res_deload_2 = self.client.post("/api/progress/evaluate", json={
-            "session_id": "sess-1", "completion_rate": 60, "rpe": 9, "auto_apply": True,
+            "session_id": "sess-1", "exercise_id": "push_up",
+            "completion_rate": 60, "rpe": 9, "auto_apply": True,
         })
         self.assertEqual(res_deload_2.status_code, 200)
-        self.assertEqual(USER_SCHEDULES[test_email][0]["exercises"][0]["reps"], 10)
+        self.assertEqual(
+            USER_SCHEDULES[test_email][day_index]["exercises"][exercise_index]["reps"],
+            expected_reps,
+        )
 
     def test_split_rotation_weeks_1_to_4_and_ai_reason(self):
         """18. Kiểm tra xoay chuyển lịch Tuần 1->2->3->4 không kẹt ở Tuần 3-4 và ai_reason khớp thực tế."""
@@ -650,7 +743,15 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
         test_email = "edge_auto_apply@fitsense.vn"
         self.client.headers["X-FitSense-Session"] = issue_client_session(test_email, Response())
 
-        # 1. Gửi 2 lần cùng session_id mới chưa có trong WORKOUT_HISTORY -> chỉ tạo đúng 1 bản ghi w-custom
+        # 1. Hai lần đánh giá cùng session cập nhật một workout có dữ liệu thực, không nhân đôi lịch sử.
+        progress_mod.record_workout(
+            exercise_id="push_up",
+            reps=12,
+            duration_sec=300,
+            rpe=6,
+            completion_rate=80,
+            record_id="w-custom",
+        )
         for rpe_val in (6, 7):
             res = self.client.post("/api/progress/evaluate", json={
                 "session_id": "w-custom", "completion_rate": 80, "rpe": rpe_val, "auto_apply": False,
@@ -663,19 +764,29 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
         # 2. Gửi 2 lần Deload với session_id=None -> __adhoc__ key ngăn cộng dồn *0.85 *0.85
         for _ in range(2):
             self.assertEqual(self.client.post("/api/progress/evaluate", json={
-                "session_id": None, "completion_rate": 60, "rpe": 9, "auto_apply": True,
+                "session_id": None, "exercise_id": "push_up",
+                "completion_rate": 60, "rpe": 9, "auto_apply": True,
             }).status_code, 200)
-        self.assertEqual(USER_SCHEDULES[test_email][0]["exercises"][0]["reps"], 10)
+        baseline = progress_mod.AUTO_APPLIED_BASELINES[(test_email, "__adhoc__")]
+        self.assertEqual(len(baseline), 1)
+        (day_index, exercise_index), original = next(iter(baseline.items()))
+        expected_reps = progress_mod.adjust_exercises_for_strategy(
+            [original], "deload", 0.85, -2
+        )[0]["reps"]
+        self.assertEqual(
+            USER_SCHEDULES[test_email][day_index]["exercises"][exercise_index]["reps"],
+            expected_reps,
+        )
 
-        # 3. Nếu Thứ 2 chuyển thành completed rồi gửi lại maintenance, Thứ 2 vẫn phải giữ 10 (không bị restore)
-        #    trong khi Thứ 3 (planned) được restore về baseline ban đầu
-        USER_SCHEDULES[test_email][0]["workout_status"] = "completed"
-        USER_SCHEDULES[test_email][0]["is_completed"] = True
+        # 3. Maintenance khôi phục đúng baseline ban đầu cho buổi chưa hoàn thành
         self.assertEqual(self.client.post("/api/progress/evaluate", json={
-            "session_id": None, "completion_rate": 90, "rpe": 7, "auto_apply": True,
+            "session_id": None, "exercise_id": "push_up",
+            "completion_rate": 90, "rpe": 7, "auto_apply": True,
         }).status_code, 200)
-        self.assertEqual(USER_SCHEDULES[test_email][0]["exercises"][0]["reps"], 10)
-        self.assertEqual(USER_SCHEDULES[test_email][1]["exercises"][0]["reps"], "15")
+        self.assertEqual(
+            USER_SCHEDULES[test_email][day_index]["exercises"][exercise_index]["reps"],
+            original["reps"],
+        )
 
         # 4. Khi sửa ngày qua /api/planner/update-day -> baseline của user phải được xóa sạch
         self.assertIn((test_email, "__adhoc__"), progress_mod.AUTO_APPLIED_BASELINES)

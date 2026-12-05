@@ -11,3 +11,4 @@ opencv-contrib-python==5.0.0.93
 # Test Suite Compatibility
 streamlit>=1.40,<2
 streamlit-keyup>=1.0.0,<2
+pytest>=8,<10
