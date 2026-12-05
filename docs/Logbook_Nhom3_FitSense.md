@@ -2,62 +2,71 @@
 
 * **Học phần:** CSC10014 — Tư duy Tính toán (Computational Thinking), Khoa CNTT, ĐH KHTN — ĐHQG-HCM
 * **Repository:** https://github.com/nguyenphibaobinh11242927-art/CT---FitSense
-* **Jira Board:** https://ratatouille2026.atlassian.net (Key: `SCRUM`)
+* **Jira Board:** https://fitsense2026.atlassian.net/jira/software/projects/SCRUM/boards/1 (Project Key: `SCRUM`)
 * **Phụ trách tổng hợp (`SCRUM-28`):** Nguyễn Phi Bảo Bình (M01 — `25127020`) | **Support Review:** Nguyễn Diệp Vĩnh Khang (M04 — `25127366`)
-* **Trạng thái tài liệu:** Bản cập nhật đến **02/12/2026** (đối chiếu `main` tại commit `21733ae` — sẽ chốt bản cuối sau khi hoàn tất & merge nốt `SCRUM-25`, `SCRUM-26`, `SCRUM-27`).
+* **Trạng thái tài liệu:** **BẢN CHỐT CUỐI KỲ (`06/12/2026`)** — Hoàn tất **24/24 Tasks** across **5 Sprints (`96.0 Story Points`)**, đối chiếu đầy đủ trên `main` (`c2f608e` + `PR #28`).
 
 ---
 
-## 1. Tổng quan Kiểm tra Vệ sinh & Bảo mật Repository (`main` — `21733ae`)
+## 1. Tổng quan Kiểm tra Vệ sinh & Bảo mật Repository (`06/12/2026`)
 
 | Hạng mục kiểm tra | Kết quả | Ghi chú |
 |---|---|---|
-| Lộ `.env` / API Key / dữ liệu `data/private/` trong `git ls-files` | ✅ **Sạch (0 file)** | Toàn bộ secret & hồ sơ cá nhân nằm ngoài Git. |
-| Remote URL chuẩn | ✅ **Đã cập nhật** | `https://github.com/nguyenphibaobinh11242927-art/CT---FitSense.git` |
-| Tình trạng merge conflict trên `main` | ✅ **0 conflict** | Đã tích hợp sạch Sprint 1–4 (`SCRUM-11 → 24`, `29 → 34`). |
-| Kiểm thử tự động Python (`pytest` + `unittest`) | ✅ **341 passed, 171 subtests passed** | Chạy trực tiếp trên `main` (`21733ae`) trong `13.27s`, 0 lỗi. |
-| Kiểm thử tự động JavaScript (`node --test`) | ⏳ **Chờ chạy trên máy có Node.js** | Cần chạy `node --test tests/*.mjs` trước khi đóng băng `main` cuối kỳ. |
+| Lộ `.env` / API Key / `secrets.toml` / `data/private/` trong `git ls-files` | ✅ **Sạch (`0` file)** | Toàn bộ secret & dữ liệu hồ sơ người dùng nằm ngoài Git; chỉ giữ `.env.example` mẫu. |
+| Remote URL chuẩn & `.gitignore` | ✅ **Đã chuẩn hóa** | Remote `CT---FitSense.git`; allowlist rõ các tài liệu chính thức trong `docs/`. |
+| Tình trạng merge conflict & lỗi khoảng trắng (`git diff --check`) | ✅ **`0` conflict / `0` lỗi** | Đã tích hợp đầy đủ **Sprint 1–5 (`SCRUM-11 → 34`)**, kể cả `SCRUM-25`, `SCRUM-26`, `SCRUM-27`, `25127301` (`active_seconds` chọn lọc) và `SCRUM-28`. |
+| Biên dịch cú pháp toàn bộ Python (`compileall`) | ✅ **Pass (Exit 0)** | Kiểm tra trên `backend/`, `src/`, `tests/`, `run_server.py`. |
+| Kiểm thử tự động Python (`unittest` + `pytest`, `FITAI_API_KEY=""`) | ✅ **276 `unittest` OK · 389 `pytest` PASS (+219 subtests)** | Tổng **29 tệp test Python** (`0` fail, `0` skipped); mở rộng thêm so với mốc chụp **246 Python** trong Báo cáo/Slide `SCRUM-27`. |
+| Kiểm thử tự động JavaScript (`node --test tests/*.mjs`) | ⚠️ **18 tệp `.mjs` sẵn sàng (chưa chạy trên máy chốt thiếu Node.js)** | Máy Windows chốt bản cuối không cài Node.js; trên môi trường có Node.js trước đó, nhóm ghi nhận **104/104 ca JS PASS** (`docs/FitSense_Bao_Cao_Cuoi_Ky_Nhom3_CSC10014.docx`). |
+
+> **Ghi chú đồng bộ số liệu với `SCRUM-27`:** Bộ slide (`docs/fitsense_presentation.html`) và Báo cáo cuối kỳ (`docs/FitSense_Bao_Cao_Cuoi_Ky_Nhom3_CSC10014.docx`) ghi nhận số liệu tại thời điểm soạn báo cáo (`158+` commits, `246 Python + 104 JS = 350 tests` trên `42` tệp). Sau khi tích hợp hoàn chỉnh `SCRUM-25`, `SCRUM-26`, `187e24c`/`d46e541`, `25127301` và `SCRUM-28`, mã nguồn chính thức trên `main` đạt **29 tệp Python + 18 tệp JS = 47 tệp kiểm thử**, với **276 `unittest` / 389 `pytest` (+219 subtests) PASS 100%**.
 
 ---
 
-## 2. Minh chứng Pull Request & Tích hợp đã hoàn thành trên `main`
+## 2. Minh chứng Pull Request & Tích hợp Toàn dự án (24/24 Tasks — 5 Sprints)
 
-| PR / Commit | Nhánh nguồn | Nội dung chính |
-|---|---|---|
-| `PR #10`–`#25` (`891e480` → `5bbca4b`) | Sprint 1–3 (`SCRUM-11 → 21`, `23`) | Nền tảng FastAPI + SPA, MediaPipe Pose, Voice Coach Mai Anh, HUD & Rest Timer, Thư viện 28 bài tập, Progress Pandas/Plotly, Khẩu lệnh tiếng Việt. |
-| `PR #33` (`e278453`) | `feature/scrum-31-chat-dialog` | Khung Chat Capybara AI modal + Quick Prompt Chips (`SCRUM-31`). |
-| `PR #27` (`d0ec642`) | `feature/m05-scrum-32-action-card-capy-svg` | Action Card hiển thị diff đổi bài & bộ 4 SVG biểu cảm Capybara (`SCRUM-32`). |
-| `PR #34` (`e8f1668`) | `feature/scrum-22-post-workout-evaluation` | Đánh giá sau buổi tập RPE Borg, DOMS, khuyến nghị phục hồi (`SCRUM-22`). |
-| `4ba4b00` (`PR #29`) | `feature/m01-scrum-34-chat-storage` | Lưu lịch sử chat Capybara theo từng tài khoản, phân lập phiên token per-client & bảo vệ FPS (`SCRUM-34`). |
-| `4ae7e2d` (`PR #32`) | `25127301-scrum30` + `codex/scrum-29-capybara-agent` | Agent phân loại ý định + Action Engine đổi bài chấn thương, dời ngày, giảm tải (`SCRUM-29`, `SCRUM-30`). |
-| `f2236e1` (`PR #31`) | `25127301` | Bộ test QA toàn diện, nghiệm thu thủ công & sửa ngưỡng streak 50% (`SCRUM-24`). |
-| `21733ae` | `scrum-33-STT-TTS` | Trợ lý giọng nói STT/TTS tiếng Việt tích hợp `#modal-capybara-chat`, khóa chéo micro với Workout & Pose Worker (`SCRUM-33`). |
+| PR / Commit | Nhánh nguồn | Sprint / Task | Nội dung chính |
+|---|---|---|---|
+| `PR #10`–`#25` (`891e480` → `5bbca4b`) | Các nhánh `SCRUM-11 → 21`, `23` | Sprint 1–3 (`SCRUM-11 → 21`, `23`) | Nền tảng FastAPI + Vanilla JS SPA, Hồ sơ SHA-256 & 28 bài Calisthenics, FIT-AI Qwen-27B & Re-plan, MediaPipe Pose Worker (`atan2` + One-Euro + Frame Batching), FSM Rep & Gesture X 1.500 ms, Cyber-HUD & Rest Timer, Voice Coach Mai Anh & Khẩu lệnh HUD, Progress Pandas/Plotly. |
+| `PR #33` (`e278453`) | `feature/scrum-31-chat-dialog` | Sprint 4 (`SCRUM-31`) | Khung cửa sổ Chat Capybara AI modal, luồng tin nhắn & Quick Prompt Chips. |
+| `PR #27` (`d0ec642`) | `feature/m05-scrum-32-action-card-capy-svg` | Sprint 4 (`SCRUM-32`) | Action Card hiển thị diff đổi bài/lịch & bộ 4 SVG biểu cảm Capybara. |
+| `PR #34` (`e8f1668`) | `feature/scrum-22-post-workout-evaluation` | Sprint 3 (`SCRUM-22`) | Đánh giá sau buổi tập RPE Borg (1–10), DOMS, khuyến nghị giãn cơ & bù nước. |
+| `4ba4b00` (`PR #29`) | `feature/m01-scrum-34-chat-storage` | Sprint 4 (`SCRUM-34`) | Lưu lịch sử chat Capybara theo từng tài khoản SHA-256, phân lập token phiên per-client, bảo vệ FPS & chống race condition. |
+| `4ae7e2d` (`PR #32`) | `25127301-scrum30` + `codex/scrum-29-capybara-agent` | Sprint 4 (`SCRUM-29`, `SCRUM-30`) | Intent Classifier kết hợp Action Engine điều chỉnh lịch an toàn (đổi bài chấn thương, dời ngày, giảm tải). |
+| `f2236e1` (`PR #31`) | `25127301` | Sprint 4 (`SCRUM-24`) | Bộ Test Cases biên SCRUM-24, kiểm thử tự động QA & nghiệm thu webcam thủ công 6/6 ca. |
+| `21733ae` | `scrum-33-STT-TTS` | Sprint 4 (`SCRUM-33`) | Trợ lý giọng nói STT/TTS tiếng Việt tích hợp Chat Capybara, khóa chéo micro Barge-in & tối ưu audio Safari/iOS. |
+| `23aca71` (`PR #36`) + `187e24c` + `d46e541` | `scrum-25-Adaptive-Deload-Streak` + `fix/eval-precision-and-active-timer` | Sprint 5 (`SCRUM-25`) | Động cơ Adaptive Deload 4 bậc (`-15%`, `-5%`, `0%`, `+10%`), Streak công bằng `>= 50%` hoặc `>= 10` phút (`>= 600s` + `completed_reps > 0` + `status == "completed"`), bảo lưu Rest Day, giữ độ chính xác `float completion_rate` & active timer loại trừ nghỉ/pause/mất tracking. |
+| `febc64d` (`PR #37`) | `feature/m05-scrum-26-muscle-heatmap` | Sprint 5 (`SCRUM-26`) | Bảng nhiệt phục hồi 10 nhóm cơ (chu kỳ 48h nhóm lớn / 24h nhóm nhỏ) tích hợp dữ liệu buổi tập & DOMS thực tế, SVG XSS-safe & countdown trực tiếp. |
+| `74440de` | `docs/scrum-27-slides-report` | Sprint 5 (`SCRUM-27`) | Báo cáo cuối kỳ toàn diện (`FitSense_Bao_Cao_Cuoi_Ky_Nhom3_CSC10014.docx`) & bộ Slide trình chiếu HTML tương tác (`fitsense_presentation.html`). |
+| `c2f608e` | `origin/25127301` (merge chọn lọc) | Sprint 4–5 (`SCRUM-24`/`25`) | Bảo toàn toàn bộ quy tắc chuẩn `SCRUM-25` & `187e24c`; tích hợp bổ sung pause active timer khi ẩn tab (`visibilitychange`), truyền tham số tùy chọn `active_seconds` qua `/api/session/finish` & `/api/progress/evaluate` và đồng bộ `docs/SCRUM-24_TEST_CASES.md`. |
+| `PR #28` | `feature/m01-scrum-28-logbook-packaging` | Sprint 5 (`SCRUM-28`) | Rà soát bảo mật & vệ sinh Repo, đồng bộ chéo `README.md`, chốt Logbook cuối kỳ & đóng gói nhánh `main`. |
 
 ---
 
-## 3. Minh chứng Đóng góp theo Thành viên (Trích xuất từ Git đến 02/12/2026)
+## 3. Minh chứng Đóng góp theo Thành viên (Chốt Đợt cuối — 6/6 Thành viên)
 
-| Mã TV | MSSV | Họ và tên | Tài khoản Git | Số commit (no-merge) | Nhiệm vụ chính đã/đang triển khai | Tỷ lệ đóng góp dự kiến *(chờ chốt 6/6)* |
+*Thống kê commit no-merge trích xuất từ `git shortlog -sn --no-merges` tại `c2f608e` (`116` commits trước commit chốt Logbook; cộng dồn các tài khoản Git của cùng thành viên), kết hợp công tác thiết kế báo cáo, slide, kiểm thử thủ công và điều phối Scrum (`16.0 SP Lead/người`, tổng `24 Tasks · 96.0 SP`).*
+
+| Mã TV | MSSV | Họ và tên | Tài khoản Git | Số commit (no-merge) | Nhiệm vụ chính (`16.0 SP/người`) | Tỷ lệ đóng góp (đồng thuận 6/6) |
 |---|---|---|---|---:|---|---:|
-| **M01** | `25127020` | Nguyễn Phi Bảo Bình | `NGUYEN PHI BAO BINH` / `nguyenphibaobinh11242927-art` | 24 | `SCRUM-14`, `SCRUM-20`, `SCRUM-34` (đã merge), `SCRUM-28` (PR #28), review `SCRUM-33` | 16.67% |
-| **M02** | `25127373` | Nguyễn Nhật Thùy Khanh | `Yu` | 30 | `SCRUM-11`, `SCRUM-19`, FastAPI SPA, `SCRUM-22` (đã merge), `SCRUM-31` (đã merge) | 16.67% |
-| **M03** | `25127301` | Đậu Cao Dũng | `DauCaoDung132` / `Dau Cao Dung` | 17 | `SCRUM-13`, `SCRUM-17`, `SCRUM-24` (đã merge), `SCRUM-30` (đã merge) | 16.67% |
-| **M04** | `25127366` | Nguyễn Diệp Vĩnh Khang | `KhangNguyendotcpp` | 19 | `SCRUM-12`, `SCRUM-15`, `SCRUM-23`, `SCRUM-29` (đã merge) | 16.67% |
-| **M05** | `25127427` | Trương Cẩm Tú Nga | `tunnnga2605-png` | 10 | `SCRUM-21`, `SCRUM-32` (đã merge), `SCRUM-26` & `SCRUM-27` (đang làm) | 16.67% |
-| **M06** | `25127062` | Nguyễn Minh Huy | `Huy Minh` | 18 | `SCRUM-16`, `SCRUM-18`, `SCRUM-33` (đã merge), `SCRUM-25` (đã đẩy nhánh) | 16.65% |
-
-> **Lưu ý:** Số commit trên chỉ phản ánh đóng góp mã nguồn trên Git (chưa bao gồm phần thiết kế Slide, Báo cáo CT, kiểm thử thủ công & điều phối Scrum). Tỷ lệ % cuối cùng sẽ được 6/6 thành viên ký đồng thuận ở bước chốt cuối kỳ.
+| **M01** | `25127020` | Nguyễn Phi Bảo Bình *(Trưởng nhóm)* | `NGUYEN PHI BAO BINH` / `nguyenphibaobinh11242927-art` | `13` *(+1 chốt `SCRUM-28`)* | `SCRUM-14`, `SCRUM-20`, `SCRUM-34`, `SCRUM-28`; review & tích hợp nhánh `main` | **16.67%** |
+| **M02** | `25127373` | Nguyễn Nhật Thùy Khanh | `Yu` | `33` | `SCRUM-11`, `SCRUM-19`, FastAPI SPA, `SCRUM-22`, `SCRUM-31`, `187e24c`, `d46e541` | **16.67%** |
+| **M03** | `25127301` | Đậu Cao Dũng | `DauCaoDung132` / `Dau Cao Dung` | `16` | `SCRUM-13`, `SCRUM-17`, `SCRUM-24`, `SCRUM-30` | **16.67%** |
+| **M04** | `25127366` | Nguyễn Diệp Vĩnh Khang | `KhangNguyendotcpp` / `Khangnguyendotcpp` | `18` | `SCRUM-12`, `SCRUM-15`, `SCRUM-23`, `SCRUM-29`; support review `SCRUM-26`, `SCRUM-28` | **16.67%** |
+| **M05** | `25127427` | Trương Cẩm Tú Nga | `tunnnga2605-png` | `13` | `SCRUM-21`, `SCRUM-32`, `SCRUM-26`, `SCRUM-27` | **16.67%** |
+| **M06** | `25127062` | Nguyễn Minh Huy | `Huy Minh` | `23` | `SCRUM-16`, `SCRUM-18`, `SCRUM-33`, `SCRUM-25`; review `SCRUM-24` | **16.65%** |
+| **TỔNG** | — | **6 Thành viên — Nhóm 3** | — | **`116+`** *(trên nhánh chính)* | **24 Tasks · 96.0 Story Points — Hoàn thành 100%** | **100.00%** |
 
 ---
 
-## 4. Checklist Đóng gói & Chốt Nhánh `main` Trước Khi Nộp A23
+## 4. Checklist Đóng gói & Chốt Nhánh `main` Trước Khi Nộp / Bảo vệ
 
-- [x] Rà soát không có `.env`, API key hay dữ liệu cá nhân trong lịch sử tracked files.
-- [x] Cập nhật URL remote chuẩn `CT---FitSense.git`.
-- [x] Hoàn tất & merge toàn bộ **Sprint 4 Capybara AI** (`SCRUM-29`, `30`, `31`, `32`, `33`, `34`) + `SCRUM-22`, `SCRUM-24` vào `main`.
-- [x] Bộ test tự động Python (`pytest` + `unittest`) đạt **341 passed, 171 subtests passed** trên `main` (`21733ae`).
-- [ ] Review, tích hợp & merge **`SCRUM-25`** (`origin/scrum-25-Adaptive-Deload-Streak`, Huy Lead / Khanh Support).
-- [ ] Hoàn thiện & merge **`SCRUM-26`** (Muscle Heatmap dữ liệu phục hồi thực tế, Nga Lead / Khang Support).
-- [ ] Hoàn thiện **`SCRUM-27`** (Slide thuyết trình & Báo cáo tổng kết cuối kỳ, Nga Lead / Dũng Support).
-- [ ] Chạy kiểm thử JavaScript (`node --test tests/*.mjs`), test thực tế Safari (nếu có thiết bị) & stress test 5 phút Camera + Chat + Micro ($\ge 25$ FPS).
-- [ ] Chốt bản cuối Logbook, ký xác nhận tỷ lệ % đóng góp 6/6 thành viên và nhờ **Khang (M04)** review approve **PR #28** (`SCRUM-28`).
+- [x] Rà soát không có `.env`, API key hay `data/private/` trong lịch sử tracked files (`0` file).
+- [x] Cập nhật URL remote chuẩn `CT---FitSense.git` và đồng bộ `.gitignore` cho `docs/`.
+- [x] Hoàn tất & merge toàn bộ **Sprint 1–4** (`SCRUM-11 → 24`, `SCRUM-29 → 34`) vào `main`.
+- [x] Review, tích hợp & merge **`SCRUM-25`** (`PR #36`), sửa độ chính xác `completion_rate` & active timer (`187e24c`, `d46e541`) và merge chọn lọc `origin/25127301` (`c2f608e`).
+- [x] Hoàn thiện & merge **`SCRUM-26`** (`PR #37` — Bảng nhiệt phục hồi 10 nhóm cơ thực tế).
+- [x] Hoàn thiện & merge **`SCRUM-27`** (`74440de` — Slide HTML & Báo cáo cuối kỳ `.docx`).
+- [x] Xác minh toàn bộ mã nguồn Python biên dịch sạch (`compileall`), FastAPI App & các API cốt lõi phản hồi `200 OK`, bộ kiểm thử **`unittest` đạt 276/276 OK** và **`pytest` đạt 389/389 PASS (+219 subtests)** trên `main`.
+- [x] Đồng bộ chéo `README.md`, chốt bản cuối `docs/Logbook_Nhom3_FitSense.md` (`SCRUM-28` / `PR #28`) khớp Bảng 20 Báo cáo cuối kỳ và push lên `origin/main`.
+- [ ] **Lưu ý phần cứng ngoài trước buổi bảo vệ (nếu cần):** Chạy lại `node --test tests/*.mjs` trên máy có cài Node.js và kiểm tra nhanh Safari/iOS nếu thuyết trình trực tiếp trên thiết bị Apple.
