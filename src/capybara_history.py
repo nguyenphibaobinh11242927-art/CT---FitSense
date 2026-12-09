@@ -95,6 +95,9 @@ def normalize_message(raw: Any) -> dict[str, Any] | None:
         action_card = raw.get("actionCard") if "actionCard" in raw else raw.get("action_card")
         entry["actionCard"] = action_card if isinstance(action_card, dict) else None
 
+        if raw.get("response_mode") in {"offline", "fit_ai"}:
+            entry["response_mode"] = raw["response_mode"]
+
         diff = raw.get("diff")
         if isinstance(diff, dict):
             entry["diff"] = diff
@@ -218,6 +221,7 @@ def append_chat_exchange(
         "intent": intent,
         "action": action,
         "actionCard": reply_payload.get("actionCard"),
+        "response_mode": reply_payload.get("response_mode"),
     }
     if isinstance(reply_payload.get("diff"), dict):
         assistant_entry["diff"] = reply_payload["diff"]

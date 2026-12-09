@@ -244,6 +244,14 @@ def generate_next_week_schedule(current_schedule: list[dict], week_number: int =
         raise ValueError("Kế hoạch tuần cần đủ 7 ngày.")
 
     updated = deepcopy(current_schedule)
+    for day in updated:
+        skipped = day.pop("temporary_capybara_skips", None)
+        if skipped:
+            for item in skipped["exercises"]:
+                day["exercises"].insert(item["position"], item["exercise"])
+            day["is_rest"] = False
+            if skipped.get("focus") is not None:
+                day["focus"] = skipped["focus"]
     is_even_week = (week_number % 2 == 0)
 
     # Tìm vị trí ngày tập Thân dưới (Lower) và Thân trên Đẩy (Push) trong lịch hiện tại

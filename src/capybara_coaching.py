@@ -1,0 +1,199 @@
+"""Build Capybara's schedule proposals and factual answers from FitSense data."""
+from copy import deepcopy
+from datetime import date, timedelta
+from itertools import combinations
+
+from src.adaptive_weekly_plan import DAYS, muscle_tags, recovery_warnings
+from src.capybara_actions import ActionError, validate_schedule
+from src.exercise_library import resolve_exercise
+from src.muscle_recovery import compute_muscle_recovery
+from src.progress_analytics import compute_streak, last_qualified_workout_date
+
+
+def _editable(day, index, first_index):
+    return index >= first_index and not (
+        day.get("is_completed") or day.get("workout_status") in {"completed", "in_progress", "abandoned"}
+    )
+
+
+def review_shoulder_workout(schedule, catalog, today):
+    index = today.weekday()
+    day = schedule[index]
+    if day.get("is_rest"):
+        return schedule, [], "Hôm nay là ngày nghỉ, nên lịch không có bài cần rà."
+    if not _editable(day, index, index):
+        return schedule, [], "Buổi hôm nay đã bắt đầu hoặc hoàn thành. Capy giữ nguyên buổi này."
+
+    updated = deepcopy(schedule)
+    changes = []
+    shoulder_exercises = []
+    unknown_exercises = []
+    kept_exercises = []
+    skipped = []
+    for position, exercise in enumerate(day["exercises"]):
+        name = exercise.get("name") or exercise.get("id") or "Bài chưa có tên"
+        entry = resolve_exercise(exercise.get("id") or name, catalog)
+        tagged = entry and "shoulders" in entry["primary_muscles"] + entry["secondary_muscles"]
+        inferred = not entry and "shoulder" in muscle_tags({"exercises": [exercise]})
+        if not entry and not inferred:
+            unknown_exercises.append(name)
+        if tagged or inferred:
+            shoulder_exercises.append(name)
+            skipped.append({"position": position, "exercise": exercise})
+            changes.append({"target_day": day["day"], "old_exercise": exercise, "new_exercise": None, "status": "skip_today"})
+        else:
+            kept_exercises.append(exercise)
+    if changes:
+        updated[index]["exercises"] = deepcopy(kept_exercises)
+        updated[index]["temporary_capybara_skips"] = {
+            "exercises": deepcopy(skipped), "focus": day.get("focus"),
+        }
+        if not kept_exercises:
+            updated[index]["is_rest"] = True
+            updated[index]["focus"] = "Nghỉ hôm nay"
+
+    summary = (
+        f"Buổi hôm nay có các bài dùng vai: {', '.join(shoulder_exercises)}. "
+        "Thư viện chưa có dữ liệu thay bài đủ tin cậy cho vai."
+        if shoulder_exercises else f"Capy chưa tìm thấy bài được gắn nhóm cơ vai trong buổi {day['day']}."
+    )
+    if unknown_exercises:
+        summary += f" Các bài chưa đủ dữ liệu để rà: {', '.join(unknown_exercises)}."
+    if changes:
+        summary += " Bạn có thể xem và xác nhận tạm bỏ các bài đã đánh dấu khỏi buổi hôm nay."
+        if not kept_exercises:
+            summary += " Nếu áp dụng, buổi hôm nay sẽ chuyển thành ngày nghỉ."
+    return updated, changes, summary
+
+
+def schedule_rest_days(schedule, count, keep_day, first_index, week_start, history):
+    validate_schedule(schedule)
+    updated = deepcopy(schedule)
+    editable = {i for i, day in enumerate(updated) if _editable(day, i, first_index)}
+    if keep_day is not None and keep_day not in DAYS:
+        raise ActionError("Ngày muốn giữ nghỉ không hợp lệ.")
+    keep_index = DAYS.index(keep_day) if keep_day else None
+
+    if keep_index is not None and not updated[keep_index].get("is_rest"):
+        if keep_index not in editable:
+            raise ActionError("Ngày nghỉ bạn chọn đã qua hoặc buổi tập đã bắt đầu. Hãy chọn ngày khác.")
+        spare = next((i for i in sorted(editable) if updated[i].get("is_rest")), None)
+        if spare is None:
+            raise ActionError("Lịch chưa có ngày trống để chuyển buổi của ngày bạn muốn nghỉ.")
+        workout = updated[keep_index]
+        updated[spare] = {**workout, "day": DAYS[spare]}
+        updated[keep_index] = _rest_day(DAYS[keep_index])
+
+    rest_indices = [i for i, day in enumerate(updated) if day.get("is_rest")]
+    if len(rest_indices) < count:
+        options = [i for i in sorted(editable, reverse=True) if not updated[i].get("is_rest")]
+        missing = count - len(rest_indices)
+        if len(options) < missing:
+            raise ActionError("Tuần này không còn đủ ngày có thể đổi. Bạn có muốn thử tuần sau không?")
+        for i in options[:missing]:
+            updated[i] = _rest_day(DAYS[i])
+    else:
+        to_open = len(rest_indices) - count
+        for destination in (i for i in rest_indices if i in editable and i != keep_index):
+            if to_open == 0:
+                break
+            if _split_workout(updated, destination, editable, week_start, history):
+                to_open -= 1
+
+    if sum(bool(day.get("is_rest")) for day in updated) != count:
+        raise ActionError("Capy chưa chia được buổi tập phù hợp với các ngày còn trống và thông tin hồi phục. Bạn có muốn chọn thêm ngày nghỉ hoặc thử tuần sau không?")
+    validate_schedule(updated)
+    return updated, [
+        {"target_day": before["day"], "old_day": before, "new_day": after}
+        for before, after in zip(schedule, updated)
+        if before != after
+    ]
+
+
+def _rest_day(day):
+    return {"day": day, "is_rest": True, "focus": "Nghỉ ngơi phục hồi", "exercises": []}
+
+
+def _split_workout(schedule, destination, editable, week_start, history):
+    best = None
+    for source in sorted(editable):
+        original = schedule[source]
+        exercises = original["exercises"]
+        if original.get("is_rest") or len(exercises) < 2 or any(ex.get("paused") for ex in exercises):
+            continue
+        for pos, exercise in enumerate(exercises):
+            receiving = {
+                "day": DAYS[destination], "is_rest": False, "focus": f"Tách từ {DAYS[source]}",
+                "exercises": [exercise],
+            }
+            remaining = {**original, "exercises": exercises[:pos] + exercises[pos + 1:]}
+            if recovery_warnings(receiving, week_start + timedelta(days=destination), history, schedule):
+                continue
+            if recovery_warnings(remaining, week_start + timedelta(days=source), history, schedule):
+                continue
+            trial = list(schedule)
+            trial[source], trial[destination] = remaining, receiving
+            # Prefer keeping groups apart on nearby days and leave prescriptions as written.
+            overlap = sum(
+                len(muscle_tags(trial[i]) & muscle_tags(trial[j])) * (3 - (j - i))
+                for i, j in combinations(range(7), 2)
+                if j - i < 3 and {source, destination} & {i, j}
+            )
+            key = (overlap, -abs(source - destination), source, pos)
+            if best is None or key < best[0]:
+                best = key, source, remaining, receiving
+    if best is None:
+        return False
+    _, source, remaining, receiving = best
+    schedule[source], schedule[destination] = remaining, receiving
+    return True
+
+
+def workout_brief(schedule, workouts, evaluations, catalog, today):
+    day = schedule[today.weekday()]
+    if day.get("is_rest"):
+        opening = f"Hôm nay ({day['day']}) là ngày nghỉ theo giáo án."
+    else:
+        names = [
+            str(exercise.get("name") or exercise.get("id") or "Bài tập")
+            + (" (tạm ngừng)" if exercise.get("paused") else "")
+            for exercise in day["exercises"]
+        ]
+        opening = f"Hôm nay ({day['day']}) trong lịch có: {', '.join(names) or 'chưa có bài tập'}."
+    if not (workouts or evaluations):
+        return f"{opening} Chưa có dữ liệu buổi tập để tính hồi phục."
+    recovery = compute_muscle_recovery(workouts, evaluations, catalog=catalog)
+    unfinished = [f"{row['short_name']} ({row['countdown_text'].lower()})" for row in recovery if row["remaining_seconds"] > 0]
+    return (
+        f"{opening} Heatmap đang ghi nhận còn hồi phục: {', '.join(unfinished)}."
+        if unfinished else f"{opening} Không còn đồng hồ hồi phục đang chạy trên Heatmap."
+    )
+
+
+def weekly_review(schedule, history, today):
+    monday = today - timedelta(days=today.weekday())
+    completed = sum(
+        _within_week(workout.get("actual_date"), monday, today)
+        and workout.get("status", "completed") == "completed"
+        for workout in history
+    )
+    streak = compute_streak(history, reference_date=today, weekly_schedule=schedule)
+    latest = last_qualified_workout_date(history, reference_date=today)
+    summary = (
+        f"Tuần này bạn đã hoàn thành {completed} buổi. "
+        f"Chuỗi hiện tại là {streak['current_streak_days']} ngày, dài nhất {streak['longest_streak_days']} ngày."
+    )
+    if not streak["current_streak_days"]:
+        if latest:
+            summary += f" Buổi gần nhất đủ điều kiện là {latest:%d/%m}. Lịch nghỉ được tính khi kiểm tra các ngày gián đoạn."
+        else:
+            summary += " Chưa có buổi nào đủ điều kiện ghi chuỗi."
+        summary += " Một buổi hoàn thành có rep được tính khi đạt ít nhất 50% hoặc đủ 10 phút vận động."
+    return summary
+
+
+def _within_week(value, monday, today):
+    try:
+        return monday <= date.fromisoformat(value) <= today
+    except (ValueError, TypeError):
+        return False

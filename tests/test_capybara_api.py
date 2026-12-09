@@ -1,12 +1,15 @@
+from copy import deepcopy
 from datetime import date, timedelta
+import json
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend import weekly_action_storage
 from backend.main import app
-from backend.routers import auth, capybara, planner
+from backend.routers import auth, capybara, planner, progress
 from src.adaptive_weekly_plan import DAYS
+from src import capybara_agent
 
 EMAIL_A = "a@example.test"
 EMAIL_B = "b@example.test"
@@ -30,6 +33,9 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(capybara, "date", TestDate)
     monkeypatch.delenv("FITAI_API_KEY", raising=False)
     monkeypatch.setattr(weekly_action_storage, "STORE", tmp_path)
+    monkeypatch.setattr(progress, "PROGRESS_STORE", tmp_path)
+    monkeypatch.setattr(capybara, "_PENDING_PLANS", {})
+    monkeypatch.setattr(capybara, "_REST_CONTEXT", {})
     monkeypatch.setattr(auth, "SESSION_TOKENS", {
         "token-a": {"user_email": EMAIL_A, "is_logged_in": True},
         "token-b": {"user_email": EMAIL_B, "is_logged_in": True},
@@ -47,8 +53,12 @@ def test_knee_swap_uses_real_chat_route(env):
     response = client.post(CHAT, headers=TOKEN_A, json={"message": "đau đầu gối"})
     assert response.status_code == 200
     reply = response.json()
-    assert reply["applied"] is True
+    assert reply["applied"] is False
     assert reply["diff"]["changes"][0]["new_exercise"]["id"] == "glute_bridge"
+    assert weekly_action_storage.read_plan(EMAIL_A) is None
+    accepted = confirm(client, reply)
+    assert accepted.status_code == 200
+    assert accepted.json()["applied"] is True
     assert weekly_action_storage.read_plan(EMAIL_A)[2]["exercises"][0]["id"] == "glute_bridge"
     assert plan[2]["exercises"][0]["id"] == "squat"
     assert history[0][0] == EMAIL_A
@@ -59,7 +69,8 @@ def test_move_is_visible_in_planner_and_isolated_by_request(env):
     client, plan, _history = env
     response = client.post(CHAT, headers=TOKEN_A, json={"message": "dời lịch thứ 4 sang thứ 5"})
     assert response.status_code == 200
-    assert response.json()["applied"] is True
+    assert response.json()["applied"] is False
+    assert confirm(client, response.json()).json()["applied"] is True
     schedule_a = client.get("/api/planner/week", headers=TOKEN_A).json()["schedule"]
     schedule_b = client.get("/api/planner/week", headers=TOKEN_B).json()["schedule"]
     assert schedule_a[2]["is_rest"] is True
@@ -72,8 +83,9 @@ def test_move_is_visible_in_planner_and_isolated_by_request(env):
 def test_deload_once(env):
     client, _plan, _history = env
     first = client.post(CHAT, headers=TOKEN_A, json={"message": "giảm tải 30%"})
+    assert first.json()["applied"] is False
+    assert confirm(client, first.json()).json()["applied"] is True
     second = client.post(CHAT, headers=TOKEN_A, json={"message": "giảm tải 30%"})
-    assert first.json()["applied"] is True
     assert second.json()["applied"] is False
     assert weekly_action_storage.read_plan(EMAIL_A)[2]["exercises"][0]["reps"] == 7
 
@@ -125,7 +137,8 @@ def test_failed_write_keeps_the_last_plan(env, monkeypatch):
     monkeypatch.setattr(weekly_action_storage, "save_plan", fail_write)
     response = client.post(CHAT, headers=TOKEN_A, json={"message": "dời lịch thứ 4 sang thứ 5"})
     assert response.status_code == 200
-    assert response.json()["applied"] is False
+    assert response.json()["preview"]
+    assert confirm(client, response.json()).status_code == 503
     assert planner.get_user_schedule(EMAIL_A) == plan
     assert weekly_action_storage.read_plan(EMAIL_A) == plan
 
@@ -139,3 +152,125 @@ def test_single_chat_route(env):
         route.endpoint for route in capybara.router.routes
         if route.path == CHAT and "POST" in route.methods
     ] == [capybara.chat_with_capybara]
+
+
+def confirm(client, reply, headers=TOKEN_A, apply=True):
+    return client.post(CHAT + "/confirm", headers=headers, json={
+        "draft_id": reply["preview"]["id"], "apply": apply,
+    })
+
+
+def test_shoulder_message_previews_today_and_keeps_unrelated_exercises(env):
+    client, plan, _history = env
+    plan[2]["exercises"].insert(0, {"id": "push_up", "name": "Hít đất", "sets": 3, "reps": 10})
+    message = "nay tôi bị đau vai, có thể đổi tất cả các bài tập hôm nay liên quan tới vai thành các bài khác không"
+    reply = client.post(CHAT, headers=TOKEN_A, json={"message": message}).json()
+    assert reply["skill"] == "shoulder_today"
+    assert "Hít đất" in reply["preview"]["changes"][0]
+    assert [entry["id"] for entry in plan[2]["exercises"]] == ["push_up", "squat"]
+    assert confirm(client, reply).json()["applied"] is True
+    updated = planner.get_user_schedule(EMAIL_A)
+    assert [entry["id"] for entry in updated[2]["exercises"]] == ["squat"]
+    next_template = capybara.generate_next_week_schedule(updated)
+    assert sorted(ex["id"] for day in next_template for ex in day["exercises"]) == ["push_up", "squat"]
+
+
+def test_rest_days_follow_up_and_week_specific_storage(env, monkeypatch):
+    client, _plan, _history = env
+    planner.USER_SCHEDULES[EMAIL_A] = deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)
+    before = deepcopy(planner.USER_SCHEDULES[EMAIL_A])
+    assert sum(day["is_rest"] for day in before) == 3
+    message = "tôi thấy 1 tuần nghỉ 3 ngày là nhiều, tôi cập nhật lại lịch sao cho 1 tuần nghỉ 1 ngày thôi"
+    first = client.post(CHAT, headers=TOKEN_A, json={"message": message}).json()
+    assert first["params"]["rest_days"] == 1
+    assert "tuần này hay tuần sau" in first["reply"]
+    assert first["preview"] is None
+
+    isolated = client.post(CHAT, headers=TOKEN_B, json={"message": "Tuần sau"}).json()
+    assert isolated["skill"] is None
+    second = client.post(CHAT, headers=TOKEN_A, json={"message": "Tuần sau"}).json()
+    assert "giữ ngày nào" in second["reply"]
+    proposal = client.post(CHAT, headers=TOKEN_A, json={"message": "Chủ Nhật nhé"}).json()
+    assert proposal["preview"] is not None, proposal
+    assert proposal["applied"] is False
+    assert planner.USER_SCHEDULES[EMAIL_A] == before
+    assert weekly_action_storage.read_plan(EMAIL_A) is None
+    assert confirm(client, proposal).json()["applied"] is True
+    assert confirm(client, proposal).status_code == 409
+    assert weekly_action_storage.read_plan(EMAIL_A) is None
+    next_plan = weekly_action_storage.read_plan(EMAIL_A, date.today() + timedelta(days=7))
+    assert [day["day"] for day in next_plan if day["is_rest"]] == ["Chủ Nhật"]
+    assert sorted(ex["name"] for day in next_plan for ex in day["exercises"]) == sorted(
+        ex["name"] for day in before for ex in day["exercises"]
+    )
+
+
+    class FollowingWeek(date):
+        @classmethod
+        def today(cls):
+            return date.today() + timedelta(days=7)
+
+    monkeypatch.setattr(weekly_action_storage, "date", FollowingWeek)
+    assert planner.get_user_schedule(EMAIL_A) == next_plan
+
+def test_user_cannot_apply_another_accounts_or_stale_draft(env):
+    client, plan, _history = env
+    message = "dời lịch thứ 4 sang thứ 5"
+    reply = client.post(CHAT, headers=TOKEN_A, json={"message": message}).json()
+    assert confirm(client, reply, headers=TOKEN_B).status_code == 409
+    plan[2]["exercises"][0]["reps"] = 99
+    assert confirm(client, reply).status_code == 409
+    assert weekly_action_storage.read_plan(EMAIL_A) is None
+
+
+def test_cancel_discards_draft_without_writing(env):
+    client, _plan, _history = env
+    reply = client.post(CHAT, headers=TOKEN_A, json={"message": "dời lịch thứ 4 sang thứ 5"}).json()
+    assert confirm(client, reply, apply=False).json()["applied"] is False
+    assert confirm(client, reply).status_code == 409
+    assert weekly_action_storage.read_plan(EMAIL_A) is None
+
+
+def test_brief_and_weekly_review_use_auth_account_data(env):
+    client, _plan, _history = env
+    today = capybara.date.today()
+    progress._progress_path(EMAIL_A).write_text(json.dumps({
+        "workout_history": [{
+            "exercise_id": "squat", "reps": 20, "status": "completed",
+            "actual_date": today.isoformat(), "duration_sec": 120, "completion_rate": 90,
+        }],
+    }), encoding="utf-8")
+    for headers, count in [(TOKEN_A, 1), (TOKEN_B, 0)]:
+        reply = client.post(CHAT, headers=headers, json={"message": "Tuần này mình tập được mấy buổi?"}).json()
+        assert reply["skill"] == "weekly_review"
+        assert f"hoàn thành {count} buổi" in reply["reply"]
+    reply = client.post(CHAT, headers=TOKEN_A, json={"message": "Hôm nay tập gì? Nhóm cơ nào còn hồi phục?"}).json()
+    assert reply["skill"] == "workout_brief"
+    assert "Squat" in reply["reply"]
+    assert "Đùi trước" in reply["reply"]
+
+
+def test_fit_ai_can_route_an_unrecognized_request_to_a_draft(env, monkeypatch):
+    client, _plan, _history = env
+    planner.USER_SCHEDULES[EMAIL_A] = deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)
+    calls = []
+
+    def complete(prompt, **kwargs):
+        calls.append(prompt)
+        return json.dumps({
+            "intent": "RESCHEDULE_DELOAD",
+            "reply": "Đã hiểu",
+            "skill": "rest_days",
+            "params": {"rest_days": 1, "week": "next", "rest_day": "Chủ Nhật"},
+        })
+
+    monkeypatch.setenv("FITAI_API_KEY", "test-only")
+    monkeypatch.setattr(capybara_agent, "complete_with_school_ai", complete)
+    response = client.post(CHAT, headers=TOKEN_A, json={"message": "Sắp lại giáo án giúp mình"})
+    assert response.status_code == 200
+    reply = response.json()
+    assert calls == ["Sắp lại giáo án giúp mình"]
+    assert reply["response_mode"] == "fit_ai"
+    assert reply["preview"]
+    assert reply["applied"] is False
+    assert weekly_action_storage.read_plan(EMAIL_A, date.today() + timedelta(days=7)) is None

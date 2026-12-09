@@ -212,16 +212,23 @@ DEFAULT_WEEKLY_SCHEDULE = [
 # Per-user active weekly schedule storage
 USER_SCHEDULES: dict[str, list[dict[str, Any]]] = {}
 USER_WEEK_NUMBERS: dict[str, int] = {}
+_LOADED_PLAN_WEEKS: dict[str, str] = {}
 
 
 @action_storage.synchronized_plan
 def get_user_schedule(email: str) -> list[dict[str, Any]]:
-    if email not in USER_SCHEDULES:
+    week = action_storage.plan_path(email).stem
+    previous = _LOADED_PLAN_WEEKS.get(email)
+    if email not in USER_SCHEDULES or (previous is not None and previous != week):
         try:
             stored = action_storage.read_plan(email) if email != "guest" else None
         except (OSError, ValueError) as exc:
             raise HTTPException(500, "Không thể đọc lịch tuần đã lưu.") from exc
-        USER_SCHEDULES[email] = stored if stored is not None else deepcopy(DEFAULT_WEEKLY_SCHEDULE)
+        if stored is not None:
+            USER_SCHEDULES[email] = stored
+        elif email not in USER_SCHEDULES:
+            USER_SCHEDULES[email] = deepcopy(DEFAULT_WEEKLY_SCHEDULE)
+    _LOADED_PLAN_WEEKS[email] = week
     return USER_SCHEDULES[email]
 
 

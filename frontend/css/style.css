@@ -3632,3 +3632,9 @@ input[type="file"]::file-selector-button:hover {
     padding: 0.85rem;
   }
 }
+.capy-plan-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}

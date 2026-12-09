@@ -297,6 +297,13 @@ export const API = {
       expectedUser,
       signal,
     }),
+    confirmPlan: (draftId, apply, { sessionToken, expectedUser, signal } = {}) => request("/api/capybara/chat/confirm", {
+      method: "POST",
+      body: JSON.stringify({ draft_id: draftId, apply }),
+      sessionToken,
+      expectedUser,
+      signal,
+    }),
     getHistory: ({ sessionToken, expectedUser, signal } = {}) => request("/api/capybara/history", {
       sessionToken,
       expectedUser,

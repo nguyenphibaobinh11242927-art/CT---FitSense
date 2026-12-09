@@ -69,6 +69,8 @@ export const CapybaraChat = {
   audioCtx: null,
   isOpen: false,
   isLoading: false,
+  pendingPlan: null,
+  isConfirmingPlan: false,
   messages: [],
   chips: [...DEFAULT_CHIPS],
   activeUserKey: null,
@@ -170,7 +172,11 @@ export const CapybaraChat = {
     const nextToken = nextKey ? (API.auth.getSessionToken?.() || null) : null;
     const userChanged = nextKey !== this.activeUserKey || nextToken !== this.activeSessionToken;
     CapybaraStorage.cancelPendingSync();
-    if (userChanged) this._syncVersion += 1;
+    if (userChanged) {
+      this._syncVersion += 1;
+      this.pendingPlan = null;
+      this.isConfirmingPlan = false;
+    }
     const version = this._syncVersion;
     this.setSyncWarning(null);
 
@@ -527,6 +533,8 @@ export const CapybaraChat = {
   },
 
   async clearHistory() {
+    if (this.isConfirmingPlan) return;
+    this.pendingPlan = null;
     CapybaraStorage.cancelPendingSync();
     const userKeySnapshot = this.activeUserKey;
     const tokenSnapshot = this.activeSessionToken || API.auth.getSessionToken?.() || null;
@@ -723,7 +731,8 @@ export const CapybaraChat = {
 
       const timeEl = document.createElement("div");
       timeEl.className = "capy-msg-time";
-      timeEl.textContent = msg.time || "";
+      timeEl.textContent = [msg.time, msg.response_mode === "offline" ? "Chế độ cơ bản" : ""]
+        .filter(Boolean).join(" · ");
       bubble.appendChild(timeEl);
 
       row.appendChild(avatarBox);
@@ -731,7 +740,78 @@ export const CapybaraChat = {
       fragment.appendChild(row);
     });
 
+    if (this.pendingPlan) fragment.appendChild(this.renderPlanPreview());
     this.messagesContainer.appendChild(fragment);
+  },
+
+  renderPlanPreview() {
+    const section = document.createElement("section");
+    section.className = "capy-msg-bubble";
+    section.setAttribute("aria-label", "Xem trước thay đổi lịch");
+    const heading = document.createElement("strong");
+    heading.textContent = "Xem trước thay đổi lịch";
+    section.appendChild(heading);
+    const list = document.createElement("ul");
+    for (const change of this.pendingPlan.changes) {
+      const item = document.createElement("li");
+      item.textContent = change;
+      list.appendChild(item);
+    }
+    section.appendChild(list);
+
+    const actions = document.createElement("div");
+    actions.className = "capy-plan-actions";
+    for (const [label, apply] of [["Áp dụng", true], ["Bỏ qua", false]]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = apply ? "btn btn-primary btn-sm" : "btn btn-outline btn-sm";
+      button.textContent = label;
+      button.disabled = this.isConfirmingPlan;
+      button.addEventListener("click", () => void this.decidePlan(apply));
+      actions.appendChild(button);
+    }
+    section.appendChild(actions);
+    return section;
+  },
+
+  async decidePlan(apply) {
+    if (!this.pendingPlan || this.isConfirmingPlan || this.isLoading) return;
+    const {id} = this.pendingPlan;
+    const sessionToken = this.activeSessionToken;
+    const expectedUser = this.activeUserKey;
+    const version = this._syncVersion;
+    if (!this._isSessionStillBound(expectedUser, sessionToken, version)) return;
+
+    this.isConfirmingPlan = true;
+    this.renderMessages();
+    try {
+      const result = await API.capybara.confirmPlan(id, apply, {sessionToken, expectedUser});
+      if (!this._isSessionStillBound(expectedUser, sessionToken, version)) return;
+      this.pendingPlan = null;
+      const actionCard = normalizeActionCard(result);
+      this.messages.push(
+        {role: "user", content: apply ? "Áp dụng đề xuất" : "Bỏ qua đề xuất", time: this.getCurrentTime()},
+        {role: "assistant", content: result.reply, time: this.getCurrentTime(), actionCard},
+      );
+      if (result.applied) {
+        document.dispatchEvent(new Event("capy:plan-updated"));
+        this.playSuccessChime();
+      }
+      this.saveMessages(Boolean(actionCard && result.persisted));
+      if (!result.persisted) this.setSyncWarning(result.persistence_error || "Lịch sử chỉ được lưu trên trình duyệt.");
+    } catch (error) {
+      if (!this._isSessionStillBound(expectedUser, sessionToken, version)) return;
+      if (error.status === 409) this.pendingPlan = null;
+      const message = error.message || "Capy chưa xử lý được bản xem trước.";
+      this.setSyncWarning(message);
+      Toast.warning(message);
+    } finally {
+      if (this._isSessionStillBound(expectedUser, sessionToken, version)) {
+        this.isConfirmingPlan = false;
+        this.renderMessages();
+        this.scrollToBottom();
+      }
+    }
   },
 
   showTypingIndicator() {
@@ -783,7 +863,7 @@ export const CapybaraChat = {
 
   handleFormSubmit() {
     const text = this.input?.value.trim();
-    if (!text || this.isLoading) return;
+    if (!text || this.isLoading || this.isConfirmingPlan) return;
     this.input.value = "";
     this.sendMessage(text);
   },
@@ -926,7 +1006,8 @@ export const CapybaraChat = {
 
   async sendMessage(rawText, { fromVoice = false } = {}) {
     const text = String(rawText || "").trim().slice(0, 1000);
-    if (!text || this.isLoading) return;
+    if (!text || this.isLoading || this.isConfirmingPlan) return;
+    this.pendingPlan = null;
     this.voiceAssistant?.unlockAudio();
     if (!fromVoice) this.stopVoice();
 
@@ -962,6 +1043,9 @@ export const CapybaraChat = {
       }
 
       const actionCard = normalizeActionCard(res);
+      this.pendingPlan = userKeySnapshot && res?.preview?.id && Array.isArray(res.preview.changes)
+        ? res.preview
+        : null;
       if (res?.applied === true) document.dispatchEvent(new Event("capy:plan-updated"));
       const mood = resolveCapyMood({
         mood: res?.mood ?? res?.emotion,
@@ -977,6 +1061,7 @@ export const CapybaraChat = {
         time: this.getCurrentTime(),
         mood,
         emotion: mood,
+        response_mode: res?.response_mode,
         actionCard,
       });
       void this.speakReply(res?.reply || "Capybara nghe bạn rồi!");
