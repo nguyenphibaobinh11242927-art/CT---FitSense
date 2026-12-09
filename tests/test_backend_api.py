@@ -1333,16 +1333,28 @@ def test_session_finish_records_multi_exercise_breakdown_for_evaluation_and_heat
         assert "exercises" not in z_fin.json()["record"]
 
 
-def test_auth_config_exposes_is_default_client_id(monkeypatch):
+def test_auth_config_exposes_is_default_client_id(monkeypatch, tmp_path):
     from backend.main import app
 
+    monkeypatch.setattr(auth, "OAUTH_CONFIG_FILE", tmp_path / "missing_oauth.json")
     monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
     client = TestClient(app)
     res = client.get("/api/auth/config")
     assert res.status_code == 200
     body = res.json()
     assert body["google_auth_enabled"] is True
-    assert "is_default_client_id" in body
+    assert body["is_default_client_id"] is True
+
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", auth.DEFAULT_GOOGLE_CLIENT_ID)
+    res_default = client.get("/api/auth/config")
+    assert res_default.status_code == 200
+    assert res_default.json()["is_default_client_id"] is True
+
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "999999-custom.apps.googleusercontent.com")
+    res_custom = client.get("/api/auth/config")
+    assert res_custom.status_code == 200
+    assert res_custom.json()["is_default_client_id"] is False
+    assert res_custom.json()["google_client_id"] == "999999-custom.apps.googleusercontent.com"
 
 
 def test_frontend_css_has_no_undefined_variables():
@@ -1472,6 +1484,33 @@ def test_profile_dir_patch_and_dotenv_setdefault(tmp_path, monkeypatch):
     _load_dotenv(env_file)
     assert os.environ["FITAI_API_KEY"] == ""
     assert os.environ["TEST_DOTENV_ONLY"] == "hello"
+
+
+def test_auth_switch_local_google_avatar_and_focus_ring_regressions():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1] / "frontend"
+    app_js = (root / "js" / "app.js").read_text(encoding="utf-8")
+    css = (root / "css" / "style.css").read_text(encoding="utf-8")
+
+    # A2-04: account switch resets all cached SPA views and forces active view refresh
+    for view_name in ("DashboardView", "PlannerView", "LibraryView", "ProgressView", "ProfileView"):
+        assert f"{view_name}.resetState();" in app_js
+    for view_file in ("dashboard.js", "planner.js", "library.js", "profile.js", "progress.js"):
+        view_src = (root / "js" / "views" / view_file).read_text(encoding="utf-8")
+        assert "resetState()" in view_src, f"Missing resetState() in {view_file}"
+    assert "this.resetUserViewCaches();" in app_js
+    assert 'this.switchView(VIEWS[initialHash] ? initialHash : "dashboard", true, true)' in app_js
+
+    # A2-05: localhost chooser gating + onboarding avatar fallback
+    assert "!this.useLocalGoogleChooser && this.googleClientId && window.google?.accounts?.oauth2" in app_js
+    assert "_renderAvatarNode" in app_js
+    assert 'img.addEventListener("error"' in app_js
+    assert "onboardAvatar" in app_js
+
+    # S1-06: accessible focus-visible ring not suppressed globally by outline: none !important
+    assert "button:focus-visible" in css
+    assert "outline: none !important;" not in css
 
 
 if __name__ == "__main__":

@@ -8,6 +8,12 @@ import { Toast } from "../components/toast.js?v=3.0.0";
 export const ProfileView = {
   profileData: null,
 
+  resetState() {
+    this.profileData = null;
+    const container = document.getElementById("view-profile");
+    if (container) container.innerHTML = "";
+  },
+
   async render(forceRefresh = false) {
     const container = document.getElementById("view-profile");
     if (!container) return;

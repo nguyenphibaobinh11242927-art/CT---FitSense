@@ -347,6 +347,14 @@ export const PlannerView = {
     `;
   },
 
+  resetState() {
+    this.scheduleData = null;
+    this.catalog = [];
+    this.activeDayIndex = 0;
+    const container = document.getElementById("view-planner");
+    if (container) container.innerHTML = "";
+  },
+
   async render(forceRefresh = false) {
     const container = document.getElementById("view-planner");
     if (!container) return;

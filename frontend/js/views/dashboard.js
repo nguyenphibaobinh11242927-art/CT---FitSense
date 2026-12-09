@@ -16,6 +16,12 @@ function escapeHtml(str) {
 export const DashboardView = {
   lastRenderTime: 0,
 
+  resetState() {
+    this.lastRenderTime = 0;
+    const container = document.getElementById("view-dashboard");
+    if (container) container.innerHTML = "";
+  },
+
   async render(forceRefresh = false) {
     const container = document.getElementById("view-dashboard");
     if (!container) return;

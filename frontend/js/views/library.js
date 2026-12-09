@@ -18,6 +18,13 @@ export const LibraryView = {
   },
   debounceTimer: null,
 
+  resetState() {
+    this.catalog = [];
+    this.meta = null;
+    const container = document.getElementById("view-library");
+    if (container) container.innerHTML = "";
+  },
+
   async render(forceRefresh = false) {
     const container = document.getElementById("view-library");
     if (!container) return;

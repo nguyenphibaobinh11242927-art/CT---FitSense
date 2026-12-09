@@ -10,12 +10,12 @@ import { Capybara } from "./components/capybara.js?v=3.0.4";
 import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.3";
 import { SpaceBg } from "./components/space-bg.js?v=3.1.0";
 
-import { DashboardView } from "./views/dashboard.js?v=3.0.2";
-import { PlannerView } from "./views/planner.js?v=3.0.6";
-import { LibraryView } from "./views/library.js?v=3.0.4";
+import { DashboardView } from "./views/dashboard.js?v=3.0.3";
+import { PlannerView } from "./views/planner.js?v=3.0.7";
+import { LibraryView } from "./views/library.js?v=3.0.5";
 import { WorkoutView } from "./views/workout.js?v=3.0.9";
 import { ProgressView } from "./views/progress.js?v=3.0.5";
-import { ProfileView } from "./views/profile.js?v=3.0.4";
+import { ProfileView } from "./views/profile.js?v=3.0.5";
 
 const VIEWS = {
   dashboard: DashboardView,
@@ -30,6 +30,52 @@ class FitSenseApp {
   constructor() {
     this.currentView = "dashboard";
     this.pendingGoogleUser = null;
+    this._activeUserEmail = null;
+    this._capybaraInitialized = false;
+    this.useLocalGoogleChooser = this._isLocalDevHost();
+  }
+
+  _isLocalDevHost() {
+    return ["localhost", "127.0.0.1", "0.0.0.0"].includes(window.location.hostname);
+  }
+
+  _normalizeAvatarUrl(url) {
+    const trimmed = typeof url === "string" ? url.trim() : "";
+    return /^https?:\/\//i.test(trimmed) ? trimmed : null;
+  }
+
+  _setAvatarFallback(container, initial, fontSize = "1.05rem") {
+    if (!container) return;
+    container.replaceChildren();
+    const span = document.createElement("span");
+    span.style.cssText = `font-weight: 700; font-size: ${fontSize}; color: #ffffff;`;
+    span.textContent = initial;
+    container.appendChild(span);
+  }
+
+  _renderAvatarNode(container, url, nameOrEmail, fontSize = "1.05rem") {
+    if (!container) return;
+    const initial = (String(nameOrEmail || "G").trim().charAt(0) || "G").toUpperCase();
+    const safeUrl = this._normalizeAvatarUrl(url);
+    container.style.overflow = "hidden";
+    if (!safeUrl) {
+      this._setAvatarFallback(container, initial, fontSize);
+      return;
+    }
+    const img = document.createElement("img");
+    img.src = safeUrl;
+    img.alt = "";
+    img.style.cssText = "width: 100%; height: 100%; object-fit: cover; border-radius: 50%;";
+    img.addEventListener("error", () => this._setAvatarFallback(container, initial, fontSize), { once: true });
+    container.replaceChildren(img);
+  }
+
+  resetUserViewCaches() {
+    DashboardView.resetState();
+    PlannerView.resetState();
+    LibraryView.resetState();
+    ProgressView.resetState();
+    ProfileView.resetState();
   }
 
   async init() {
@@ -97,7 +143,7 @@ class FitSenseApp {
 
   showAuthGate() {
     this._activeUserEmail = null;
-    ProgressView.resetState();
+    this.resetUserViewCaches();
     Store.set("user", null);
     CapybaraChat.setActiveUser(null);
     const gate = document.getElementById("auth-gate-screen");
@@ -109,7 +155,7 @@ class FitSenseApp {
   async showApp(user) {
     const nextEmail = user?.email || null;
     if (this._activeUserEmail !== nextEmail) {
-      ProgressView.resetState();
+      this.resetUserViewCaches();
       this._activeUserEmail = nextEmail;
     }
     Store.set("user", user);
@@ -122,15 +168,20 @@ class FitSenseApp {
     // Check API Health
     await this.checkSystemHealth();
 
-    // Initialize Capybara Mascot
-    await Capybara.init();
+    // Initialize or refresh Capybara Mascot without binding duplicate listeners
+    if (!this._capybaraInitialized) {
+      this._capybaraInitialized = true;
+      await Capybara.init();
+    } else {
+      await Capybara.refresh();
+    }
 
     // Load initial user state into Header
     await this.loadUserProfileHeader();
 
-    // Route based on URL hash or default to dashboard
+    // Route based on URL hash or default to dashboard (force refresh on login/account switch)
     const initialHash = window.location.hash.replace("#", "") || "dashboard";
-    await this.switchView(VIEWS[initialHash] ? initialHash : "dashboard");
+    await this.switchView(VIEWS[initialHash] ? initialHash : "dashboard", true, true);
 
     // Check and show daily welcome popup
     await this.checkAndShowDailyWelcome();
@@ -561,10 +612,10 @@ class FitSenseApp {
       }
     });
 
-    // Google Sign-In Buttons -> Open Official Google Account Chooser
+    // Google Sign-In Buttons -> Local Account Chooser on dev host unless custom Client ID configured
     const openGoogleChooser = () => {
-      // If official Google Client ID is configured and Google GIS OAuth2 is loaded, trigger real Google OAuth popup!
-      if (this.googleClientId && window.google?.accounts?.oauth2) {
+      // Trigger real Google OAuth popup only when NOT in local chooser mode and custom/non-local GIS is configured
+      if (!this.useLocalGoogleChooser && this.googleClientId && window.google?.accounts?.oauth2) {
         if (!this.googleTokenClient) {
           this.setupGoogleTokenClient(this.googleClientId);
         }
@@ -600,6 +651,7 @@ class FitSenseApp {
           await API.auth.saveConfig(cid);
         } catch {}
         this.googleClientId = cid;
+        this.useLocalGoogleChooser = false;
         this._gsiInitialized = false;
         if (statusEl) {
           statusEl.innerHTML = `<span style="color: #137333; font-weight: 600;">🟢 Đã lưu và kích hoạt Google Client ID!</span>`;
@@ -614,6 +666,7 @@ class FitSenseApp {
         } catch {}
         this.googleClientId = "";
         this.googleTokenClient = null;
+        this.useLocalGoogleChooser = this._isLocalDevHost();
         this._gsiInitialized = false;
         if (statusEl) {
           statusEl.innerHTML = `<span style="color: #5f6368;">Đã xóa Client ID cá nhân.</span>`;
@@ -761,16 +814,14 @@ class FitSenseApp {
         const initial = (acc.name || acc.email).charAt(0).toUpperCase();
         // Distinct avatar colors matching Image 2
         const avatarBg = idx === 0 ? "#0284c7" : "#0d9488";
-        const avatarContent = acc.avatar_url
-          ? `<img src="${acc.avatar_url}" style="width: 100%; height: 100%; object-fit: cover; border-radius: 50%;" />`
-          : `<span style="font-weight: 700; font-size: 1.05rem; color: #ffffff;">${initial}</span>`;
+        const safeAvatar = this._normalizeAvatarUrl(acc.avatar_url);
 
         const hasCustomName = acc.name && acc.name.toLowerCase() !== acc.email.split("@")[0].toLowerCase();
 
         return `
-          <div class="google-acc-row" data-email="${acc.email}" data-name="${acc.name || ""}" data-avatar="${acc.avatar_url || ""}" style="display: flex; align-items: center; padding: 14px 10px; cursor: pointer; border-bottom: 1px solid #e0e0e0; transition: background 0.15s; border-radius: 4px;">
-            <div style="width: 36px; height: 36px; min-width: 36px; border-radius: 50%; background: ${avatarBg}; display: flex; align-items: center; justify-content: center; margin-right: 14px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.12);">
-              ${avatarContent}
+          <div class="google-acc-row" data-acc-idx="${idx}" data-email="${acc.email}" data-name="${acc.name || ""}" data-avatar="${safeAvatar || ""}" style="display: flex; align-items: center; padding: 14px 10px; cursor: pointer; border-bottom: 1px solid #e0e0e0; transition: background 0.15s; border-radius: 4px;">
+            <div class="google-acc-avatar-slot" style="width: 36px; height: 36px; min-width: 36px; border-radius: 50%; background: ${avatarBg}; display: flex; align-items: center; justify-content: center; margin-right: 14px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.12);">
+              <span style="font-weight: 700; font-size: 1.05rem; color: #ffffff;">${initial}</span>
             </div>
             <div style="flex: 1; text-align: left; overflow: hidden;">
               ${hasCustomName ? `
@@ -801,6 +852,12 @@ class FitSenseApp {
     container.innerHTML = rowsHtml + useAnotherHtml;
 
     container.querySelectorAll(".google-acc-row").forEach((row) => {
+      const idx = Number(row.getAttribute("data-acc-idx"));
+      const acc = accounts[idx];
+      const slot = row.querySelector(".google-acc-avatar-slot");
+      if (acc && slot) {
+        this._renderAvatarNode(slot, acc.avatar_url, acc.name || acc.email, "1.05rem");
+      }
       row.addEventListener("mouseenter", () => (row.style.background = "#f8f9fa"));
       row.addEventListener("mouseleave", () => (row.style.background = "transparent"));
       row.addEventListener("click", () => {
@@ -895,8 +952,9 @@ class FitSenseApp {
         clientId = localStorage.getItem("fitsense_google_client_id") || "211629740739-utd4fhgshgoddif6puq44bq69tl5up8m.apps.googleusercontent.com";
       }
 
-      const isLocalDev = ["localhost", "127.0.0.1", "0.0.0.0"].includes(window.location.hostname);
+      const isLocalDev = this._isLocalDevHost();
       const isCustomConfigured = Boolean(localStorage.getItem("fitsense_google_client_id_custom")) || !isDefaultClientId;
+      this.useLocalGoogleChooser = isLocalDev && !isCustomConfigured;
 
       this.googleClientId = clientId || "";
       if (clientId) {
@@ -909,7 +967,7 @@ class FitSenseApp {
         inputEl.value = clientId;
       }
 
-      if (isLocalDev && !isCustomConfigured) {
+      if (this.useLocalGoogleChooser) {
         const container = document.getElementById("google-gsi-official-container");
         if (container) container.style.display = "none";
         if (statusEl) {
@@ -998,7 +1056,12 @@ class FitSenseApp {
     document.getElementById("modal-google-chooser")?.classList.remove("active");
 
     try {
-      const res = await API.auth.google({ email, name, avatar_url, google_id });
+      const res = await API.auth.google({
+        email,
+        name,
+        avatar_url: this._normalizeAvatarUrl(avatar_url),
+        google_id,
+      });
 
       if (res.is_new_user) {
         // Step 2: New Google Account -> Show Onboarding Modal
@@ -1009,13 +1072,12 @@ class FitSenseApp {
 
         if (onboardName) onboardName.textContent = res.google_data.name;
         if (onboardEmail) onboardEmail.textContent = res.google_data.email;
-        if (onboardAvatar) {
-          if (res.google_data.avatar_url) {
-            onboardAvatar.innerHTML = `<img src="${res.google_data.avatar_url}" style="width: 100%; height: 100%; object-fit: cover; border-radius: 50%;" />`;
-          } else {
-            onboardAvatar.textContent = (res.google_data.name || "G").charAt(0).toUpperCase();
-          }
-        }
+        this._renderAvatarNode(
+          onboardAvatar,
+          res.google_data.avatar_url,
+          res.google_data.name || res.google_data.email || "G",
+          "0.95rem"
+        );
 
         document.getElementById("modal-google-onboarding")?.classList.add("active");
       } else {
