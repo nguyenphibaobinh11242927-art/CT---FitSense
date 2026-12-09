@@ -5,11 +5,11 @@
  */
 
 import { API } from "../api.js?v=3.0.1";
-import { Toast } from "../components/toast.js";
+import { Toast } from "../components/toast.js?v=3.0.0";
 import {
   cleanupMuscleHeatmapTimer,
   mountMuscleHeatmapSection,
-} from "../components/muscle_heatmap.js?v=3.0.1";
+} from "../components/muscle_heatmap.js?v=3.0.2";
 
 function parseCompletionRate(value, fallback = 0) {
   if (value === null || value === undefined || value === "") return fallback;
@@ -247,7 +247,7 @@ export const ProgressView = {
         <div class="view-header">
           <div class="view-title-group">
             <h2>📊 Đánh giá & Ma trận Phục hồi Sinh học</h2>
-            <p>Khảo sát thể lực RPE, khuyến nghị thích ứng tải trọng AI và theo dõi chu kỳ phục hồi 7 nhóm cơ.</p>
+            <p>Khảo sát thể lực RPE, khuyến nghị thích ứng tải trọng AI và theo dõi chu kỳ phục hồi 10 nhóm cơ.</p>
           </div>
         </div>
 
@@ -1088,7 +1088,7 @@ export const ProgressView = {
         if (autoApply) {
           document.dispatchEvent(new CustomEvent("capy:plan-updated"));
         }
-        import("../components/capybara.js?v=3.0.1").then((m) => m.Capybara.refresh());
+        import("../components/capybara.js?v=3.0.4").then((m) => m.Capybara.refresh());
         await this.render(true);
 
         const recContainer = document.getElementById("eval-recommendation-container");

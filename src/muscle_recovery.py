@@ -695,7 +695,7 @@ def build_recovery_heatmap_svg(
 
     def _body_silhouette(cx: int) -> str:
         return (
-            f'<g fill="{body_fill}" stroke="{body_stroke}" stroke-width="2.2" stroke-linejoin="round">'
+            f'<g pointer-events="none" fill="{body_fill}" stroke="{body_stroke}" stroke-width="2.2" stroke-linejoin="round">'
             f'<ellipse cx="{cx}" cy="64" rx="22" ry="27"/>'
             f'<path d="M{cx-12} 87 L{cx-12} 108 L{cx+12} 108 L{cx+12} 87 Z"/>'
             f'<path d="M{cx-32} 106 Q{cx} 98 {cx+32} 106 L{cx+44} 138 '
@@ -723,7 +723,7 @@ def build_recovery_heatmap_svg(
     # Front anatomical regions (centered at x = 135)
     front_regions = "".join([
         _region("shoulders", '<ellipse cx="89" cy="126" rx="15" ry="18"/><ellipse cx="181" cy="126" rx="15" ry="18"/>'),
-        _region("chest", '<path d="M101 124 Q118 118 133 128 L133 158 Q114 166 99 152 Z"/><path d="M169 124 Q152 118 137 128 L137 158 Q156 166 171 152 Z"/>'),
+        _region("chest", '<rect x="101" y="120" width="68" height="40" fill="transparent" stroke="none" pointer-events="all"/><path d="M101 124 Q118 118 133 128 L133 158 Q114 166 99 152 Z"/><path d="M169 124 Q152 118 137 128 L137 158 Q156 166 171 152 Z"/>'),
         _region("biceps", '<ellipse cx="77" cy="170" rx="10" ry="24" transform="rotate(14 77 170)"/><ellipse cx="193" cy="170" rx="10" ry="24" transform="rotate(-14 193 170)"/>'),
         _region("core", '<rect x="115" y="166" width="40" height="84" rx="14"/>'),
         _region("quads", '<ellipse cx="114" cy="328" rx="17" ry="48"/><ellipse cx="156" cy="328" rx="17" ry="48"/>'),

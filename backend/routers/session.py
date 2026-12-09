@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 from threading import Lock
 from typing import Any
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from backend.schemas import (
     FSMRepRequest,
@@ -384,9 +384,10 @@ def _build_session_exercises(
 
 
 @router.post("/finish")
-def finish_session(payload: SessionFinishRequest):
-    from backend.routers.progress import record_workout
+def finish_session(payload: SessionFinishRequest, request: Request = None):
+    from backend.routers.progress import record_workout, sync_user_progress_for_request
 
+    email = sync_user_progress_for_request(request)
     session = _session(payload.session_id)
     with session["lock"]:
         if "result" in session:
@@ -417,6 +418,7 @@ def finish_session(payload: SessionFinishRequest):
             sets=summary["sets"],
             exercises=session_exercises,
             active_seconds=payload.active_seconds,
+            email=email,
         )
         session["status"] = payload.outcome
         session["result"] = {

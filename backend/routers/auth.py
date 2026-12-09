@@ -16,7 +16,12 @@ from backend.schemas import (
 )
 from src.auth_view import is_valid_email, validate_login_inputs, validate_registration_inputs
 from src.profile import load_profile, save_profile
-from backend.routers.progress import reset_progress_state, seed_demo_progress_data
+from backend.routers.progress import (
+    ensure_user_progress_loaded,
+    load_user_progress_state,
+    reset_progress_state,
+    seed_demo_progress_data,
+)
 
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 DEMO_EMAIL = "demo@fitsense.vn"
@@ -111,6 +116,7 @@ def issue_client_session(email: str, response: Response) -> str:
         samesite="lax",
         path="/",
     )
+    load_user_progress_state(normalized)
     return token
 
 
@@ -196,6 +202,7 @@ def get_current_user(request: Request):
             email = CURRENT_SESSION["user_email"]
             active_token = None
 
+    ensure_user_progress_loaded(email)
     profile = load_profile(email)
     if not profile:
         profile = {
@@ -299,10 +306,7 @@ def login(payload: LoginRequest, response: Response):
         profile["name"] = "Vận Động Viên Trải Nghiệm"
         save_profile(email, profile)
 
-    if email == DEMO_EMAIL:
-        seed_demo_progress_data()
-    elif prev_email == DEMO_EMAIL or prev_email != email:
-        reset_progress_state()
+    load_user_progress_state(email)
 
     return {
         "success": True,
@@ -351,7 +355,7 @@ def register(payload: RegisterRequest, response: Response):
     save_profile(email, profile)
 
     session_token = issue_client_session(email, response)
-    reset_progress_state()
+    load_user_progress_state(email)
 
     return {
         "success": True,
@@ -375,10 +379,7 @@ def google_auth(payload: GoogleAuthRequest, response: Response):
         # Existing account -> Sign in immediately
         prev_email = CURRENT_SESSION.get("user_email")
         session_token = issue_client_session(email, response)
-        if email == DEMO_EMAIL:
-            seed_demo_progress_data()
-        elif prev_email == DEMO_EMAIL or prev_email != email:
-            reset_progress_state()
+        load_user_progress_state(email)
 
         profile = existing_profile or {
             "name": payload.name or email.split("@")[0].capitalize(),
@@ -459,7 +460,7 @@ def google_complete_registration(payload: GoogleCompleteRegistrationRequest, res
     save_profile(email, profile)
 
     session_token = issue_client_session(email, response)
-    reset_progress_state()
+    load_user_progress_state(email)
 
     return {
         "success": True,

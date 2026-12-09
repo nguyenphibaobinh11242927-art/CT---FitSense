@@ -258,7 +258,9 @@ def get_week(request: Request):
     for day in schedule:
         _add_catalog_ids(day, catalog)
     today_date = date.today()
-    from backend.routers.progress import WORKOUT_HISTORY
+    from backend.routers.progress import WORKOUT_HISTORY, ensure_user_progress_loaded
+
+    ensure_user_progress_loaded(email)
     
     for day_data in schedule:
         day_name = day_data["day"]
@@ -521,7 +523,9 @@ def check_day_recovery(day: str, request: Request):
     """Checks recovery warnings for a specific day."""
     email = resolve_authenticated_session(request)[0] or "guest"
     schedule = get_user_schedule(email)
-    from backend.routers.progress import WORKOUT_HISTORY
+    from backend.routers.progress import WORKOUT_HISTORY, ensure_user_progress_loaded
+
+    ensure_user_progress_loaded(email)
     
     day_data = next((d for d in schedule if d["day"].lower() == day.lower()), None)
     if not day_data:

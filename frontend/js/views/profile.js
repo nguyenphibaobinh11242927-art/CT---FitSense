@@ -3,7 +3,7 @@
  */
 
 import { API } from "../api.js?v=3.0.1";
-import { Toast } from "../components/toast.js";
+import { Toast } from "../components/toast.js?v=3.0.0";
 
 export const ProfileView = {
   profileData: null,

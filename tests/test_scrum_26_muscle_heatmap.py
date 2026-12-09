@@ -209,7 +209,19 @@ class TestScrum26BackendIntegration(unittest.TestCase):
         self.assertEqual(after_map["hamstrings"]["recovery_pct"], 50)
         self.assertEqual(after_map["chest"]["recovery_pct"], 100)
         self.assertIn("svg", after)
+        self.assertIn('pointer-events="none"', after["svg"])
+        self.assertIn('data-muscle="chest"', after["svg"])
+        self.assertIn('<rect x="101" y="120" width="68" height="40" fill="transparent"', after["svg"])
         self.assertIn("summary", after)
+
+    def test_progress_view_subtitle_mentions_10_muscles_not_7(self):
+        from pathlib import Path
+
+        progress_js = (
+            Path(__file__).resolve().parents[1] / "frontend" / "js" / "views" / "progress.js"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("7 nhóm cơ", progress_js)
+        self.assertIn("10 nhóm cơ", progress_js)
 
 
 if __name__ == "__main__":

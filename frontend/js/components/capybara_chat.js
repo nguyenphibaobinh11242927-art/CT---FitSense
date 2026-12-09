@@ -422,7 +422,7 @@ export const CapybaraChat = {
     this.modal.classList.add("active");
 
     // Lock companion wandering & speech bubble while chat is open
-    import("./capybara.js?v=3.0.1").then((m) => {
+    import("./capybara.js?v=3.0.4").then((m) => {
       m.Capybara?.setChatOpen?.(true);
     });
 
@@ -441,7 +441,7 @@ export const CapybaraChat = {
     this.stopVoice();
 
     // Unlock companion & restore speech bubble cycle cleanly
-    import("./capybara.js?v=3.0.1").then((m) => {
+    import("./capybara.js?v=3.0.4").then((m) => {
       m.Capybara?.setChatOpen?.(false);
     });
   },

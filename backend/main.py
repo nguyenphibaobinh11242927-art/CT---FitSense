@@ -5,18 +5,43 @@ Live Workout HUD with FSM rep counter, Muscle Recovery Heatmap, and Capybara Mas
 Also serves modern client-side frontend (HTML5/CSS3/ES6 JS) and static assets.
 """
 
-from pathlib import Path
 import mimetypes
+import os
+from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-
-from backend.routers import auth, profile, exercises, planner, session, progress, capybara
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 FRONTEND_DIR = ROOT_DIR / "frontend"
 ASSETS_DIR = ROOT_DIR / "assets"
 MODELS_DIR = ROOT_DIR / "models"
+
+
+def _load_dotenv(env_path: Path) -> None:
+    """Populate missing environment variables from `.env` without overriding explicit env."""
+    if not env_path.is_file():
+        return
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        if key:
+            os.environ.setdefault(key, value)
+
+
+_load_dotenv(ROOT_DIR / ".env")
+
+from backend.routers import auth, profile, exercises, planner, session, progress, capybara
 
 # Windows MIME registries may map .mjs to text/plain, which browsers reject for modules.
 mimetypes.add_type("text/javascript", ".mjs")

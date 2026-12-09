@@ -3,17 +3,39 @@
 import unittest
 import json
 from datetime import date, timedelta
+from pathlib import Path
+import tempfile
 from unittest.mock import patch
 from fastapi.testclient import TestClient
 from backend.main import app
 from backend.routers import auth, planner, progress, session
+import backend.weekly_action_storage as weekly_action_storage
+import src.profile as profile_mod
 from src.school_ai import FitAIServiceError
 
 
 class TestBackendAPI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._tmp_dir = tempfile.TemporaryDirectory()
+        tmp_root = Path(cls._tmp_dir.name)
+        cls._class_patchers = [
+            patch.object(auth, "USERS_FILE", tmp_root / "users.json"),
+            patch.object(auth, "OAUTH_CONFIG_FILE", tmp_root / "oauth_config.json"),
+            patch.object(profile_mod, "PROFILE_DIR", tmp_root / "profiles"),
+            patch.object(weekly_action_storage, "STORE", tmp_root / "api_weekly_plans"),
+            patch.object(progress, "PROGRESS_STORE", tmp_root / "api_progress"),
+        ]
+        for patcher in cls._class_patchers:
+            patcher.start()
         cls.client = TestClient(app)
+
+    @classmethod
+    def tearDownClass(cls):
+        for patcher in reversed(getattr(cls, "_class_patchers", [])):
+            patcher.stop()
+        if hasattr(cls, "_tmp_dir"):
+            cls._tmp_dir.cleanup()
 
     def test_health_check(self):
         res = self.client.get("/api/health")
@@ -1167,15 +1189,27 @@ def test_frontend_modules_use_single_api_module_specifier():
     from pathlib import Path
 
     js_root = Path(__file__).resolve().parents[1] / "frontend" / "js"
-    api_import_re = re.compile(r"""from\s+["']([^"']*api\.js[^"']*)["']""")
-    specifiers = set()
+    expected_versions = {
+        "api.js": "api.js?v=3.0.1",
+        "capybara.js": "capybara.js?v=3.0.4",
+        "capybara_chat.js": "capybara_chat.js?v=3.0.3",
+        "toast.js": "toast.js?v=3.0.0",
+    }
+    import_re = re.compile(r"""(?:from\s+|import\()\s*["']([^"']*(?:api|capybara|capybara_chat|toast)\.js[^"']*)["']""")
+    seen: dict[str, set[str]] = {name: set() for name in expected_versions}
     for path in js_root.rglob("*.js"):
         text = path.read_text(encoding="utf-8")
-        for match in api_import_re.finditer(text):
+        for match in import_re.finditer(text):
             spec = match.group(1)
-            assert spec.endswith("api.js?v=3.0.1"), f"{path} imports {spec} instead of api.js?v=3.0.1"
-            specifiers.add(spec.split("/")[-1])
-    assert specifiers == {"api.js?v=3.0.1"}
+            filename = spec.split("/")[-1]
+            base = filename.split("?", 1)[0]
+            if base in expected_versions:
+                assert filename == expected_versions[base], (
+                    f"{path} imports {spec} instead of {expected_versions[base]}"
+                )
+                seen[base].add(filename)
+    for base, expected in expected_versions.items():
+        assert seen[base] == {expected}, f"Unexpected specifiers for {base}: {seen[base]}"
 
 
 def test_session_finish_records_multi_exercise_breakdown_for_evaluation_and_heatmap():
@@ -1321,6 +1355,123 @@ def test_frontend_css_has_no_undefined_variables():
     used = set(re.findall(r"var\(\s*(--[a-zA-Z0-9_-]+)", css_text))
     missing = sorted(used - defined)
     assert missing == [], f"Undefined CSS variables: {missing}"
+
+
+def test_progress_persists_per_user_across_switches_and_restart():
+    progress.reset_progress_state()
+    session.ACTIVE_SESSIONS.clear()
+    with auth._SESSION_LOCK:
+        auth.SESSION_TOKENS.clear()
+        auth.CURRENT_SESSION["user_email"] = None
+        auth.CURRENT_SESSION["is_logged_in"] = False
+
+    client_a = TestClient(app)
+    client_b = TestClient(app)
+
+    reg_a = client_a.post("/api/auth/register", json={
+        "name": "User Alpha",
+        "email": "alpha.persist@fitsense.vn",
+        "password": "Password123",
+    })
+    assert reg_a.status_code == 200
+    tok_a = reg_a.json()["session_token"]
+
+    start_res = client_a.post("/api/session/start", json={
+        "exercise_id": "squat",
+        "target_reps": 10,
+        "mode": "manual",
+        "day": "Thứ 2",
+    }, headers={"X-FitSense-Session": tok_a})
+    assert start_res.status_code == 200
+    sid = start_res.json()["session_id"]
+
+    fin_res = client_a.post("/api/session/finish", json={
+        "session_id": sid,
+        "exercise_id": "squat",
+        "completed_reps": 10,
+        "duration_seconds": 660,
+        "active_seconds": 660,
+        "outcome": "completed",
+        "rpe": 6,
+    }, headers={"X-FitSense-Session": tok_a})
+    assert fin_res.status_code == 200
+    workout_id = fin_res.json()["record"]["id"]
+
+    eval_res = client_a.post("/api/progress/evaluate", json={
+        "session_id": workout_id,
+        "completion_rate": 100,
+        "rpe": 6,
+        "auto_apply": False,
+    }, headers={"X-FitSense-Session": tok_a})
+    assert eval_res.status_code == 200
+
+    # User B signs up -> clean empty progress & does not erase User A's persisted records
+    reg_b = client_b.post("/api/auth/register", json={
+        "name": "User Beta",
+        "email": "beta.persist@fitsense.vn",
+        "password": "Password123",
+    })
+    assert reg_b.status_code == 200
+    tok_b = reg_b.json()["session_token"]
+    assert client_b.get("/api/progress/history", headers={"X-FitSense-Session": tok_b}).json()["count"] == 0
+    assert client_b.get("/api/progress/evaluations", headers={"X-FitSense-Session": tok_b}).json()["count"] == 0
+
+    # User A queries again while User B was active -> User A's history & evaluation are restored
+    hist_a = client_a.get("/api/progress/history", headers={"X-FitSense-Session": tok_a}).json()
+    evals_a = client_a.get("/api/progress/evaluations", headers={"X-FitSense-Session": tok_a}).json()
+    assert hist_a["count"] == 1
+    assert evals_a["count"] == 1
+
+    # Simulate server restart (in-memory state wiped) then User A logs in again
+    progress.reset_progress_state()
+    with auth._SESSION_LOCK:
+        auth.SESSION_TOKENS.clear()
+        auth.CURRENT_SESSION["user_email"] = None
+        auth.CURRENT_SESSION["is_logged_in"] = False
+
+    client_a2 = TestClient(app)
+    login_a = client_a2.post("/api/auth/login", json={
+        "email": "alpha.persist@fitsense.vn",
+        "password": "Password123",
+    })
+    assert login_a.status_code == 200
+    tok_a2 = login_a.json()["session_token"]
+    assert client_a2.get("/api/progress/history", headers={"X-FitSense-Session": tok_a2}).json()["count"] == 1
+    assert client_a2.get("/api/progress/evaluations", headers={"X-FitSense-Session": tok_a2}).json()["count"] == 1
+
+
+def test_profile_dir_patch_and_dotenv_setdefault(tmp_path, monkeypatch):
+    import os
+    from backend.main import _load_dotenv
+
+    patched_dir = tmp_path / "profiles"
+    sample_profile = {
+        "name": "Patched User",
+        "email": "patched.dir@fitsense.vn",
+        "goal": "Tăng cơ & Sức mạnh",
+        "fitness_level": "Beginner (Người mới bắt đầu)",
+        "environment": "Tại nhà (Home Workout)",
+        "age": 24,
+        "gender": "Nam",
+        "height_cm": 170.0,
+        "weight_kg": 65.0,
+        "days_per_week": 4,
+        "session_duration_minutes": 45,
+        "restrictions": ["Không có hạn chế nào (Thể trạng hoàn toàn khỏe mạnh)"],
+        "equipment": ["Không có dụng cụ (Chỉ tập Bodyweight)"],
+    }
+    with patch.object(profile_mod, "PROFILE_DIR", patched_dir):
+        saved_path = profile_mod.save_profile("patched.dir@fitsense.vn", sample_profile)
+        assert saved_path.parent == patched_dir
+        assert profile_mod.load_profile("patched.dir@fitsense.vn")["name"] == "Patched User"
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("# comment\nFITAI_API_KEY='from-dotenv'\nTEST_DOTENV_ONLY=\"hello\"\n", encoding="utf-8")
+    monkeypatch.setenv("FITAI_API_KEY", "")
+    monkeypatch.delenv("TEST_DOTENV_ONLY", raising=False)
+    _load_dotenv(env_file)
+    assert os.environ["FITAI_API_KEY"] == ""
+    assert os.environ["TEST_DOTENV_ONLY"] == "hello"
 
 
 if __name__ == "__main__":

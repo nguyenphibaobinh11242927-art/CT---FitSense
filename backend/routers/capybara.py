@@ -48,7 +48,9 @@ QUOTES_DONE = [
 
 
 @router.get("/status")
-def get_capybara_status():
+def get_capybara_status(request: Request = None):
+    if request is not None:
+        progress.sync_user_progress_for_request(request)
     worked_out = compute_streak(progress.WORKOUT_HISTORY)["has_worked_out_today"]
     quotes = QUOTES_DONE if worked_out else QUOTES_PENDING
     quote = random.choice(quotes)

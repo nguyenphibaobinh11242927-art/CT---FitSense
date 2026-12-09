@@ -2,7 +2,12 @@
 
 from copy import deepcopy
 from datetime import date, datetime, timedelta
+from hashlib import sha256
+import json
 import math
+import os
+from pathlib import Path
+import tempfile
 from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -65,9 +70,55 @@ WORKOUT_HISTORY: list[dict[str, Any]] = []
 
 HAS_WORKED_OUT_TODAY = False
 IS_DEMO_PROGRESS_LOADED = False
+PROGRESS_STORE = Path(__file__).resolve().parents[2] / "data" / "private" / "api_progress"
+DEMO_EMAIL = "demo@fitsense.vn"
+_CURRENT_PROGRESS_EMAIL: Optional[str] = None
+_REAL_WORKOUT_HISTORY = WORKOUT_HISTORY
+_REAL_EVALUATION_HISTORY = EVALUATION_HISTORY
 
 # Tracks original reps before auto_apply so re-evaluating the same session/exercise is idempotent
 AUTO_APPLIED_BASELINES: dict[tuple[str, str], dict[tuple[int, int], Any]] = {}
+
+
+def _is_using_real_lists() -> bool:
+    """Return False when unit tests monkeypatch WORKOUT_HISTORY or EVALUATION_HISTORY."""
+    return WORKOUT_HISTORY is _REAL_WORKOUT_HISTORY and EVALUATION_HISTORY is _REAL_EVALUATION_HISTORY
+
+
+def _progress_path(email: str) -> Path:
+    digest = sha256(email.strip().lower().encode("utf-8")).hexdigest()
+    return PROGRESS_STORE / f"{digest}.json"
+
+
+def _persist_user_progress(email: Optional[str] = None) -> None:
+    """Atomically persist active user's workout & evaluation history to disk."""
+    if not _is_using_real_lists():
+        return
+    target = (email or _CURRENT_PROGRESS_EMAIL or "").strip().lower()
+    if not target or target in {"guest", DEMO_EMAIL}:
+        return
+    path = _progress_path(target)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
+        ) as stream:
+            tmp_path = Path(stream.name)
+            json.dump(
+                {
+                    "workout_history": WORKOUT_HISTORY,
+                    "evaluation_history": EVALUATION_HISTORY,
+                },
+                stream,
+                ensure_ascii=False,
+                indent=2,
+                allow_nan=False,
+            )
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 def clear_auto_applied_baselines(email: str) -> None:
@@ -78,7 +129,7 @@ def clear_auto_applied_baselines(email: str) -> None:
 
 def reset_progress_state() -> None:
     """Reset in-memory progress/evaluation state to a clean empty user state."""
-    global HAS_WORKED_OUT_TODAY, IS_DEMO_PROGRESS_LOADED
+    global HAS_WORKED_OUT_TODAY, IS_DEMO_PROGRESS_LOADED, _CURRENT_PROGRESS_EMAIL
     WORKOUT_HISTORY.clear()
     EVALUATION_HISTORY.clear()
     AUTO_APPLIED_BASELINES.clear()
@@ -87,11 +138,71 @@ def reset_progress_state() -> None:
     WEEKLY_VOLUME[:] = [dict(x) for x in DEFAULT_WEEKLY_VOLUME]
     HAS_WORKED_OUT_TODAY = False
     IS_DEMO_PROGRESS_LOADED = False
+    _CURRENT_PROGRESS_EMAIL = None
+
+
+def load_user_progress_state(email: str) -> None:
+    """Load persisted progress state for `email`, isolating it from prior users."""
+    global HAS_WORKED_OUT_TODAY, _CURRENT_PROGRESS_EMAIL
+    norm = (email or "").strip().lower()
+    if not _is_using_real_lists():
+        _CURRENT_PROGRESS_EMAIL = norm or None
+        return
+    if not norm or norm == "guest":
+        reset_progress_state()
+        return
+    if norm == DEMO_EMAIL:
+        seed_demo_progress_data()
+        _CURRENT_PROGRESS_EMAIL = DEMO_EMAIL
+        return
+
+    reset_progress_state()
+    _CURRENT_PROGRESS_EMAIL = norm
+    path = _progress_path(norm)
+    if not path.exists():
+        return
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if isinstance(payload, dict):
+        workouts = payload.get("workout_history")
+        evals = payload.get("evaluation_history")
+        if isinstance(workouts, list):
+            WORKOUT_HISTORY[:] = workouts
+        if isinstance(evals, list):
+            EVALUATION_HISTORY[:] = evals
+        HAS_WORKED_OUT_TODAY = compute_streak(WORKOUT_HISTORY)["has_worked_out_today"]
+
+
+def ensure_user_progress_loaded(email: Optional[str]) -> Optional[str]:
+    """Ensure WORKOUT_HISTORY/EVALUATION_HISTORY match `email` without clobbering mocked lists."""
+    if not email or not isinstance(email, str):
+        return None
+    norm = email.strip().lower()
+    if not norm or norm == "guest":
+        return None
+    if not _is_using_real_lists():
+        return norm
+    if norm != _CURRENT_PROGRESS_EMAIL:
+        load_user_progress_state(norm)
+    return norm
+
+
+def sync_user_progress_for_request(request: Request | None) -> Optional[str]:
+    """Resolve token-authenticated user for `request` and sync in-memory progress lists."""
+    if request is None:
+        return None
+    from backend.routers.auth import resolve_authenticated_session
+
+    email, _ = resolve_authenticated_session(request)
+    return ensure_user_progress_loaded(email)
 
 
 def seed_demo_progress_data(force: bool = False) -> None:
     """Populate realistic pre-seeded workout & evaluation data exclusively for demo@fitsense.vn."""
-    global HAS_WORKED_OUT_TODAY, IS_DEMO_PROGRESS_LOADED
+    global HAS_WORKED_OUT_TODAY, IS_DEMO_PROGRESS_LOADED, _CURRENT_PROGRESS_EMAIL
+    _CURRENT_PROGRESS_EMAIL = DEMO_EMAIL
     if IS_DEMO_PROGRESS_LOADED and not force:
         return
     now_dt = datetime.now()
@@ -404,6 +515,7 @@ def record_workout(
     exercises: Optional[list[dict[str, Any]]] = None,
     record_id: Optional[str] = None,
     active_seconds: Optional[float] = None,
+    email: Optional[str] = None,
 ) -> dict[str, Any]:
     global HAS_WORKED_OUT_TODAY
     
@@ -446,23 +558,27 @@ def record_workout(
     if exercises:
         record["exercises"] = exercises
     WORKOUT_HISTORY.insert(0, record)
+    _persist_user_progress(email)
     return record
 
 
 @router.get("/history")
-def get_history():
+def get_history(request: Request = None):
+    sync_user_progress_for_request(request)
     return {
         "count": len(WORKOUT_HISTORY),
         "history": WORKOUT_HISTORY,
     }
 
 @router.get("/analytics")
-def get_analytics(timeframe: str = "week"):
+def get_analytics(timeframe: str = "week", request: Request = None):
     """SCRUM-21: Dynamic Pandas analytics by timeframe (week | month | all) for Plotly charts."""
+    sync_user_progress_for_request(request)
     return build_progress_analytics(WORKOUT_HISTORY, timeframe=timeframe)
 
 @router.get("/stats")
 def get_stats(request: Request = None):
+    sync_user_progress_for_request(request)
     total_workouts = len(WORKOUT_HISTORY)
     total_reps = sum(w.get("reps", 0) for w in WORKOUT_HISTORY)
     total_calories = round(sum(w.get("calories", 0) for w in WORKOUT_HISTORY), 1)
@@ -568,7 +684,8 @@ def get_evaluation_metadata():
 
 
 @router.get("/evaluations")
-def get_evaluations():
+def get_evaluations(request: Request = None):
+    sync_user_progress_for_request(request)
     return {
         "count": len(EVALUATION_HISTORY),
         "evaluations": EVALUATION_HISTORY,
@@ -598,6 +715,7 @@ def _is_valid_completion_rate(value: Any) -> bool:
 @synchronized_plan
 def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None):
     global HAS_WORKED_OUT_TODAY
+    request_email = sync_user_progress_for_request(request)
     if payload.session_id == "none":
         raise HTTPException(
             status_code=400,
@@ -696,15 +814,11 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
         else "abandoned"
     )
 
-    email = "guest"
+    email = request_email or "guest"
     current_schedule = []
     if payload.auto_apply or request is not None:
         from backend.routers.planner import get_user_schedule
 
-        if request is not None:
-            from backend.routers.auth import resolve_authenticated_session
-
-            email = resolve_authenticated_session(request)[0] or "guest"
         current_schedule = get_user_schedule(email)
 
     if current_schedule:
@@ -924,9 +1038,11 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
             completion_rate=comp,
             status="completed",
             record_id=payload.session_id or None,
+            email=request_email,
         )
 
     EVALUATION_HISTORY.insert(0, eval_record)
+    _persist_user_progress(request_email)
 
     # Adaptive AI schedule adjustment if user selected auto_apply and has valid workout context
     has_valid_workout_context = payload.session_id != "none" and (target_w is not None or comp > 0)
@@ -1022,10 +1138,11 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
 
 
 @router.get("/heatmap")
-def get_recovery_heatmap(theme: str = "dark"):
+def get_recovery_heatmap(theme: str = "dark", request: Request = None):
     """SCRUM-26: Returns physiological muscle recovery matrix (48h large / 24h small) and anatomical SVG."""
     from backend.routers.exercises import get_catalog
 
+    sync_user_progress_for_request(request)
     safe_theme = "light" if str(theme).lower() == "light" else "dark"
     return build_recovery_heatmap(
         WORKOUT_HISTORY,

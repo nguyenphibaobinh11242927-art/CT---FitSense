@@ -32,6 +32,7 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
         import backend.routers.progress as progress_mod
         import backend.routers.planner as planner_mod
         import backend.routers.auth as auth_mod
+        import backend.weekly_action_storage as weekly_action_storage
 
         self._tmp_dir = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp_dir.cleanup)
@@ -51,6 +52,8 @@ class TestScrum22PostWorkoutEvaluation(unittest.TestCase):
             patch.object(auth_mod, "load_profile", side_effect=_tmp_load),
             patch.object(auth_mod, "save_profile", side_effect=_tmp_save),
             patch.object(planner_mod, "load_profile", side_effect=_tmp_load),
+            patch.object(weekly_action_storage, "STORE", tmp_root / "api_weekly_plans"),
+            patch.object(progress_mod, "PROGRESS_STORE", tmp_root / "api_progress"),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)

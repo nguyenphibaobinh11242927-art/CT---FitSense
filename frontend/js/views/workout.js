@@ -4,7 +4,7 @@
  */
 
 import { API } from "../api.js?v=3.0.1";
-import { Toast } from "../components/toast.js";
+import { Toast } from "../components/toast.js?v=3.0.0";
 import { createVoiceCoach } from "/assets/webcam/voice_coach.mjs?v=voice-feedback-3";
 import { createCameraPositionMonitor, POSITION_MESSAGES } from "../camera_position.mjs?v=3.0.1";
 import { createVoiceCommands } from "../voice_commands.mjs?v=3.0.2";

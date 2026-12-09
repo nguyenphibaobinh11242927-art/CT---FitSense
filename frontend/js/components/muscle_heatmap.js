@@ -27,6 +27,7 @@ export const ANATOMICAL_SHAPES = Object.freeze({
     {
       key: "chest",
       shapes: [
+        { tag: "rect", attrs: { x: "101", y: "120", width: "68", height: "40", fill: "transparent", stroke: "none", "pointer-events": "all" } },
         { tag: "path", attrs: { d: "M101 124 Q118 118 133 128 L133 158 Q114 166 99 152 Z" } },
         { tag: "path", attrs: { d: "M169 124 Q152 118 137 128 L137 158 Q156 166 171 152 Z" } },
       ],
@@ -223,7 +224,7 @@ function createSvgEl(doc, tag, attrs = {}) {
 }
 
 function appendBodySilhouette(doc, parent, cx) {
-  const g = createSvgEl(doc, "g", { class: "mh-body-silhouette" });
+  const g = createSvgEl(doc, "g", { class: "mh-body-silhouette", "pointer-events": "none" });
   g.appendChild(createSvgEl(doc, "ellipse", { cx, cy: "64", rx: "22", ry: "27" }));
   g.appendChild(createSvgEl(doc, "path", { d: `M${cx - 12} 87 L${cx - 12} 108 L${cx + 12} 108 L${cx + 12} 87 Z` }));
   g.appendChild(createSvgEl(doc, "path", {
