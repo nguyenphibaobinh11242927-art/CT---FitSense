@@ -761,10 +761,7 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
         or _is_valid_completion_rate(session_completion_rate)
     )
 
-    duration_sec = payload.duration_sec
-    if payload.active_seconds is not None:
-        duration_sec = payload.active_seconds
-    elif target_w:
+    if target_w:
         recorded_duration = next(
             (
                 target_w.get(field)
@@ -773,8 +770,13 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
             ),
             None,
         )
-        if recorded_duration is not None:
-            duration_sec = recorded_duration
+        duration_sec = recorded_duration if recorded_duration is not None else payload.duration_sec
+    else:
+        duration_sec = (
+            payload.active_seconds
+            if payload.active_seconds is not None
+            else payload.duration_sec
+        )
     duration_sec = duration_sec or 0
 
     if payload.scope == "exercise":
@@ -975,9 +977,9 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
     hydration_advice = f"Uống từng ngụm nhỏ khoảng {hydration_ml}ml nước lọc hoặc bù điện giải trong 30 phút sau khi tập."
 
     resolved_active_seconds = (
-        payload.active_seconds
-        if payload.active_seconds is not None
-        else (target_w.get("active_seconds") if target_w else None)
+        target_w.get("active_seconds")
+        if target_w
+        else payload.active_seconds
     )
     eval_record = {
         "id": f"eval-{len(EVALUATION_HISTORY) + 1:02d}",

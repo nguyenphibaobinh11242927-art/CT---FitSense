@@ -973,6 +973,8 @@ def test_session_finish_active_seconds_streak_boundary_and_calories(monkeypatch)
     from backend.routers import progress, session
 
     client = TestClient(app)
+    now = [0.0]
+    monkeypatch.setattr(session, "monotonic", lambda: now[0])
     monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
     monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
     monkeypatch.setattr(session, "ACTIVE_SESSIONS", {})
@@ -980,6 +982,9 @@ def test_session_finish_active_seconds_streak_boundary_and_calories(monkeypatch)
     s1 = client.post("/api/session/start", json={
         "exercise_id": "squat", "target_reps": 20, "total_sets": 1, "mode": "manual",
     }).json()["session_id"]
+    for at in (0, 120, 240, 360, 480, 599):
+        now[0] = float(at)
+        assert client.post("/api/session/activity", json={"session_id": s1}).status_code == 200
     res_599 = client.post("/api/session/finish", json={
         "session_id": s1, "exercise_id": "squat", "completed_reps": 5,
         "duration_seconds": 900, "active_seconds": 599,
@@ -994,6 +999,9 @@ def test_session_finish_active_seconds_streak_boundary_and_calories(monkeypatch)
     s2 = client.post("/api/session/start", json={
         "exercise_id": "squat", "target_reps": 20, "total_sets": 1, "mode": "manual",
     }).json()["session_id"]
+    for at in (0, 120, 240, 360, 480, 600):
+        now[0] = float(at)
+        assert client.post("/api/session/activity", json={"session_id": s2}).status_code == 200
     res_600 = client.post("/api/session/finish", json={
         "session_id": s2, "exercise_id": "squat", "completed_reps": 5,
         "duration_seconds": 900, "active_seconds": 600,
@@ -1004,11 +1012,12 @@ def test_session_finish_active_seconds_streak_boundary_and_calories(monkeypatch)
     assert progress.get_stats()["current_streak_days"] == 1
 
 
-def test_session_finish_omitting_active_seconds_falls_back_to_duration(monkeypatch):
+def test_session_finish_does_not_count_duration_without_verified_activity(monkeypatch):
     from backend.main import app
     from backend.routers import progress, session
 
     client = TestClient(app)
+    monkeypatch.setattr(session, "monotonic", lambda: 10_000.0)
     monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
     monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
     monkeypatch.setattr(session, "ACTIVE_SESSIONS", {})
@@ -1022,10 +1031,58 @@ def test_session_finish_omitting_active_seconds_falls_back_to_duration(monkeypat
     })
     assert res.status_code == 200
     body = res.json()
-    assert "active_seconds" not in body["record"]
-    assert body["calories_burned"] == round(5 * 0.4 + (600 / 60) * 4, 1)
+    assert body["record"]["active_seconds"] == 0
+    assert body["calories_burned"] == 2.0
+    assert progress.HAS_WORKED_OUT_TODAY is False
+    assert progress.get_stats()["current_streak_days"] == 0
+
+
+def test_manual_activity_idle_gap_is_capped_and_still_allows_valid_no_camera_workouts(monkeypatch):
+    from backend.main import app
+    from backend.routers import progress, session
+
+    client = TestClient(app)
+    now = [0.0]
+    monkeypatch.setattr(session, "monotonic", lambda: now[0])
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+    monkeypatch.setattr(session, "ACTIVE_SESSIONS", {})
+
+    sid = client.post("/api/session/start", json={
+        "exercise_id": "squat", "target_reps": 20, "total_sets": 1, "mode": "manual",
+    }).json()["session_id"]
+    assert client.post("/api/session/activity", json={"session_id": sid}).status_code == 200
+    now[0] = 600
+    assert client.post("/api/session/activity", json={"session_id": sid}).status_code == 200
+    result = client.post("/api/session/finish", json={
+        "session_id": sid, "exercise_id": "squat", "completed_reps": 5,
+        "duration_seconds": 600, "active_seconds": 600,
+    }).json()
+    assert result["record"]["active_seconds"] == 120
+    assert progress.HAS_WORKED_OUT_TODAY is False
+
+
+def test_manual_completion_rate_threshold_qualifies_without_camera(monkeypatch):
+    from backend.main import app
+    from backend.routers import progress, session
+
+    client = TestClient(app)
+    monkeypatch.setattr(session, "monotonic", lambda: 1_000.0)
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+    monkeypatch.setattr(session, "ACTIVE_SESSIONS", {})
+
+    sid = client.post("/api/session/start", json={
+        "exercise_id": "squat", "target_reps": 20, "total_sets": 1, "mode": "manual",
+    }).json()["session_id"]
+    assert client.post("/api/session/activity", json={"session_id": sid}).status_code == 200
+    result = client.post("/api/session/finish", json={
+        "session_id": sid, "exercise_id": "squat", "completed_reps": 10,
+        "duration_seconds": 10, "active_seconds": 0,
+    })
+    assert result.status_code == 200
+    assert result.json()["record"]["completion_rate"] == 50
     assert progress.HAS_WORKED_OUT_TODAY is True
-    assert progress.get_stats()["current_streak_days"] == 1
 
 
 def test_active_seconds_validation_rejects_invalid_values():
@@ -1045,7 +1102,7 @@ def test_active_seconds_validation_rejects_invalid_values():
             EvaluationSubmitRequest(active_seconds=bad)
 
 
-def test_evaluate_honors_explicit_payload_active_seconds(monkeypatch):
+def test_evaluate_cannot_override_server_recorded_active_seconds(monkeypatch):
     from backend.main import app
     from backend.routers import progress
 
@@ -1057,6 +1114,7 @@ def test_evaluate_honors_explicit_payload_active_seconds(monkeypatch):
         "completion_rate": 20.0,
         "reps": 5,
         "completed_reps": 5,
+        "active_seconds": 120,
         "duration_sec": 900,
         "status": "completed",
     }
@@ -1072,7 +1130,7 @@ def test_evaluate_honors_explicit_payload_active_seconds(monkeypatch):
         "auto_apply": False,
     })
     assert res_599.status_code == 200
-    assert res_599.json()["evaluation"]["active_seconds"] == 599
+    assert res_599.json()["evaluation"]["active_seconds"] == 120
     assert progress.HAS_WORKED_OUT_TODAY is False
 
     res_600 = client.post("/api/progress/evaluate", json={
@@ -1083,8 +1141,38 @@ def test_evaluate_honors_explicit_payload_active_seconds(monkeypatch):
         "auto_apply": False,
     })
     assert res_600.status_code == 200
-    assert res_600.json()["evaluation"]["active_seconds"] == 600
-    assert progress.HAS_WORKED_OUT_TODAY is True
+    assert res_600.json()["evaluation"]["active_seconds"] == 120
+    assert progress.HAS_WORKED_OUT_TODAY is False
+
+
+def test_evaluate_does_not_invent_active_seconds_for_legacy_workout(monkeypatch):
+    from backend.main import app
+    from backend.routers import progress
+
+    client = TestClient(app)
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [{
+        "id": "legacy-workout",
+        "completion_rate": 20.0,
+        "reps": 5,
+        "duration_sec": 120,
+        "status": "completed",
+    }])
+
+    response = client.post("/api/progress/evaluate", json={
+        "session_id": "legacy-workout",
+        "completion_rate": 20.0,
+        "rpe": 7,
+        "soreness": [],
+        "active_seconds": 600,
+        "auto_apply": False,
+    })
+
+    assert response.status_code == 200
+    evaluation = response.json()["evaluation"]
+    assert evaluation["duration_sec"] == 120
+    assert "active_seconds" not in evaluation
+    assert progress.HAS_WORKED_OUT_TODAY is False
 
 
 def test_exercise_catalog_upper_body_descriptions_and_alternatives():

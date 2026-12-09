@@ -21,6 +21,7 @@ function loadWorkoutView({nowRef, sendAngle, summaryReps = 0} = {}) {
       session: {
         start: async () => ({session_id: "sess-1"}),
         setPaused: async () => ({current_set: 1, exercise_index: 0, rep_count: 0}),
+        recordActivity: async () => ({success: true}),
         summary: async () => ({total_reps: summaryReps}),
         sendAngle: sendAngle || (async () => ({rep_count: 0, angle: 175, state: "STATE_UP", depth_pct: 0, status: "active"})),
         switchExercise: async () => ({rep_count: 0}),
@@ -59,6 +60,13 @@ function loadWorkoutView({nowRef, sendAngle, summaryReps = 0} = {}) {
   return view;
 }
 
+function advanceWorkoutTime(view, clock, durationMs) {
+  for (let elapsed = 0; elapsed < durationMs; elapsed += 1_000) {
+    clock.now += 1_000;
+    view.syncActiveTimer(clock.now);
+  }
+}
+
 function loadProgressHelpers() {
   const source = readFileSync(new URL("../frontend/js/views/progress.js", import.meta.url), "utf8")
     .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];\r?$/gm, "")
@@ -87,12 +95,15 @@ test("finishWorkout excludes paused duration from elapsed active seconds", async
     },
   });
 
+  view.videoSourceType = "camera";
   assert.ok(await view.startWorkout());
-  clock.now += 120_000;
+  advanceWorkoutTime(view, clock, 60_000);
+  view.lastWorkoutActivityAt = clock.now;
+  advanceWorkoutTime(view, clock, 60_000);
   await view.pauseWorkout();
   clock.now += 780_000;
   assert.ok(await view.startWorkout());
-  clock.now += 30_000;
+  advanceWorkoutTime(view, clock, 30_000);
   await view.finishWorkout("completed");
 
   assert.deepEqual(captured, [{reps: 10, durationSec: 150, outcome: "completed"}]);
@@ -102,14 +113,15 @@ test("rest period and leave exclude non-active time", async () => {
   const clock = {now: 0};
   const view = loadWorkoutView({nowRef: clock});
   view.sessionId = "sess-rest";
+  view.videoSourceType = "camera";
   view.updateRestDisplay = () => {};
 
   assert.ok(await view.startWorkout());
-  clock.now = 60_000;
+  advanceWorkoutTime(view, clock, 60_000);
   view.startRestTimer(60);
-  clock.now = 120_000;
+  advanceWorkoutTime(view, clock, 60_000);
   view.finishRestPeriod();
-  clock.now = 150_000;
+  advanceWorkoutTime(view, clock, 30_000);
   await view.leave();
 
   assert.equal(view.getActiveElapsedSeconds(), 90);
@@ -142,42 +154,95 @@ test("pause during rest, mode switch, and poseTrackingLost keep T_active accurat
     },
   });
 
+  view.videoSourceType = "camera";
   assert.ok(await view.startWorkout());
-  clock.now = 20_000;
+  advanceWorkoutTime(view, clock, 20_000);
   view.startRestTimer(30);
-  clock.now = 35_000;
+  advanceWorkoutTime(view, clock, 15_000);
   await view.pauseWorkout();
-  clock.now = 55_000;
+  advanceWorkoutTime(view, clock, 20_000);
   assert.ok(await view.startWorkout());
   assert.equal(view.activeSpanStartTime, null);
-  clock.now = 70_000;
+  advanceWorkoutTime(view, clock, 15_000);
   view.finishRestPeriod();
   assert.equal(view.activeSpanStartTime, 70_000);
-  clock.now = 80_000;
+  advanceWorkoutTime(view, clock, 10_000);
 
   assert.ok(await view.changeWorkoutMode("manual"));
   assert.equal(view.getActiveElapsedSeconds(), 0);
   assert.ok(await view.startWorkout());
-  clock.now = 95_000;
+  advanceWorkoutTime(view, clock, 15_000);
   await view.pauseWorkout();
   assert.equal(view.getActiveElapsedSeconds(), 15);
 
   assert.ok(await view.changeWorkoutMode("ai"));
   assert.equal(view.getActiveElapsedSeconds(), 30);
 
+  assert.ok(await view.changeWorkoutMode("ai"));
   view.videoSourceType = "camera";
   assert.ok(await view.startWorkout());
-  clock.now = 105_000;
+  advanceWorkoutTime(view, clock, 10_000);
   view.dispatchAngleToFSM(null, clock.now, "knee", true);
   await view.poseRequest;
   assert.equal(view.poseTrackingLost, true);
-  clock.now = 125_000;
+  advanceWorkoutTime(view, clock, 20_000);
   view.dispatchAngleToFSM(170, clock.now, "knee", false);
   await view.poseRequest;
   assert.equal(view.poseTrackingLost, false);
-  clock.now = 130_000;
+  advanceWorkoutTime(view, clock, 5_000);
   await view.pauseWorkout();
   assert.equal(view.getActiveElapsedSeconds(), 45);
+});
+
+test("manual reps keep no-camera time active but idle time auto-pauses", async () => {
+  const clock = {now: 0};
+  const view = loadWorkoutView({nowRef: clock});
+  Object.assign(view, {
+    sessionId: "manual-session",
+    workoutMode: "manual",
+    targetReps: 20,
+    manualSetReps: new Map(),
+    manualSetKey: () => "manual-set",
+  });
+
+  assert.ok(await view.startWorkout());
+  assert.ok(view.changeManualReps(1));
+  advanceWorkoutTime(view, clock, 60_000);
+  assert.ok(view.changeManualReps(1));
+  advanceWorkoutTime(view, clock, 60_000);
+  assert.ok(view.changeManualReps(1));
+  assert.equal(view.getActiveElapsedSeconds(), 120);
+
+  advanceWorkoutTime(view, clock, 120_000);
+  assert.equal(view.isWorkingOut, false);
+  const elapsedAtIdlePause = view.getActiveElapsedSeconds();
+  clock.now += 600_000;
+  view.syncActiveTimer(clock.now);
+  assert.equal(view.getActiveElapsedSeconds(), elapsedAtIdlePause);
+});
+
+test("AI mode without a video source never records active time", async () => {
+  const clock = {now: 0};
+  const view = loadWorkoutView({nowRef: clock});
+  Object.assign(view, {sessionId: "ai-no-video", workoutMode: "ai"});
+
+  assert.ok(await view.startWorkout());
+  advanceWorkoutTime(view, clock, 600_000);
+  assert.equal(view.getActiveElapsedSeconds(), 0);
+});
+
+test("a long timer tick after sleep is excluded and pauses the workout", async () => {
+  const clock = {now: 0};
+  const view = loadWorkoutView({nowRef: clock});
+  Object.assign(view, {sessionId: "sleep-session", workoutMode: "manual"});
+
+  assert.ok(await view.startWorkout());
+  advanceWorkoutTime(view, clock, 1_000);
+  clock.now += 600_000;
+  view.syncActiveTimer(clock.now);
+
+  assert.equal(view.isWorkingOut, false);
+  assert.equal(view.getActiveElapsedSeconds(), 1);
 });
 
 test("progress completion rate helpers never round 69.99 or 49.6 up to 70 or 50", () => {

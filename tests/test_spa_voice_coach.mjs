@@ -71,6 +71,7 @@ test("SPA starts each set with the new set number and ignores feedback from the 
   assert.equal(cues.length, 0);
 
   view.finishRestPeriod();
+  await view.poseRequest;
   view.dispatchAngleToFSM(170, 100);
   assert.equal(requests[1].args[4], 2);
   requests[1].resolve({rep_count: 0});
@@ -224,7 +225,7 @@ test("HUD starts, pauses and resumes a rest countdown without losing reps or res
   intervals.get(view.restTimerInterval)();
   assert.equal(view.restRemainingSec, 58);
   assert.equal(view.repCount, 6);
-  assert.deepEqual(pauses, [false, true, false]);
+  assert.deepEqual(pauses, [false, true, true, false]);
 });
 
 test("HUD next uses the exercise switch and preserves an active rest at the last exercise", async () => {
