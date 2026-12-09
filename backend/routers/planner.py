@@ -1,6 +1,7 @@
 """Smart Weekly Planner API Router."""
 
 from datetime import date, datetime
+import re
 from typing import Any
 from copy import deepcopy
 from fastapi import APIRouter, HTTPException, Request
@@ -456,6 +457,78 @@ def upload_custom_plan(payload: PlanUploadRequest, request: Request):
         raise HTTPException(status_code=400, detail=f"Lỗi đọc file giáo án: {str(exc)}")
 
 
+def _parse_strict_int(value: Any, *, min_value: int, max_value: int, error_msg: str) -> int:
+    if isinstance(value, bool):
+        raise HTTPException(status_code=422, detail=error_msg)
+    if isinstance(value, int):
+        num = value
+    elif isinstance(value, str) and re.fullmatch(r"-?\d+", value.strip()):
+        num = int(value.strip())
+    else:
+        raise HTTPException(status_code=422, detail=error_msg)
+    if num < min_value or num > max_value:
+        raise HTTPException(status_code=422, detail=error_msg)
+    return num
+
+
+def _validate_reps(value: Any, exercise_label: str) -> int | str:
+    error_msg = f"Bài '{exercise_label}': Reps phải từ 1–100 hoặc dạng thời gian 5s–300s (vd: 45s)."
+    if isinstance(value, bool) or value is None:
+        raise HTTPException(status_code=422, detail=error_msg)
+    if isinstance(value, int):
+        if 1 <= value <= 100:
+            return value
+        raise HTTPException(status_code=422, detail=error_msg)
+    if isinstance(value, str):
+        s = value.strip()
+        if re.fullmatch(r"\d+", s):
+            n = int(s)
+            if 1 <= n <= 100:
+                return str(n)
+            raise HTTPException(status_code=422, detail=error_msg)
+        match = re.fullmatch(r"(\d+)\s*s", s, flags=re.IGNORECASE)
+        if match:
+            n = int(match.group(1))
+            if 5 <= n <= 300:
+                return f"{n}s"
+    raise HTTPException(status_code=422, detail=error_msg)
+
+
+def _validate_manual_exercise(ex: dict[str, Any]) -> dict[str, Any]:
+    cleaned = dict(ex)
+    label = (cleaned.get("name") or "Bài tập").strip() or "Bài tập"
+    cleaned["sets"] = _parse_strict_int(
+        cleaned.get("sets"),
+        min_value=1,
+        max_value=10,
+        error_msg=f"Bài '{label}': Sets phải là số nguyên từ 1 đến 10.",
+    )
+    cleaned["reps"] = _validate_reps(cleaned.get("reps"), label)
+    raw_hold = cleaned.get("hold_seconds")
+    cleaned["hold_seconds"] = (
+        0
+        if raw_hold is None or raw_hold == ""
+        else _parse_strict_int(
+            raw_hold,
+            min_value=0,
+            max_value=180,
+            error_msg=f"Bài '{label}': Thời gian giữ (s) phải là số nguyên từ 0 đến 180.",
+        )
+    )
+    raw_rest = cleaned.get("rest_sec")
+    cleaned["rest_sec"] = (
+        60
+        if raw_rest is None or raw_rest == ""
+        else _parse_strict_int(
+            raw_rest,
+            min_value=10,
+            max_value=300,
+            error_msg=f"Bài '{label}': Thời gian nghỉ (s) phải là số nguyên từ 10 đến 300.",
+        )
+    )
+    return cleaned
+
+
 @router.post("/update-day")
 @action_storage.synchronized_plan
 def update_single_day(payload: DayUpdateRequest, request: Request):
@@ -475,28 +548,30 @@ def update_single_day(payload: DayUpdateRequest, request: Request):
     # Ensure all exercises have a valid id, auto-matching catalog if needed
     catalog = get_catalog()
     cleaned_exercises = []
-    for ex in payload.exercises:
-        ex_id = ex.get("id")
-        ex_name = (ex.get("name") or "").strip().lower()
-        
-        # If ID is missing or marked custom, try fuzzy/name matching against catalog
-        if not ex_id or ex_id == "custom":
-            matched = next(
-                (c for c in catalog if 
-                 c["name"].lower() == ex_name or 
-                 c.get("name_en", "").lower() == ex_name or 
-                 c["id"].lower() == ex_name or
-                 c["name"].lower() in ex_name or
-                 (len(ex_name) > 3 and ex_name in c["name"].lower())),
-                None
-            )
-            if matched:
-                ex["id"] = matched["id"]
-                if not ex.get("primary_muscle"):
-                    ex["primary_muscle"] = matched.get("primary_muscles", ["Toàn thân"])[0]
-            else:
-                ex["id"] = "custom"
-        cleaned_exercises.append(ex)
+    if not payload.is_rest:
+        for ex in payload.exercises:
+            ex = _validate_manual_exercise(ex)
+            ex_id = ex.get("id")
+            ex_name = (ex.get("name") or "").strip().lower()
+            
+            # If ID is missing or marked custom, try fuzzy/name matching against catalog
+            if not ex_id or ex_id == "custom":
+                matched = next(
+                    (c for c in catalog if 
+                     c["name"].lower() == ex_name or 
+                     c.get("name_en", "").lower() == ex_name or 
+                     c["id"].lower() == ex_name or
+                     c["name"].lower() in ex_name or
+                     (len(ex_name) > 3 and ex_name in c["name"].lower())),
+                    None
+                )
+                if matched:
+                    ex["id"] = matched["id"]
+                    if not ex.get("primary_muscle"):
+                        ex["primary_muscle"] = matched.get("primary_muscles", ["Toàn thân"])[0]
+                else:
+                    ex["id"] = "custom"
+            cleaned_exercises.append(ex)
         
     schedule[target_idx] = {
         "day": payload.day,

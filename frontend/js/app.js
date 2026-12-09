@@ -10,7 +10,7 @@ import { Capybara } from "./components/capybara.js?v=3.0.4";
 import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.3";
 
 import { DashboardView } from "./views/dashboard.js?v=3.0.2";
-import { PlannerView } from "./views/planner.js?v=3.0.4";
+import { PlannerView } from "./views/planner.js?v=3.0.6";
 import { LibraryView } from "./views/library.js?v=3.0.3";
 import { WorkoutView } from "./views/workout.js?v=3.0.9";
 import { ProgressView } from "./views/progress.js?v=3.0.5";
