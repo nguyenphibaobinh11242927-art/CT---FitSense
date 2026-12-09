@@ -67,7 +67,7 @@
         "incline_push_up",
         "wall_push_up"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/push_up.gif"
     },
     {
       "id": "knee_push_up",
@@ -103,7 +103,7 @@
         "wall_push_up",
         "incline_push_up"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/knee_push_up.gif"
     },
     {
       "id": "wall_push_up",
@@ -135,7 +135,7 @@
       "alternatives": [
         "incline_push_up"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/wall_push_up.gif"
     },
     {
       "id": "incline_push_up",
@@ -169,7 +169,7 @@
       "alternatives": [
         "wall_push_up"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/incline_push_up.gif"
     },
     {
       "id": "plank",
@@ -202,7 +202,7 @@
         "dead_bug",
         "bird_dog"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/plank.gif"
     },
     {
       "id": "dead_bug",
@@ -234,7 +234,7 @@
         "bird_dog",
         "plank"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/dead_bug.gif"
     },
     {
       "id": "bird_dog",
@@ -270,7 +270,7 @@
       "alternatives": [
         "dead_bug"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/bird_dog.gif"
     },
     {
       "id": "glute_bridge",
@@ -303,7 +303,7 @@
         "calf_raise",
         "squat"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/glute_bridge.gif"
     },
     {
       "id": "calf_raise",
@@ -367,7 +367,7 @@
         "band_triceps",
         "wall_push_up"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/bench_dip.gif"
     },
     {
       "id": "band_triceps",
@@ -398,7 +398,7 @@
       "alternatives": [
         "wall_push_up"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/band_triceps.gif"
     },
     {
       "id": "band_row",
@@ -430,7 +430,7 @@
       "alternatives": [
         "superman"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/band_row.gif"
     },
     {
       "id": "superman",
@@ -462,7 +462,7 @@
       "alternatives": [
         "bird_dog"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/superman.gif"
     },
     {
       "id": "jumping_jack",
@@ -526,7 +526,7 @@
       "alternatives": [
         "calf_raise"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/march_in_place.gif"
     },
     {
       "id": "reverse_lunge",
@@ -561,7 +561,7 @@
         "squat",
         "chair_squat"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/reverse_lunge.gif"
     },
     {
       "id": "split_squat",
@@ -597,7 +597,7 @@
         "chair_squat",
         "jumping_jack"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/split_squat.gif"
     },
     {
       "id": "chair_squat",
@@ -634,7 +634,7 @@
         "split_squat",
         "squat"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/chair_squat.gif"
     },
     {
       "id": "standing_w_raise",
@@ -667,7 +667,7 @@
         "superman",
         "band_row"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/standing_w_raise.gif"
     },
     {
       "id": "hamstring_walkout",
@@ -705,7 +705,7 @@
         "squat",
         "chair_squat"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/hamstring_walkout.gif"
     },
     {
       "id": "single_leg_bridge",
@@ -740,7 +740,7 @@
         "split_squat",
         "squat"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/single_leg_bridge.gif"
     },
     {
       "id": "self_resisted_curl",
@@ -770,7 +770,7 @@
         "band_biceps_curl",
         "band_row"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/self_resisted_curl.gif"
     },
     {
       "id": "side_plank",
@@ -806,7 +806,7 @@
         "plank_shoulder_tap",
         "reverse_lunge"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/side_plank.gif"
     },
     {
       "id": "plank_shoulder_tap",
@@ -844,7 +844,7 @@
         "side_plank",
         "push_up"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/plank_shoulder_tap.gif"
     },
     {
       "id": "band_pull_apart",
@@ -880,7 +880,7 @@
         "superman",
         "band_biceps_curl"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/band_pull_apart.gif"
     },
     {
       "id": "band_face_pull",
@@ -916,7 +916,7 @@
         "superman",
         "band_biceps_curl"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/band_face_pull.gif"
     },
     {
       "id": "band_biceps_curl",
@@ -951,7 +951,7 @@
         "bird_dog",
         "superman"
       ],
-      "media_gif": null
+      "media_gif": "assets/exercises/band_biceps_curl.gif"
     }
   ]
 }

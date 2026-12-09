@@ -91,8 +91,12 @@ class TestExerciseLibrary(unittest.TestCase):
 
     def test_media_gifs_exist(self):
         for ex in self.catalog:
-            if ex.get('media_gif'):
-                self.assertTrue((CATALOG_PATH.parents[1]/ex['media_gif']).is_file())
+            gif_rel = ex.get('media_gif')
+            self.assertTrue(gif_rel, f"Missing media_gif for {ex['id']}")
+            gif_path = CATALOG_PATH.parents[1] / gif_rel
+            self.assertTrue(gif_path.is_file(), f"GIF file not found: {gif_path}")
+            header = gif_path.read_bytes()[:6]
+            self.assertIn(header, (b'GIF89a', b'GIF87a'), f"Invalid GIF header for {gif_rel}")
 
 
 if __name__ == '__main__': unittest.main()
