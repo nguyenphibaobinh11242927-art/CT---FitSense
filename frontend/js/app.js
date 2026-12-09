@@ -7,6 +7,7 @@ import { API } from "./api.js?v=3.0.0";
 import { Store } from "./state.js?v=3.0.0";
 import { Toast } from "./components/toast.js?v=3.0.0";
 import { Capybara } from "./components/capybara.js?v=3.0.0";
+import { SpaceBg } from "./components/space-bg.js?v=3.1.0";
 
 import { DashboardView } from "./views/dashboard.js?v=3.0.0";
 import { PlannerView } from "./views/planner.js?v=3.0.0";
@@ -33,8 +34,9 @@ class FitSenseApp {
   async init() {
     console.log("⚡ Initializing FitSense Calisthenics Modern Web Platform...");
 
-    // Setup Theme
+    // Setup Theme & Animated Space Background
     this.setupTheme();
+    SpaceBg.init();
 
     // Setup Navigation Listeners
     this.setupNavigation();
@@ -239,6 +241,7 @@ class FitSenseApp {
         const next = curr === "dark" ? "light" : "dark";
         document.documentElement.setAttribute("data-theme", next);
         localStorage.setItem("fitsense_theme", next);
+        SpaceBg.syncTheme();
         themeToggleBtn.textContent = next === "dark" ? "🌙" : "☀️";
         Toast.info(`Đã chuyển sang chế độ ${next === "dark" ? "Obsidian Dark" : "Frost Light"}`);
       });
