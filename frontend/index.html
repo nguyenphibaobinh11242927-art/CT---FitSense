@@ -15,13 +15,14 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
 
   <!-- Core Stylesheets -->
-  <link rel="stylesheet" href="/css/style.css" />
+  <link rel="stylesheet" href="/css/style.css?v=2.3.0" />
   <link rel="stylesheet" href="/css/workout.css" />
 
   <!-- Google Identity Services SDK -->
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
+  <canvas id="space-bg-canvas" class="space-bg-canvas" aria-hidden="true"></canvas>
 
   <!-- ==========================================================================
        FULL-PAGE AUTHENTICATION GATE (Visible when not logged in)
@@ -565,6 +566,6 @@
   </div>
 
   <!-- Main ES6 Application Script with Cache-Busting Version -->
-  <script type="module" src="/js/app.js?v=2.2.0"></script>
+  <script type="module" src="/js/app.js?v=2.3.0"></script>
 </body>
 </html>
