@@ -13,7 +13,7 @@ function loadWorkoutView({nowRef, sendAngle, summaryReps = 0} = {}) {
   };
   const source = readFileSync(new URL("../frontend/js/views/workout.js", import.meta.url), "utf8")
     .replace(/import\.meta\.url/g, '"http://localhost/js/views/workout.js"')
-    .replace(/^import .*;\r?$/gm, "")
+    .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];\r?$/gm, "")
     .replace("export const WorkoutView", "const WorkoutView");
 
   const view = runInNewContext(source + "\nWorkoutView", {
@@ -46,7 +46,13 @@ function loadWorkoutView({nowRef, sendAngle, summaryReps = 0} = {}) {
     },
     structuredClone,
     cancelAnimationFrame() {},
-    document: {getElementById: () => null},
+    document: {
+      getElementById: () => null,
+      querySelector: () => null,
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {},
+    },
     window: {speechSynthesis: null},
   });
   view.voiceCoach = {enabled: false, busy: false, receive() {}, stop() {}};
@@ -55,10 +61,16 @@ function loadWorkoutView({nowRef, sendAngle, summaryReps = 0} = {}) {
 
 function loadProgressHelpers() {
   const source = readFileSync(new URL("../frontend/js/views/progress.js", import.meta.url), "utf8")
-    .replace(/^import .*;\r?$/gm, "")
-    .replace("export const ProgressView", "const ProgressView");
+    .replace(/^import\s+[\s\S]*?from\s+["'][^"']+["'];\r?$/gm, "")
+    .replace(/^export\s+(?=const|let|var|function|async\s+function)/gm, "");
   return runInNewContext(`${source}\n({ parseCompletionRate, formatCompletionRate })`, {
-    document: {getElementById: () => null},
+    document: {
+      getElementById: () => null,
+      querySelector: () => null,
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent() {},
+    },
     window: {},
   });
 }
@@ -137,7 +149,7 @@ test("pause during rest, mode switch, and poseTrackingLost keep T_active accurat
   await view.pauseWorkout();
   clock.now = 55_000;
   assert.ok(await view.startWorkout());
-  assert.equal(view.activeSpanStartTime, 0);
+  assert.equal(view.activeSpanStartTime, null);
   clock.now = 70_000;
   view.finishRestPeriod();
   assert.equal(view.activeSpanStartTime, 70_000);

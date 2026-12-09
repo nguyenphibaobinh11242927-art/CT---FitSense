@@ -346,7 +346,7 @@ export const WorkoutView = {
 
   sessionStartTime: 0,
   activeDurationMs: 0,
-  activeSpanStartTime: 0,
+  activeSpanStartTime: null,
   activeTimeVisibilityHandler: null,
   sessionTimerInterval: null,
   restCountdownTimer: null,
@@ -878,7 +878,7 @@ export const WorkoutView = {
     this.bindActiveTimeVisibilityListener();
     this.sessionStartTime = 0;
     this.activeDurationMs = 0;
-    this.activeSpanStartTime = 0;
+    this.activeSpanStartTime = null;
     this.poseTrackingLost = false;
     this.sessionId = null;
     this.poseRequest = null;
@@ -1026,7 +1026,7 @@ export const WorkoutView = {
       this.onRestFinishCallback = null;
       this.sessionStartTime = 0;
       this.activeDurationMs = 0;
-      this.activeSpanStartTime = 0;
+      this.activeSpanStartTime = null;
       this.sessionClosed = false;
       this.manualSetReps = new Map();
     }
@@ -1347,7 +1347,7 @@ export const WorkoutView = {
     const countEl = document.getElementById("hud-rep-count");
     if (countEl) countEl.textContent = this.repCount;
 
-    this.updateHUDDisplay(this.currentAngle, this.currentState, false, this.currentDepthPct, null);
+    this.updateHUDDisplay(this.currentAngle, this.currentState, this.currentDepthPct, null);
   },
 
   renderUpNextListUI() {
@@ -1457,15 +1457,15 @@ export const WorkoutView = {
     const trackingPaused = this.workoutMode === "ai" && this.videoSourceType !== "none" && this.poseTrackingLost;
     const shouldRun = Boolean(this.isWorkingOut && !this.isResting && !this.sessionClosed && !trackingPaused && visible);
     if (shouldRun) {
-      if (!this.activeSpanStartTime) this.activeSpanStartTime = now;
-    } else if (this.activeSpanStartTime) {
+      if (this.activeSpanStartTime === null) this.activeSpanStartTime = now;
+    } else if (this.activeSpanStartTime !== null) {
       this.activeDurationMs += Math.max(0, now - this.activeSpanStartTime);
-      this.activeSpanStartTime = 0;
+      this.activeSpanStartTime = null;
     }
   },
 
   getActiveElapsedSeconds(now = Date.now()) {
-    const runningMs = this.activeSpanStartTime ? Math.max(0, now - this.activeSpanStartTime) : 0;
+    const runningMs = this.activeSpanStartTime !== null ? Math.max(0, now - this.activeSpanStartTime) : 0;
     return Math.floor((this.activeDurationMs + runningMs) / 1000);
   },
 
