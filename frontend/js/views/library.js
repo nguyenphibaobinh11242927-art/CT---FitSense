@@ -212,7 +212,7 @@ export const LibraryView = {
     }
 
     return this.catalog.map((ex) => {
-      const gifSrc = ex.media_gif ? `/${ex.media_gif}` : null;
+      const gifSrc = ex.media_gif ? `/${ex.media_gif}?v=2` : null;
       return `
         <div class="lib-card">
           <div class="lib-card-media">
@@ -307,7 +307,7 @@ export const LibraryView = {
 
     try {
       const ex = await API.exercises.detail(exerciseId);
-      const gifSrc = ex.media_gif ? `/${ex.media_gif}` : null;
+      const gifSrc = ex.media_gif ? `/${ex.media_gif}?v=2` : null;
 
       modalBody.innerHTML = `
         <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 1rem;">
@@ -338,8 +338,8 @@ export const LibraryView = {
         ` : ""}
 
         ${gifSrc ? `
-          <div style="width: 100%; height: 220px; background: #000; border-radius: var(--radius-md); overflow: hidden; margin-bottom: 1.25rem; display: flex; align-items: center; justify-content: center;">
-            <img src="${gifSrc}" alt="${ex.name}" style="max-height: 100%; object-fit: contain;" />
+          <div style="width: 100%; height: 250px; background: #0b1221; border: 1px solid var(--border-color); border-radius: var(--radius-md); overflow: hidden; margin-bottom: 1.25rem; display: flex; align-items: center; justify-content: center;">
+            <img src="${gifSrc}" alt="${ex.name}" style="max-height: 100%; max-width: 100%; object-fit: contain; display: block;" />
           </div>
         ` : ""}
 
