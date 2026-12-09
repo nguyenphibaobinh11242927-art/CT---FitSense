@@ -5,17 +5,46 @@ Live Workout HUD with FSM rep counter, Muscle Recovery Heatmap, and Capybara Mas
 Also serves modern client-side frontend (HTML5/CSS3/ES6 JS) and static assets.
 """
 
+import mimetypes
+import os
 from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from backend.routers import auth, profile, exercises, planner, session, progress, capybara
-
 ROOT_DIR = Path(__file__).resolve().parents[1]
 FRONTEND_DIR = ROOT_DIR / "frontend"
 ASSETS_DIR = ROOT_DIR / "assets"
 MODELS_DIR = ROOT_DIR / "models"
+
+
+def _load_dotenv(env_path: Path) -> None:
+    """Populate missing environment variables from `.env` without overriding explicit env."""
+    if not env_path.is_file():
+        return
+    try:
+        lines = env_path.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        if key:
+            os.environ.setdefault(key, value)
+
+
+_load_dotenv(ROOT_DIR / ".env")
+
+from backend.routers import auth, profile, exercises, planner, session, progress, capybara
+
+# Windows MIME registries may map .mjs to text/plain, which browsers reject for modules.
+mimetypes.add_type("text/javascript", ".mjs")
 
 app = FastAPI(
     title="FitSense Calisthenics Platform",
@@ -39,7 +68,20 @@ app.add_middleware(
 async def add_no_cache_header(request, call_next):
     response = await call_next(request)
     path = request.url.path
-    if path.endswith((".js", ".css", ".html")) or path == "/" or "/api/" in path:
+    if path.endswith(".mjs"):
+        response.headers["Content-Type"] = "text/javascript"
+    is_versioned_static_asset = (
+        path.endswith((".js", ".mjs", ".css", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".woff", ".woff2", ".wasm", ".task"))
+        and bool(request.query_params.get("v"))
+        and not path.startswith("/api/")
+    )
+    if is_versioned_static_asset:
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        if "Pragma" in response.headers:
+            del response.headers["Pragma"]
+        if "Expires" in response.headers:
+            del response.headers["Expires"]
+    elif path.endswith((".js", ".mjs", ".css", ".html")) or path == "/" or "/api/" in path:
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"

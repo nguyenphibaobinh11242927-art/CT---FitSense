@@ -6,7 +6,7 @@ import uuid
 from pathlib import Path
 from threading import Lock
 from typing import Any
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 
 from backend.schemas import (
     FSMRepRequest,
@@ -16,6 +16,7 @@ from backend.schemas import (
     SessionSwitchExerciseRequest,
 )
 from backend.routers.exercises import get_catalog
+from src.exercise_library import MUSCLES, resolve_exercise
 from src.fsm_rep_counter import RepCounterFSM
 from src.session_view import DEFAULT_SESSION_EXERCISES
 from src.squat_correction import SquatCorrection
@@ -58,9 +59,11 @@ def get_default_exercises():
 @router.post("/start")
 def start_session(payload: SessionStartRequest):
     catalog = get_catalog()
-    exercise = next((ex for ex in catalog if ex["id"] == payload.exercise_id), None)
+    exercise = next((ex for ex in catalog if ex["id"] == payload.exercise_id), None) or resolve_exercise(
+        payload.exercise_id, catalog
+    )
     ex_name = exercise["name"] if exercise else payload.exercise_id
-    
+
     session_id = str(uuid.uuid4())
     exercise_index = payload.exercise_index
     current_set = payload.current_set or 1
@@ -77,6 +80,7 @@ def start_session(payload: SessionStartRequest):
         "session_id": session_id,
         "exercise_id": payload.exercise_id,
         "exercise_name": ex_name,
+        "exercise_list": list(payload.exercise_list or []),
         "target_reps": payload.target_reps,
         "current_set": current_set,
         "total_sets": total_sets,
@@ -180,7 +184,9 @@ def switch_session_exercise(payload: SessionSwitchExerciseRequest):
         raise HTTPException(status_code=422, detail="Hiệp tập không hợp lệ.")
     session = _session(payload.session_id)
     catalog = get_catalog()
-    exercise = next((ex for ex in catalog if ex["id"] == payload.exercise_id), None)
+    exercise = next((ex for ex in catalog if ex["id"] == payload.exercise_id), None) or resolve_exercise(
+        payload.exercise_id, catalog
+    )
     ex_name = payload.exercise_name or (exercise["name"] if exercise else payload.exercise_id)
     with session["lock"]:
         _require_open(session)
@@ -280,10 +286,108 @@ def _process_frame(session: dict, payload: FSMRepRequest):
     }
 
 
-@router.post("/finish")
-def finish_session(payload: SessionFinishRequest):
-    from backend.routers.progress import record_workout
+def _localize_primary_muscle(cat_ex: dict | None, fallback: str = "") -> str:
+    if not cat_ex or not cat_ex.get("primary_muscles"):
+        return fallback
+    pm = cat_ex["primary_muscles"]
+    if isinstance(pm, list):
+        return ", ".join(MUSCLES.get(m, m) for m in pm)
+    return MUSCLES.get(pm, str(pm))
 
+
+def _build_session_exercises(
+    session: dict,
+    payload: SessionFinishRequest,
+    summary: dict,
+    total_reps: int,
+    completion_rate: float,
+    catalog: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    by_id = {ex["id"]: ex for ex in catalog if isinstance(ex, dict) and ex.get("id")}
+
+    def _lookup_catalog(ex_id: str, ex_name: str = "") -> dict | None:
+        return by_id.get(ex_id) or resolve_exercise(ex_id, catalog) or (resolve_exercise(ex_name, catalog) if ex_name else None)
+
+    if isinstance(payload.exercises, list) and len(payload.exercises) > 0:
+        normalized_all: list[dict[str, Any]] = []
+        for item in payload.exercises:
+            if not isinstance(item, dict):
+                continue
+            ex_id = str(item.get("id") or item.get("exercise_id") or session["exercise_id"]).strip() or session["exercise_id"]
+            cat_ex = _lookup_catalog(ex_id, str(item.get("name") or ""))
+            ex_name = str(item.get("name") or (cat_ex["name"] if cat_ex else ex_id))
+            ex_reps = max(0, _positive_int(item.get("reps"), 0) if item.get("reps") not in (None, "", 0, "0") else 0)
+            target_reps = max(1, _positive_int(item.get("target_reps"), session["target_reps"]))
+            comp = round(min(100.0, ex_reps / target_reps * 100.0), 1)
+            entry: dict[str, Any] = {
+                "id": ex_id,
+                "name": ex_name,
+                "reps": ex_reps,
+                "target_reps": target_reps,
+                "completion_rate": comp,
+                "primary_muscle": str(item.get("primary_muscle") or _localize_primary_muscle(cat_ex)),
+            }
+            if item.get("substitute"):
+                entry["substitute"] = str(item["substitute"])
+            normalized_all.append(entry)
+        non_zero = [entry for entry in normalized_all if entry["reps"] > 0]
+        if non_zero:
+            return non_zero
+        if payload.duration_seconds > 0:
+            return normalized_all
+
+    sets_with_reps = [s for s in summary.get("sets", []) if (s.get("reps") or 0) > 0]
+    if sets_with_reps:
+        grouped: dict[tuple[int, str], int] = {}
+        order: list[tuple[int, str]] = []
+        for entry in sets_with_reps:
+            key = (int(entry.get("exercise_index", 0)), str(entry.get("exercise_id") or session["exercise_id"]))
+            if key not in grouped:
+                grouped[key] = 0
+                order.append(key)
+            grouped[key] += int(entry.get("reps") or 0)
+
+        ex_list = session.get("exercise_list") or []
+        result_list: list[dict[str, Any]] = []
+        for idx, ex_id in order:
+            ex_reps = grouped[(idx, ex_id)]
+            plan_item = ex_list[idx] if 0 <= idx < len(ex_list) and isinstance(ex_list[idx], dict) else {}
+            cat_ex = _lookup_catalog(ex_id, str(plan_item.get("name") or ""))
+            ex_name = str(plan_item.get("name") or (cat_ex["name"] if cat_ex else ex_id))
+            target_reps = max(1, int(session.get("planned_targets", {}).get(idx) or ex_reps))
+            item_dict: dict[str, Any] = {
+                "id": ex_id,
+                "name": ex_name,
+                "reps": ex_reps,
+                "target_reps": target_reps,
+                "completion_rate": round(min(100.0, ex_reps / target_reps * 100.0), 1),
+                "primary_muscle": str(plan_item.get("primary_muscle") or _localize_primary_muscle(cat_ex)),
+            }
+            if plan_item.get("substitute"):
+                item_dict["substitute"] = str(plan_item["substitute"])
+            result_list.append(item_dict)
+        return result_list
+
+    if total_reps > 0 or payload.duration_seconds > 0:
+        cat_ex = _lookup_catalog(session["exercise_id"], session["exercise_name"])
+        target_reps = max(1, int(summary.get("total_target_reps") or session["target_reps"] or 1))
+        return [{
+            "id": session["exercise_id"],
+            "name": session["exercise_name"],
+            "reps": total_reps,
+            "target_reps": target_reps,
+            "completion_rate": round(float(completion_rate), 1),
+            "primary_muscle": _localize_primary_muscle(cat_ex),
+        }]
+
+    return []
+
+
+@router.post("/finish")
+def finish_session(payload: SessionFinishRequest, request: Request = None):
+    from backend.routers.progress import record_workout, sync_user_progress_for_request
+
+    email = sync_user_progress_for_request(request)
     session = _session(payload.session_id)
     with session["lock"]:
         if "result" in session:
@@ -291,8 +395,15 @@ def finish_session(payload: SessionFinishRequest):
 
         summary = _summary(session)
         reps = summary["total_reps"] if session["mode"] == "ai" else payload.completed_reps
-        est_calories = round(reps * 0.4 + (payload.duration_seconds / 60) * 4, 1)
-        completion_rate = min(100.0, round(reps / summary["total_target_reps"] * 100, 1))
+        effective_active_seconds = (
+            payload.active_seconds
+            if payload.active_seconds is not None
+            else payload.duration_seconds
+        )
+        est_calories = round(reps * 0.4 + (effective_active_seconds / 60) * 4, 1)
+        completion_rate = min(100.0, reps / summary["total_target_reps"] * 100)
+        catalog = get_catalog()
+        session_exercises = _build_session_exercises(session, payload, summary, reps, completion_rate, catalog)
         record = record_workout(
             exercise_id=session["exercise_id"],
             reps=reps,
@@ -305,6 +416,9 @@ def finish_session(payload: SessionFinishRequest):
             status=payload.outcome,
             mode=session["mode"],
             sets=summary["sets"],
+            exercises=session_exercises,
+            active_seconds=payload.active_seconds,
+            email=email,
         )
         session["status"] = payload.outcome
         session["result"] = {

@@ -41,6 +41,12 @@ export function createVoiceCommands({
   let blockMessage = "";
   let attempt;
   let restart;
+  const idleWaiters = new Set();
+
+  function resolveIdle() {
+    for (const resolve of idleWaiters) resolve();
+    idleWaiters.clear();
+  }
 
   function cancelRestart() {
     if (restart !== undefined) cancel(restart);
@@ -54,6 +60,7 @@ export function createVoiceCommands({
       attempt.recognizer.abort();
     } catch {
       attempt = undefined;
+      resolveIdle();
     }
   }
 
@@ -102,12 +109,14 @@ export function createVoiceCommands({
       recognizer.onend = () => {
         if (attempt !== current) return;
         attempt = undefined;
+        resolveIdle();
         restartAfterQuiet();
       };
       onStatus("Đang mở micro…");
       recognizer.start();
     } catch {
       attempt = undefined;
+      resolveIdle();
       stop("Không mở được micro. Hãy kiểm tra quyền rồi thử lại.");
     }
   }
@@ -136,6 +145,10 @@ export function createVoiceCommands({
       } else {
         restartAfterQuiet();
       }
+    },
+    whenIdle() {
+      if (!attempt) return Promise.resolve();
+      return new Promise(resolve => idleWaiters.add(resolve));
     },
     stop,
   };

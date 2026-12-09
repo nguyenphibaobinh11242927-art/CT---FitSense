@@ -651,7 +651,7 @@
       ],
       "equipment": [],
       "avoid_if": [],
-      "description": "Chùng chân ngang (Lateral Lunge) tác động chính lên glutes, quads.",
+      "description": "Đưa tay chữ W đứng (Standing W Raise) tác động chính lên lưng trên, vai và cơ tay sau.",
       "steps": [
         "Đứng thẳng, khuỷu tay gập ngang thân tạo hình chữ W.",
         "Kéo bả vai ra sau và hơi nâng cánh tay trong biên độ thoải mái.",
@@ -662,10 +662,10 @@
       ],
       "safety_notes": "Thực hiện chậm, chỉ tập trong biên độ không đau; dừng lại nếu đau, chóng mặt hoặc mất kiểm soát. Nếu có chấn thương, cần hỏi chuyên gia trước khi tập.",
       "alternatives": [
-        "reverse_lunge",
-        "split_squat",
-        "squat",
-        "chair_squat"
+        "band_pull_apart",
+        "band_face_pull",
+        "superman",
+        "band_row"
       ],
       "media_gif": null
     },
@@ -756,7 +756,7 @@
       ],
       "equipment": [],
       "avoid_if": [],
-      "description": "Ngồi dựa tường (Wall Sit) tác động chính lên quads.",
+      "description": "Gập tay trước tự kháng lực (Self-resisted Biceps Curl) tác động chính lên cơ tay trước và vai.",
       "steps": [
         "Đứng thẳng, một bàn tay đỡ nhẹ cổ tay đối diện.",
         "Gập tay đang tập lên trong khi tay kia tạo lực cản vừa phải.",
@@ -767,10 +767,8 @@
       ],
       "safety_notes": "Thực hiện chậm, chỉ tập trong biên độ không đau; dừng lại nếu đau, chóng mặt hoặc mất kiểm soát. Nếu có chấn thương, cần hỏi chuyên gia trước khi tập.",
       "alternatives": [
-        "jumping_jack",
-        "reverse_lunge",
-        "split_squat",
-        "squat"
+        "band_biceps_curl",
+        "band_row"
       ],
       "media_gif": null
     },

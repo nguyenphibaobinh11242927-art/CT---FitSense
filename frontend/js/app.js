@@ -3,18 +3,19 @@
  * SPA View Router, Authentication Controller, Theme Manager & Event Coordinator
  */
 
-import { API } from "./api.js?v=3.0.0";
+import { API } from "./api.js?v=3.0.1";
 import { Store } from "./state.js?v=3.0.0";
 import { Toast } from "./components/toast.js?v=3.0.0";
-import { Capybara } from "./components/capybara.js?v=3.0.0";
+import { Capybara } from "./components/capybara.js?v=3.0.4";
+import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.3";
 import { SpaceBg } from "./components/space-bg.js?v=3.1.0";
 
-import { DashboardView } from "./views/dashboard.js?v=3.0.0";
-import { PlannerView } from "./views/planner.js?v=3.0.0";
-import { LibraryView } from "./views/library.js?v=3.0.0";
-import { WorkoutView } from "./views/workout.js?v=3.0.0";
-import { ProgressView } from "./views/progress.js?v=3.0.0";
-import { ProfileView } from "./views/profile.js?v=3.0.0";
+import { DashboardView } from "./views/dashboard.js?v=3.0.2";
+import { PlannerView } from "./views/planner.js?v=3.0.6";
+import { LibraryView } from "./views/library.js?v=3.0.3";
+import { WorkoutView } from "./views/workout.js?v=3.0.9";
+import { ProgressView } from "./views/progress.js?v=3.0.5";
+import { ProfileView } from "./views/profile.js?v=3.0.4";
 
 const VIEWS = {
   dashboard: DashboardView,
@@ -48,8 +49,18 @@ class FitSenseApp {
     // Close Modals when clicking backdrop or close buttons
     this.setupModals();
 
+    // Initialize Capybara AI Chat Component (SCRUM-31)
+    CapybaraChat.init();
+    document.addEventListener("capy:plan-updated", () => {
+      PlannerView.scheduleData = null;
+      if (this.currentView === "planner") void PlannerView.render(true);
+    });
+
     // Global helper methods for cross-view navigation
     window.navigateTo = (viewName, forceRefresh = false) => this.switchView(viewName, true, forceRefresh);
+    window.App = {
+      navigate: (viewName, forceRefresh = true) => this.switchView(viewName, true, forceRefresh),
+    };
     window.startWorkoutSession = (
       exId,
       exName,
@@ -64,8 +75,9 @@ class FitSenseApp {
       const selectedPrescription = Array.isArray(exerciseListOrPrescription)
         ? prescription
         : exerciseListOrPrescription || prescription;
-      this.switchView("workout");
-      WorkoutView.startSession(exId, exName, reps, day, exerciseList, selectedPrescription);
+      void this.switchView("workout")
+        .then(() => WorkoutView.startSession(exId, exName, reps, day, exerciseList, selectedPrescription))
+        .catch((error) => console.error("Could not start workout session:", error));
     };
 
     // Check Authentication Status:
@@ -84,6 +96,10 @@ class FitSenseApp {
   }
 
   showAuthGate() {
+    this._activeUserEmail = null;
+    ProgressView.resetState();
+    Store.set("user", null);
+    CapybaraChat.setActiveUser(null);
     const gate = document.getElementById("auth-gate-screen");
     const appWrapper = document.getElementById("app-wrapper");
     if (gate) gate.style.display = "flex";
@@ -91,6 +107,13 @@ class FitSenseApp {
   }
 
   async showApp(user) {
+    const nextEmail = user?.email || null;
+    if (this._activeUserEmail !== nextEmail) {
+      ProgressView.resetState();
+      this._activeUserEmail = nextEmail;
+    }
+    Store.set("user", user);
+    CapybaraChat.setActiveUser(user);
     const gate = document.getElementById("auth-gate-screen");
     const appWrapper = document.getElementById("app-wrapper");
     if (gate) gate.style.display = "none";
@@ -109,24 +132,8 @@ class FitSenseApp {
     const initialHash = window.location.hash.replace("#", "") || "dashboard";
     await this.switchView(VIEWS[initialHash] ? initialHash : "dashboard");
 
-    // Pre-warm other tabs silently in background so switching tabs is 0ms instantaneous
-    this.prewarmAllViews();
-
     // Check and show daily welcome popup
     await this.checkAndShowDailyWelcome();
-  }
-
-  prewarmAllViews() {
-    const order = ["workout", "planner", "library", "progress", "profile", "dashboard"];
-    order.forEach((viewKey, idx) => {
-      if (viewKey === this.currentView) return;
-      setTimeout(() => {
-        const sec = document.getElementById(`view-${viewKey}`);
-        if (sec && sec.children.length === 0 && VIEWS[viewKey]) {
-          VIEWS[viewKey].render(false).catch(() => {});
-        }
-      }, 150 + idx * 180);
-    });
   }
 
   async checkAndShowDailyWelcome() {
@@ -243,6 +250,9 @@ class FitSenseApp {
         localStorage.setItem("fitsense_theme", next);
         SpaceBg.syncTheme();
         themeToggleBtn.textContent = next === "dark" ? "🌙" : "☀️";
+        if (typeof CustomEvent === "function") {
+          document.dispatchEvent(new CustomEvent("fitsense:theme-changed", { detail: { theme: next } }));
+        }
         Toast.info(`Đã chuyển sang chế độ ${next === "dark" ? "Obsidian Dark" : "Frost Light"}`);
       });
     }
@@ -304,9 +314,8 @@ class FitSenseApp {
       targetSection.classList.add("active");
     }
 
-    // Fast scroll reset without locking smooth animation hitch
     if (window.scrollY > 40) {
-      window.scrollTo(0, 0);
+      requestAnimationFrame(() => window.scrollTo(0, 0));
     }
 
     // Yield one frame so the browser paints the newly switched tab at 0ms before running any render logic
@@ -586,10 +595,12 @@ class FitSenseApp {
       const statusEl = document.getElementById("google-client-id-status");
       if (cid) {
         localStorage.setItem("fitsense_google_client_id", cid);
+        localStorage.setItem("fitsense_google_client_id_custom", "1");
         try {
           await API.auth.saveConfig(cid);
         } catch {}
         this.googleClientId = cid;
+        this._gsiInitialized = false;
         if (statusEl) {
           statusEl.innerHTML = `<span style="color: #137333; font-weight: 600;">🟢 Đã lưu và kích hoạt Google Client ID!</span>`;
         }
@@ -597,11 +608,13 @@ class FitSenseApp {
         Toast.success("Đã kích hoạt Google OAuth chính thức thành công!");
       } else {
         localStorage.removeItem("fitsense_google_client_id");
+        localStorage.removeItem("fitsense_google_client_id_custom");
         try {
           await API.auth.saveConfig("");
         } catch {}
         this.googleClientId = "";
         this.googleTokenClient = null;
+        this._gsiInitialized = false;
         if (statusEl) {
           statusEl.innerHTML = `<span style="color: #5f6368;">Đã xóa Client ID cá nhân.</span>`;
         }
@@ -865,10 +878,14 @@ class FitSenseApp {
   async initGoogleIdentity() {
     try {
       let clientId = "";
+      let isDefaultClientId = true;
       try {
         const cfg = await API.auth.config();
         if (cfg && cfg.google_client_id) {
           clientId = cfg.google_client_id;
+        }
+        if (cfg && cfg.is_default_client_id === false) {
+          isDefaultClientId = false;
         }
       } catch {
         // Ignore network err
@@ -877,6 +894,9 @@ class FitSenseApp {
       if (!clientId) {
         clientId = localStorage.getItem("fitsense_google_client_id") || "211629740739-utd4fhgshgoddif6puq44bq69tl5up8m.apps.googleusercontent.com";
       }
+
+      const isLocalDev = ["localhost", "127.0.0.1", "0.0.0.0"].includes(window.location.hostname);
+      const isCustomConfigured = Boolean(localStorage.getItem("fitsense_google_client_id_custom")) || !isDefaultClientId;
 
       this.googleClientId = clientId || "";
       if (clientId) {
@@ -888,6 +908,16 @@ class FitSenseApp {
       if (inputEl && clientId) {
         inputEl.value = clientId;
       }
+
+      if (isLocalDev && !isCustomConfigured) {
+        const container = document.getElementById("google-gsi-official-container");
+        if (container) container.style.display = "none";
+        if (statusEl) {
+          statusEl.innerHTML = `<span style="color: var(--text-secondary);">Môi trường Local: đang dùng Bộ chọn tài khoản Google nội bộ (nhập Client ID tùy chỉnh nếu cần OAuth thật).</span>`;
+        }
+        return;
+      }
+
       if (statusEl) {
         if (clientId) {
           statusEl.innerHTML = `<span style="color: #137333; font-weight: 600;">🟢 Đang sử dụng Google OAuth Client ID (${clientId.slice(0, 16)}...)</span>`;
@@ -899,10 +929,12 @@ class FitSenseApp {
       if (!clientId) return;
 
       const setupGsi = () => {
+        if (this._gsiInitialized) return;
         if (window.google?.accounts?.oauth2) {
           this.setupGoogleTokenClient(clientId);
         }
         if (!window.google?.accounts?.id) return;
+        this._gsiInitialized = true;
         try {
           window.google.accounts.id.initialize({
             client_id: clientId,
@@ -929,7 +961,7 @@ class FitSenseApp {
       if (window.google?.accounts?.id || window.google?.accounts?.oauth2) {
         setupGsi();
       } else {
-        window.addEventListener("load", setupGsi);
+        window.addEventListener("load", setupGsi, { once: true });
         setTimeout(setupGsi, 1500);
       }
     } catch (e) {

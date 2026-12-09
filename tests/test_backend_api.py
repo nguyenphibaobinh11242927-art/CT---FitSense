@@ -2,17 +2,40 @@
 
 import unittest
 import json
+from datetime import date, timedelta
+from pathlib import Path
+import tempfile
 from unittest.mock import patch
 from fastapi.testclient import TestClient
 from backend.main import app
-from backend.routers import planner, progress, session
+from backend.routers import auth, planner, progress, session
+import backend.weekly_action_storage as weekly_action_storage
+import src.profile as profile_mod
 from src.school_ai import FitAIServiceError
 
 
 class TestBackendAPI(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._tmp_dir = tempfile.TemporaryDirectory()
+        tmp_root = Path(cls._tmp_dir.name)
+        cls._class_patchers = [
+            patch.object(auth, "USERS_FILE", tmp_root / "users.json"),
+            patch.object(auth, "OAUTH_CONFIG_FILE", tmp_root / "oauth_config.json"),
+            patch.object(profile_mod, "PROFILE_DIR", tmp_root / "profiles"),
+            patch.object(weekly_action_storage, "STORE", tmp_root / "api_weekly_plans"),
+            patch.object(progress, "PROGRESS_STORE", tmp_root / "api_progress"),
+        ]
+        for patcher in cls._class_patchers:
+            patcher.start()
         cls.client = TestClient(app)
+
+    @classmethod
+    def tearDownClass(cls):
+        for patcher in reversed(getattr(cls, "_class_patchers", [])):
+            patcher.stop()
+        if hasattr(cls, "_tmp_dir"):
+            cls._tmp_dir.cleanup()
 
     def test_health_check(self):
         res = self.client.get("/api/health")
@@ -21,78 +44,125 @@ class TestBackendAPI(unittest.TestCase):
         self.assertEqual(data["status"], "online")
         self.assertIn("FitSense", data["platform"])
 
+    def test_mjs_assets_are_served_as_javascript_modules(self):
+        for path in ("/assets/webcam/voice_coach.mjs", "/js/camera_position.mjs"):
+            with self.subTest(path=path):
+                res = self.client.get(path)
+                self.assertEqual(res.status_code, 200)
+                self.assertIn("javascript", res.headers.get("content-type", ""))
+
+    def test_pose_worker_is_served_as_a_versioned_javascript_asset(self):
+        response = self.client.get("/js/workers/pose_landmarker.worker.js?v=3.0.1")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(
+            response.headers.get("content-type", "").split(";", 1)[0],
+            ("application/javascript", "text/javascript"),
+        )
+        self.assertEqual(
+            response.headers.get("cache-control"),
+            "public, max-age=31536000, immutable",
+        )
+
+    def test_only_versioned_static_assets_receive_immutable_cache_headers(self):
+        versioned_asset = self.client.get("/js/app.js?v=3.0.0")
+        unversioned_asset = self.client.get("/js/app.js")
+        api_response = self.client.get("/api/health")
+
+        self.assertEqual(
+            versioned_asset.headers.get("cache-control"),
+            "public, max-age=31536000, immutable",
+        )
+        self.assertEqual(
+            unversioned_asset.headers.get("cache-control"),
+            "no-cache, no-store, must-revalidate",
+        )
+        self.assertEqual(
+            api_response.headers.get("cache-control"),
+            "no-cache, no-store, must-revalidate",
+        )
+
     def test_auth_me_and_login(self):
+        import tempfile
         import uuid
+        from pathlib import Path
+        import src.profile as profile_mod
+
         unique_email = f"user_{uuid.uuid4().hex[:8]}@fitsense.vn"
 
-        # Initial state: not logged in (no demo user pre-created)
-        self.client.post("/api/auth/logout")
-        res = self.client.get("/api/auth/me")
-        self.assertEqual(res.status_code, 200)
-        data = res.json()
-        self.assertFalse(data["is_logged_in"])
-        self.assertIsNone(data["user"])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp_root = Path(tmpdir)
+            with (
+                patch.object(auth, "USERS_FILE", tmp_root / "users.json"),
+                patch.object(profile_mod, "PROFILE_DIR", tmp_root / "profiles"),
+            ):
+                # Initial state: not logged in (no demo user pre-created)
+                self.client.post("/api/auth/logout")
+                res = self.client.get("/api/auth/me")
+                self.assertEqual(res.status_code, 200)
+                data = res.json()
+                self.assertFalse(data["is_logged_in"])
+                self.assertIsNone(data["user"])
 
-        # Register a new user
-        reg_payload = {
-            "name": "Vận Động Viên Mới",
-            "email": unique_email,
-            "password": "Password123",
-            "height_cm": 172.0,
-            "weight_kg": 66.0,
-        }
-        res_reg = self.client.post("/api/auth/register", json=reg_payload)
-        self.assertEqual(res_reg.status_code, 200)
-        self.assertTrue(res_reg.json()["success"])
+                # Register a new user
+                reg_payload = {
+                    "name": "Vận Động Viên Mới",
+                    "email": unique_email,
+                    "password": "Password123",
+                    "height_cm": 172.0,
+                    "weight_kg": 66.0,
+                }
+                res_reg = self.client.post("/api/auth/register", json=reg_payload)
+                self.assertEqual(res_reg.status_code, 200)
+                self.assertTrue(res_reg.json()["success"])
 
-        # Me check after register
-        res_me = self.client.get("/api/auth/me")
-        self.assertTrue(res_me.json()["is_logged_in"])
-        self.assertEqual(res_me.json()["user"]["email"], unique_email)
+                # Me check after register
+                res_me = self.client.get("/api/auth/me")
+                self.assertTrue(res_me.json()["is_logged_in"])
+                self.assertEqual(res_me.json()["user"]["email"], unique_email)
 
-        # Login existing user
-        res_login = self.client.post("/api/auth/login", json={"email": unique_email, "password": "Password123"})
-        self.assertEqual(res_login.status_code, 200)
-        self.assertTrue(res_login.json()["success"])
+                # Login existing user
+                res_login = self.client.post("/api/auth/login", json={"email": unique_email, "password": "Password123"})
+                self.assertEqual(res_login.status_code, 200)
+                self.assertTrue(res_login.json()["success"])
 
-        # Test Auth Config
-        res_cfg = self.client.get("/api/auth/config")
-        self.assertEqual(res_cfg.status_code, 200)
-        self.assertIn("google_client_id", res_cfg.json())
+                # Test Auth Config
+                res_cfg = self.client.get("/api/auth/config")
+                self.assertEqual(res_cfg.status_code, 200)
+                self.assertIn("google_client_id", res_cfg.json())
 
-        # Test Google Auth - existing user
-        res_g_exist = self.client.post("/api/auth/google", json={"email": unique_email, "name": "Google User"})
-        self.assertEqual(res_g_exist.status_code, 200)
-        self.assertFalse(res_g_exist.json()["is_new_user"])
+                # Test Google Auth - existing user
+                res_g_exist = self.client.post("/api/auth/google", json={"email": unique_email, "name": "Google User"})
+                self.assertEqual(res_g_exist.status_code, 200)
+                self.assertFalse(res_g_exist.json()["is_new_user"])
 
-        # Test Google Auth - brand new user
-        new_g_email = f"googler_{uuid.uuid4().hex[:8]}@gmail.com"
-        res_g_new = self.client.post("/api/auth/google", json={"email": new_g_email, "name": "Google Newbie"})
-        self.assertEqual(res_g_new.status_code, 200)
-        self.assertTrue(res_g_new.json()["is_new_user"])
-        self.assertIn("google_data", res_g_new.json())
+                # Test Google Auth - brand new user
+                new_g_email = f"googler_{uuid.uuid4().hex[:8]}@gmail.com"
+                res_g_new = self.client.post("/api/auth/google", json={"email": new_g_email, "name": "Google Newbie"})
+                self.assertEqual(res_g_new.status_code, 200)
+                self.assertTrue(res_g_new.json()["is_new_user"])
+                self.assertIn("google_data", res_g_new.json())
 
-        # Complete Google registration onboarding
-        res_g_complete = self.client.post("/api/auth/google/complete-registration", json={
-            "email": new_g_email,
-            "name": "Google Newbie",
-            "height_cm": 175.0,
-            "weight_kg": 68.0,
-            "age": 23,
-            "gender": "Nam",
-            "goal": "Tăng cơ & Sức mạnh",
-            "fitness_level": "Beginner (Người mới bắt đầu)",
-            "environment": "Tại nhà (Home Workout)",
-            "restrictions": ["Không có hạn chế nào (Thể trạng hoàn toàn khỏe mạnh)"],
-            "equipment": ["Không có dụng cụ (Chỉ tập Bodyweight)"],
-        })
-        self.assertEqual(res_g_complete.status_code, 200)
-        self.assertTrue(res_g_complete.json()["success"])
+                # Complete Google registration onboarding
+                res_g_complete = self.client.post("/api/auth/google/complete-registration", json={
+                    "email": new_g_email,
+                    "name": "Google Newbie",
+                    "height_cm": 175.0,
+                    "weight_kg": 68.0,
+                    "age": 23,
+                    "gender": "Nam",
+                    "goal": "Tăng cơ & Sức mạnh",
+                    "fitness_level": "Beginner (Người mới bắt đầu)",
+                    "environment": "Tại nhà (Home Workout)",
+                    "restrictions": ["Không có hạn chế nào (Thể trạng hoàn toàn khỏe mạnh)"],
+                    "equipment": ["Không có dụng cụ (Chỉ tập Bodyweight)"],
+                })
+                self.assertEqual(res_g_complete.status_code, 200)
+                self.assertTrue(res_g_complete.json()["success"])
 
-        # Logout
-        res_logout = self.client.post("/api/auth/logout")
-        self.assertEqual(res_logout.status_code, 200)
-        self.assertTrue(res_logout.json()["success"])
+                # Logout
+                res_logout = self.client.post("/api/auth/logout")
+                self.assertEqual(res_logout.status_code, 200)
+                self.assertTrue(res_logout.json()["success"])
 
     def test_profile_bmi_calculation(self):
         res = self.client.post("/api/profile/bmi", json={"weight_kg": 65.0, "height_cm": 170.0})
@@ -214,6 +284,8 @@ class TestBackendAPI(unittest.TestCase):
 
     def test_fastapi_plan_preserves_saved_schedule_on_error_and_keeps_catalog_ids(self):
         email = "planner-audit@example.invalid"
+        token = "planner-audit-test-token"
+        headers = {"X-FitSense-Session": token}
         saved = [{"day": "Thứ 2", "focus": "Lịch đã lưu", "exercises": []}]
         profile = {
             "goal": "Sức bền & Tim mạch", "fitness_level": "Beginner",
@@ -228,7 +300,7 @@ class TestBackendAPI(unittest.TestCase):
             for day in range(1, 8)
         ]}
         with (
-            patch.dict(planner.CURRENT_SESSION, {"user_email": email}),
+            patch.dict(auth.SESSION_TOKENS, {token: {"user_email": email, "is_logged_in": True}}),
             patch.dict(planner.USER_SCHEDULES, {email: saved}),
             patch.object(planner, "load_profile", return_value=profile),
             patch.object(planner, "complete_with_school_ai", side_effect=[
@@ -236,22 +308,22 @@ class TestBackendAPI(unittest.TestCase):
             ]),
         ):
             for status in (503, 422):
-                rejected = self.client.post("/api/planner/generate", json={})
+                rejected = self.client.post("/api/planner/generate", json={}, headers=headers)
                 self.assertEqual(rejected.status_code, status)
                 self.assertIs(planner.USER_SCHEDULES[email], saved)
-            generated = self.client.post("/api/planner/generate", json={})
+            generated = self.client.post("/api/planner/generate", json={}, headers=headers)
             self.assertEqual(generated.status_code, 200, generated.text)
             exercise = generated.json()["schedule"][0]["exercises"][0]
             self.assertEqual((exercise["id"], exercise["hold_seconds"], exercise["rest_sec"]), ("wall_push_up", 3, 0))
             self.assertEqual(exercise["ai_alternative"]["id"], "push_up")
-            self.assertEqual(self.client.get("/api/planner/week").json()["schedule"][0]["exercises"][1]["id"],
+            self.assertEqual(self.client.get("/api/planner/week", headers=headers).json()["schedule"][0]["exercises"][1]["id"],
                              "wall_push_up")
 
             swap = {"day": "Thứ 2", "current_exercise_id": "wall_push_up", "exercise_index": 1}
             for excluded in ("squat", "incline_push_up"):
-                response = self.client.post("/api/planner/swap", json={**swap, "new_exercise_id": excluded})
+                response = self.client.post("/api/planner/swap", json={**swap, "new_exercise_id": excluded}, headers=headers)
                 self.assertEqual(response.status_code, 422, response.text)
-            response = self.client.post("/api/planner/swap", json={**swap, "new_exercise_id": "push_up"})
+            response = self.client.post("/api/planner/swap", json={**swap, "new_exercise_id": "push_up"}, headers=headers)
             self.assertEqual(response.status_code, 200, response.text)
             first, second = response.json()["day"]["exercises"]
             self.assertEqual(first["id"], "wall_push_up")
@@ -422,7 +494,10 @@ class TestBackendAPI(unittest.TestCase):
         self.assertTrue(len(prof_data["schedule_changes"]) > 0)
 
         # Verify that squat in schedule was replaced with a knee-safe exercise
-        res_sched = self.client.get("/api/planner/week")
+        email = auth.CURRENT_SESSION.get("user_email") or "knee_user@fitsense.vn"
+        token = "planner-knee-restriction-test-token"
+        with patch.dict(auth.SESSION_TOKENS, {token: {"user_email": email, "is_logged_in": True}}):
+            res_sched = self.client.get("/api/planner/week", headers={"X-FitSense-Session": token})
         self.assertEqual(res_sched.status_code, 200)
         all_exercises = [ex for d in res_sched.json()["schedule"] for ex in d.get("exercises", [])]
         ex_ids = [ex.get("id") for ex in all_exercises]
@@ -540,6 +615,41 @@ class TestBackendAPI(unittest.TestCase):
         data_deload = res_eval_deload.json()["evaluation"]
         self.assertEqual(data_deload["recommendation"]["strategy"], "deload")
 
+    def test_stats_preserves_streak_over_a_scheduled_rest_day(self):
+        from src.adaptive_weekly_plan import DAYS
+
+        yesterday = date.today() - timedelta(days=1)
+        history = [{
+            "actual_date": (date.today() - timedelta(days=2)).isoformat(),
+            "completion_rate": 50,
+            "reps": 1,
+            "duration_sec": 30,
+            "status": "completed",
+        }]
+        schedule = [{
+            "day": DAYS[yesterday.weekday()],
+            "is_rest": True,
+            "exercises": [],
+        }]
+        with patch.object(progress, "WORKOUT_HISTORY", history), patch.object(
+            planner, "get_user_schedule", return_value=schedule
+        ):
+            response = self.client.get("/api/progress/stats")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["current_streak_days"], 1)
+
+    def test_evaluation_rejects_boolean_completion_rate(self):
+        for completion_rate in (True, False):
+            with self.subTest(completion_rate=completion_rate):
+                response = self.client.post("/api/progress/evaluate", json={
+                    "session_id": "boolean-completion-rate",
+                    "completion_rate": completion_rate,
+                    "rpe": 5,
+                    "auto_apply": False,
+                })
+                self.assertEqual(response.status_code, 422)
+
     def test_capybara_status(self):
         res = self.client.get("/api/capybara/status")
         self.assertEqual(res.status_code, 200)
@@ -547,6 +657,821 @@ class TestBackendAPI(unittest.TestCase):
         self.assertIn("mood", data)
         self.assertIn("quote", data)
         self.assertIn("<svg", data["svg"])
+
+
+def test_scrum24_streak_preserves_actual_completion_rate(monkeypatch):
+    from backend.routers import progress
+    from backend.schemas import EvaluationSubmitRequest
+
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
+    monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+    workout = progress.record_workout("squat", 49, 60, 7, completion_rate=49.25)
+    result = progress.submit_evaluation(
+        EvaluationSubmitRequest(session_id=workout["id"], completion_rate=100, rpe=7, auto_apply=False)
+    )
+    assert progress.WORKOUT_HISTORY[0]["completion_rate"] == 49.25
+    assert result["evaluation"]["completion_rate"] == 49.25
+    assert progress.get_stats()["current_streak_days"] == 0
+
+    progress.record_workout("squat", 50, 60, 7, completion_rate=50)
+    assert progress.get_stats()["current_streak_days"] == 1
+
+
+def test_scrum25_evaluation_uses_stored_rate_and_rejects_invalid_streak_records(monkeypatch):
+    from backend.routers import progress
+    from backend.schemas import EvaluationSubmitRequest
+
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
+    monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+
+    workout = progress.record_workout(
+        "squat", 0, 600, 7, completion_rate=0, record_id="zero-reps"
+    )
+    response = progress.submit_evaluation(
+        EvaluationSubmitRequest(
+            session_id=workout["id"],
+            completion_rate=80.5,
+            rpe=7,
+            auto_apply=False,
+        )
+    )
+    assert response["evaluation"]["completion_rate"] == 0
+    assert progress.HAS_WORKED_OUT_TODAY is False
+    assert progress.get_stats()["current_streak_days"] == 0
+
+    abandoned = progress.record_workout(
+        "squat", 10, 600, 7, completion_rate=100, status="abandoned"
+    )
+    progress.submit_evaluation(
+        EvaluationSubmitRequest(
+            session_id=abandoned["id"],
+            completion_rate=100,
+            rpe=7,
+            auto_apply=False,
+        )
+    )
+    assert progress.get_stats()["current_streak_days"] == 0
+
+    invalid_rate = progress.record_workout(
+        "squat", 10, 600, 7, completion_rate=float("nan"), record_id="invalid-rate"
+    )
+    progress.submit_evaluation(
+        EvaluationSubmitRequest(
+            session_id=invalid_rate["id"],
+            completion_rate=100,
+            rpe=7,
+            auto_apply=False,
+        )
+    )
+    assert progress.WORKOUT_HISTORY[0]["status"] == "completed"
+    assert progress.HAS_WORKED_OUT_TODAY is False
+    assert progress.get_stats()["current_streak_days"] == 0
+    stats = progress.get_stats()
+    assert stats["average_completion_rate"] == 50.0
+    assert stats["invalid_completion_rate_records"] == 1
+
+    progress.WORKOUT_HISTORY[:] = [{
+        "id": "exercise-scope",
+        "actual_date": progress.date.today().isoformat(),
+        "completion_rate": 49.0,
+        "reps": 20,
+        "duration_sec": 30,
+        "status": "completed",
+        "exercises": [{
+            "id": "push_up",
+            "reps": 20,
+            "completion_rate": 100.0,
+        }],
+    }]
+    progress.HAS_WORKED_OUT_TODAY = False
+    result = progress.submit_evaluation(
+        EvaluationSubmitRequest(
+            session_id="exercise-scope",
+            scope="exercise",
+            exercise_id="push_up",
+            completion_rate=100,
+            rpe=7,
+            auto_apply=False,
+        )
+    )
+    assert result["evaluation"]["completion_rate"] == 100
+    assert progress.HAS_WORKED_OUT_TODAY is False
+
+
+def test_scrum25_known_workout_duration_overrides_payload_duration(monkeypatch):
+    from backend.routers import progress
+    from backend.schemas import EvaluationSubmitRequest
+
+    today = date.today().isoformat()
+    workout = {
+        "id": "stored-duration",
+        "actual_date": today,
+        "exercise_id": "squat",
+        "completion_rate": 49.0,
+        "reps": 1,
+        "completed_reps": 1,
+        "duration_sec": 30,
+        "status": "completed",
+    }
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [workout])
+    monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+
+    result = progress.submit_evaluation(EvaluationSubmitRequest(
+        session_id="stored-duration",
+        completion_rate=100,
+        duration_sec=900,
+        rpe=5,
+        auto_apply=False,
+    ))
+
+    assert result["evaluation"]["duration_sec"] == 30
+    assert progress.HAS_WORKED_OUT_TODAY is False
+    assert progress.get_stats()["current_streak_days"] == 0
+
+
+def test_scrum25_ad_hoc_zero_rep_evaluation_does_not_record_workout(monkeypatch):
+    from backend.routers import progress
+    from backend.schemas import EvaluationSubmitRequest
+
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
+    monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+
+    progress.submit_evaluation(EvaluationSubmitRequest(
+        session_id="ad-hoc-zero-reps",
+        completion_rate=80,
+        duration_sec=600,
+        rpe=5,
+        auto_apply=False,
+    ))
+
+    assert progress.WORKOUT_HISTORY == []
+    assert progress.HAS_WORKED_OUT_TODAY is False
+
+
+def test_scrum25_unknown_exercise_id_falls_back_to_schedule_for_auto_apply(monkeypatch):
+    from backend.routers import planner, progress
+    from backend.schemas import EvaluationSubmitRequest
+    from src.adaptive_weekly_plan import DAYS
+
+    today = date.today()
+    workout = {
+        "id": "custom-row-session",
+        "actual_date": today.isoformat(),
+        "exercise_id": "inverted_row",
+        "completion_rate": 60.0,
+        "reps": 12,
+        "completed_reps": 12,
+        "duration_sec": 60,
+        "status": "completed",
+    }
+    schedule = [{
+        "day": DAYS[(today.weekday() + 1) % 7],
+        "is_rest": False,
+        "workout_status": "planned",
+        "exercises": [{
+            "id": "inverted_row",
+            "name": "Inverted Row",
+            "primary_muscle": "Back",
+            "reps": "12/hiệp",
+            "target_reps": "30-45s",
+            "weight_kg": 10.0,
+            "duration_sec": None,
+            "hold_seconds": None,
+            "rest_sec": None,
+        }],
+    }]
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [workout])
+    monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+    monkeypatch.setattr(progress, "AUTO_APPLIED_BASELINES", {})
+    monkeypatch.setattr(planner, "get_user_schedule", lambda email: schedule)
+    synchronized = []
+    monkeypatch.setattr(
+        planner,
+        "_sync_action_plan",
+        lambda email, updated: synchronized.append(updated),
+    )
+
+    result = progress.submit_evaluation(EvaluationSubmitRequest(
+        session_id="custom-row-session",
+        completion_rate=60,
+        rpe=7,
+        auto_apply=True,
+    ))
+
+    assert result["success"] is True
+    assert synchronized
+    adjusted = synchronized[0][0]["exercises"][0]
+    assert adjusted["id"] == "inverted_row"
+    assert adjusted["reps"] == "12/hiệp"
+    assert adjusted["target_reps"] == "30-45s"
+    assert adjusted["weight_kg"] == 8.5
+    assert adjusted["rest_sec"] == 75
+
+
+def test_evaluate_exercise_scope_does_not_leak_other_session_exercises(monkeypatch):
+    from backend.routers import planner, progress
+    from backend.schemas import EvaluationSubmitRequest
+    from src.adaptive_weekly_plan import DAYS
+
+    today = date.today()
+    workout = {
+        "id": "multi-scope-session",
+        "actual_date": today.isoformat(),
+        "exercise_id": "plank",
+        "completion_rate": 60.0,
+        "reps": 20,
+        "completed_reps": 20,
+        "duration_sec": 300,
+        "status": "completed",
+        "sets": [
+            {"exercise_id": "push_up", "reps": 10},
+            {"exercise_id": "plank", "reps": 10},
+        ],
+        "exercises": [
+            {"id": "push_up", "name": "Standard Push-up", "reps": 10, "completion_rate": 60.0, "primary_muscle": "Ngực (Chest)"},
+            {"id": "plank", "name": "Plank Tĩnh", "reps": 10, "completion_rate": 100.0, "primary_muscle": "Bụng & Core"},
+        ],
+    }
+    schedule = [{
+        "day": DAYS[(today.weekday() + 1) % 7],
+        "is_rest": False,
+        "workout_status": "planned",
+        "exercises": [
+            {"id": "push_up", "name": "Standard Push-up", "reps": "12", "rest_sec": 60, "primary_muscle": "Ngực (Chest)"},
+            {"id": "plank", "name": "Plank Tĩnh", "reps": "45s", "rest_sec": 45, "primary_muscle": "Bụng & Core"},
+        ],
+    }]
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [workout])
+    monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+    monkeypatch.setattr(progress, "AUTO_APPLIED_BASELINES", {})
+    monkeypatch.setattr(planner, "get_user_schedule", lambda email: schedule)
+    synchronized = []
+    monkeypatch.setattr(
+        planner,
+        "_sync_action_plan",
+        lambda email, updated: synchronized.append(updated),
+    )
+
+    result = progress.submit_evaluation(EvaluationSubmitRequest(
+        session_id="multi-scope-session",
+        scope="exercise",
+        exercise_id="push_up",
+        exercise_name="Standard Push-up",
+        completion_rate=60,
+        rpe=9,
+        auto_apply=True,
+    ))
+
+    assert result["success"] is True
+    assert synchronized
+    adjusted_push_up, adjusted_plank = synchronized[0][0]["exercises"]
+    assert adjusted_push_up["reps"] == "10"
+    assert adjusted_push_up["rest_sec"] == 75
+    assert adjusted_plank["reps"] == "45s"
+    assert adjusted_plank["rest_sec"] == 45
+
+
+def test_evaluate_prefers_active_seconds_over_duration_sec_like_analytics(monkeypatch):
+    from backend.routers import progress
+    from backend.schemas import EvaluationSubmitRequest
+
+    workout = {
+        "id": "active-seconds-precedence",
+        "actual_date": date.today().isoformat(),
+        "exercise_id": "squat",
+        "completion_rate": 20.0,
+        "reps": 5,
+        "completed_reps": 5,
+        "active_seconds": 120,
+        "duration_sec": 700,
+        "status": "completed",
+    }
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [workout])
+    monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+
+    result = progress.submit_evaluation(EvaluationSubmitRequest(
+        session_id="active-seconds-precedence",
+        completion_rate=20,
+        rpe=7,
+        auto_apply=False,
+    ))
+
+    assert result["evaluation"]["duration_sec"] == 120
+    assert progress.HAS_WORKED_OUT_TODAY is False
+    assert progress.get_stats()["current_streak_days"] == 0
+
+
+def test_session_finish_active_seconds_streak_boundary_and_calories(monkeypatch):
+    from backend.main import app
+    from backend.routers import progress, session
+
+    client = TestClient(app)
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+    monkeypatch.setattr(session, "ACTIVE_SESSIONS", {})
+
+    s1 = client.post("/api/session/start", json={
+        "exercise_id": "squat", "target_reps": 20, "total_sets": 1, "mode": "manual",
+    }).json()["session_id"]
+    res_599 = client.post("/api/session/finish", json={
+        "session_id": s1, "exercise_id": "squat", "completed_reps": 5,
+        "duration_seconds": 900, "active_seconds": 599,
+    })
+    assert res_599.status_code == 200
+    body_599 = res_599.json()
+    assert body_599["record"]["active_seconds"] == 599
+    assert body_599["calories_burned"] == round(5 * 0.4 + (599 / 60) * 4, 1)
+    assert progress.HAS_WORKED_OUT_TODAY is False
+    assert progress.get_stats()["current_streak_days"] == 0
+
+    s2 = client.post("/api/session/start", json={
+        "exercise_id": "squat", "target_reps": 20, "total_sets": 1, "mode": "manual",
+    }).json()["session_id"]
+    res_600 = client.post("/api/session/finish", json={
+        "session_id": s2, "exercise_id": "squat", "completed_reps": 5,
+        "duration_seconds": 900, "active_seconds": 600,
+    })
+    assert res_600.status_code == 200
+    assert res_600.json()["record"]["active_seconds"] == 600
+    assert progress.HAS_WORKED_OUT_TODAY is True
+    assert progress.get_stats()["current_streak_days"] == 1
+
+
+def test_session_finish_omitting_active_seconds_falls_back_to_duration(monkeypatch):
+    from backend.main import app
+    from backend.routers import progress, session
+
+    client = TestClient(app)
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+    monkeypatch.setattr(session, "ACTIVE_SESSIONS", {})
+
+    sid = client.post("/api/session/start", json={
+        "exercise_id": "squat", "target_reps": 20, "total_sets": 1, "mode": "manual",
+    }).json()["session_id"]
+    res = client.post("/api/session/finish", json={
+        "session_id": sid, "exercise_id": "squat", "completed_reps": 5,
+        "duration_seconds": 600,
+    })
+    assert res.status_code == 200
+    body = res.json()
+    assert "active_seconds" not in body["record"]
+    assert body["calories_burned"] == round(5 * 0.4 + (600 / 60) * 4, 1)
+    assert progress.HAS_WORKED_OUT_TODAY is True
+    assert progress.get_stats()["current_streak_days"] == 1
+
+
+def test_active_seconds_validation_rejects_invalid_values():
+    import pytest
+    from pydantic import ValidationError
+    from backend.schemas import EvaluationSubmitRequest, SessionFinishRequest
+
+    for bad in (True, False, -1, float("nan"), float("inf")):
+        with pytest.raises(ValidationError):
+            SessionFinishRequest(
+                session_id="s-val",
+                exercise_id="squat",
+                duration_seconds=60,
+                active_seconds=bad,
+            )
+        with pytest.raises(ValidationError):
+            EvaluationSubmitRequest(active_seconds=bad)
+
+
+def test_evaluate_honors_explicit_payload_active_seconds(monkeypatch):
+    from backend.main import app
+    from backend.routers import progress
+
+    client = TestClient(app)
+    workout = {
+        "id": "explicit-active-sec",
+        "actual_date": date.today().isoformat(),
+        "exercise_id": "squat",
+        "completion_rate": 20.0,
+        "reps": 5,
+        "completed_reps": 5,
+        "duration_sec": 900,
+        "status": "completed",
+    }
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [workout])
+    monkeypatch.setattr(progress, "EVALUATION_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+
+    res_599 = client.post("/api/progress/evaluate", json={
+        "session_id": "explicit-active-sec",
+        "completion_rate": 20,
+        "rpe": 6,
+        "active_seconds": 599,
+        "auto_apply": False,
+    })
+    assert res_599.status_code == 200
+    assert res_599.json()["evaluation"]["active_seconds"] == 599
+    assert progress.HAS_WORKED_OUT_TODAY is False
+
+    res_600 = client.post("/api/progress/evaluate", json={
+        "session_id": "explicit-active-sec",
+        "completion_rate": 20,
+        "rpe": 6,
+        "active_seconds": 600,
+        "auto_apply": False,
+    })
+    assert res_600.status_code == 200
+    assert res_600.json()["evaluation"]["active_seconds"] == 600
+    assert progress.HAS_WORKED_OUT_TODAY is True
+
+
+def test_exercise_catalog_upper_body_descriptions_and_alternatives():
+    from backend.main import app
+
+    client = TestClient(app)
+    w_raise = client.get("/api/exercises/standing_w_raise").json()
+    self_curl = client.get("/api/exercises/self_resisted_curl").json()
+
+    assert "Lateral Lunge" not in w_raise["description"]
+    assert "Chùng chân" not in w_raise["description"]
+    assert "squat" not in w_raise["alternatives"]
+    assert "Wall Sit" not in self_curl["description"]
+    assert "Ngồi dựa tường" not in self_curl["description"]
+    assert "squat" not in self_curl["alternatives"]
+
+
+def test_profile_and_exercises_use_per_client_session_token(monkeypatch):
+    from backend.main import app
+    from backend.routers import auth
+
+    client = TestClient(app)
+    token_user_a = "tok-e2e-reg-user-a"
+    email_a = "reg.user.a@fitsense.local"
+    email_other = "other.global@fitsense.local"
+    saved_profiles = {}
+
+    monkeypatch.setattr(auth, "CURRENT_SESSION", {"user_email": email_other, "is_logged_in": True})
+    monkeypatch.setattr(
+        "backend.routers.profile.load_profile",
+        lambda e: saved_profiles.get(e),
+    )
+    monkeypatch.setattr(
+        "backend.routers.profile.save_profile",
+        lambda e, data: saved_profiles.__setitem__(e, data),
+    )
+    monkeypatch.setattr(
+        "backend.routers.profile.realign_schedule_with_profile",
+        lambda e, data: [],
+    )
+    monkeypatch.setattr(
+        "backend.routers.exercises.load_profile",
+        lambda e: saved_profiles.get(e),
+    )
+
+    with patch.dict(auth.SESSION_TOKENS, {token_user_a: {"user_email": email_a, "is_logged_in": True}}):
+        headers = {"X-FitSense-Session": token_user_a}
+        put_res = client.put("/api/profile", json={
+            "name": "User A",
+            "email": email_a,
+            "age": 24,
+            "gender": "Nam",
+            "height_cm": 172.0,
+            "weight_kg": 66.0,
+            "days_per_week": 4,
+            "session_duration_minutes": 45,
+            "goal": "Sức bền",
+            "fitness_level": "Beginner (Người mới bắt đầu)",
+            "environment": "Tại nhà (Home Workout)",
+            "restrictions": ["Khớp gối yếu (Tránh Squat quá sâu, Jumping)"],
+            "equipment": ["Không có dụng cụ (Chỉ tập Bodyweight)"],
+        }, headers=headers)
+        assert put_res.status_code == 200
+        assert email_a in saved_profiles
+        assert email_other not in saved_profiles
+
+        got_prof = client.get("/api/profile", headers=headers).json()
+        assert got_prof["email"] == email_a
+
+        alts = client.get("/api/exercises/squat/alternatives", headers=headers).json()["alternatives"]
+        assert all("knee" not in alt.get("avoid_if", []) for alt in alts)
+
+
+def test_planner_swap_stores_vietnamese_muscle_and_equipment_labels(monkeypatch):
+    from copy import deepcopy
+    from backend.main import app
+    from backend.routers import auth, planner
+
+    client = TestClient(app)
+    token = "tok-e2e-reg-swap-vi"
+    email = "reg.swap.vi@fitsense.local"
+    monkeypatch.setattr(planner, "load_profile", lambda e: {})
+    with (
+        patch.dict(auth.SESSION_TOKENS, {token: {"user_email": email, "is_logged_in": True}}),
+        patch.dict(planner.USER_SCHEDULES, {email: deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)}),
+    ):
+        res = client.post("/api/planner/swap", json={
+            "day": "Thứ 3",
+            "current_exercise_id": "squat",
+            "new_exercise_id": "calf_raise",
+            "exercise_index": 0,
+        }, headers={"X-FitSense-Session": token})
+        assert res.status_code == 200
+        swapped = res.json()["day"]["exercises"][0]
+        assert swapped["id"] == "calf_raise"
+        assert swapped["primary_muscle"] == "Bắp chân"
+        assert swapped["equipment"] == "Bodyweight"
+
+
+def test_frontend_modules_use_single_api_module_specifier():
+    import re
+    from pathlib import Path
+
+    js_root = Path(__file__).resolve().parents[1] / "frontend" / "js"
+    expected_versions = {
+        "api.js": "api.js?v=3.0.1",
+        "capybara.js": "capybara.js?v=3.0.4",
+        "capybara_chat.js": "capybara_chat.js?v=3.0.3",
+        "toast.js": "toast.js?v=3.0.0",
+    }
+    import_re = re.compile(r"""(?:from\s+|import\()\s*["']([^"']*(?:api|capybara|capybara_chat|toast)\.js[^"']*)["']""")
+    seen: dict[str, set[str]] = {name: set() for name in expected_versions}
+    for path in js_root.rglob("*.js"):
+        text = path.read_text(encoding="utf-8")
+        for match in import_re.finditer(text):
+            spec = match.group(1)
+            filename = spec.split("/")[-1]
+            base = filename.split("?", 1)[0]
+            if base in expected_versions:
+                assert filename == expected_versions[base], (
+                    f"{path} imports {spec} instead of {expected_versions[base]}"
+                )
+                seen[base].add(filename)
+    for base, expected in expected_versions.items():
+        assert seen[base] == {expected}, f"Unexpected specifiers for {base}: {seen[base]}"
+
+
+def test_session_finish_records_multi_exercise_breakdown_for_evaluation_and_heatmap():
+    from backend.main import app
+    from backend.routers import auth, progress, session
+
+    client = TestClient(app)
+    token = "tok-multi-ex-breakdown"
+    email = "multi.ex@fitsense.local"
+    saved_history = []
+    saved_evals = []
+    with (
+        patch.dict(auth.SESSION_TOKENS, {token: {"user_email": email, "is_logged_in": True}}),
+        patch.object(progress, "WORKOUT_HISTORY", saved_history),
+        patch.object(progress, "EVALUATION_HISTORY", saved_evals),
+        patch.dict(session.ACTIVE_SESSIONS, {}, clear=True),
+    ):
+        # 1) Manual multi-exercise payload records exercises breakdown + fuels per-exercise evaluation & heatmap
+        start_res = client.post("/api/session/start", json={
+            "exercise_id": "squat",
+            "target_reps": 12,
+            "day": "Thứ 3",
+            "total_sets": 3,
+            "mode": "manual",
+            "exercise_list": [
+                {"id": "squat", "name": "Squat Thể dục", "sets": 3, "reps": 12},
+                {"id": "glute_bridge", "name": "Glute Bridge", "sets": 3, "reps": 20},
+            ],
+        })
+        assert start_res.status_code == 200
+        sid = start_res.json()["session_id"]
+
+        fin_res = client.post("/api/session/finish", json={
+            "session_id": sid,
+            "exercise_id": "squat",
+            "completed_reps": 35,
+            "duration_seconds": 120,
+            "active_seconds": 120,
+            "rpe": 7,
+            "outcome": "completed",
+            "exercises": [
+                {"id": "squat", "name": "Squat Thể dục", "reps": 15, "target_reps": 36, "primary_muscle": "Đùi trước"},
+                {"id": "glute_bridge", "name": "Glute Bridge", "reps": 20, "target_reps": 60, "primary_muscle": "Mông"},
+            ],
+        })
+        assert fin_res.status_code == 200
+        record = fin_res.json()["record"]
+        assert [e["id"] for e in record["exercises"]] == ["squat", "glute_bridge"]
+        assert record["exercises"][0]["completion_rate"] == 41.7
+        assert record["exercises"][1]["completion_rate"] == 33.3
+
+        eval_res = client.post("/api/progress/evaluate", json={
+            "session_id": record["id"],
+            "scope": "exercise",
+            "exercise_id": "glute_bridge",
+            "exercise_name": "Glute Bridge",
+            "completion_rate": 33.3,
+            "rpe": 6,
+            "soreness": [],
+            "doms_severity": "moderate",
+            "satisfaction": "satisfied",
+            "auto_apply": False,
+        }, headers={"X-FitSense-Session": token})
+        assert eval_res.status_code == 200
+
+        heatmap_res = client.get("/api/progress/heatmap")
+        assert heatmap_res.status_code == 200
+        muscles = {m["muscle_key"]: m["recovery_pct"] for m in heatmap_res.json()["muscles"]}
+        assert muscles["quads"] < 100.0
+        assert muscles["glutes"] < 100.0
+
+        # 2) AI mode with set_reps across switched exercises also populates exercises
+        ai_start = client.post("/api/session/start", json={
+            "exercise_id": "pushup",
+            "target_reps": 10,
+            "total_sets": 3,
+            "mode": "ai",
+            "exercise_list": [
+                {"id": "push_up", "name": "Hít đất chuẩn", "sets": 3, "reps": 10},
+                {"id": "plank", "name": "Plank Tĩnh", "sets": 3, "reps": 30},
+            ],
+        })
+        ai_sid = ai_start.json()["session_id"]
+        for fid, ang in enumerate((170.0, 130.0, 85.0, 120.0, 165.0), start=1):
+            client.post("/api/session/fsm-rep", json={
+                "session_id": ai_sid,
+                "angle": ang,
+                "landmark_type": "elbow",
+                "frame_id": fid,
+            })
+        client.post("/api/session/switch-exercise", json={
+            "session_id": ai_sid,
+            "exercise_id": "plank",
+            "target_reps": 30,
+            "current_set": 1,
+            "total_sets": 3,
+            "exercise_index": 1,
+        })
+        ai_fin = client.post("/api/session/finish", json={
+            "session_id": ai_sid,
+            "exercise_id": "plank",
+            "completed_reps": 1,
+            "duration_seconds": 30,
+            "rpe": 6,
+            "outcome": "completed",
+        })
+        assert ai_fin.status_code == 200
+        ai_ex = ai_fin.json()["record"]["exercises"]
+        assert len(ai_ex) == 1 and ai_ex[0]["id"] == "pushup" and ai_ex[0]["reps"] == 1
+
+        # 3) Zero-rep zero-duration session yields no exercises so heatmap stays un-fatigued
+        z_start = client.post("/api/session/start", json={"exercise_id": "squat", "target_reps": 10, "mode": "manual"})
+        z_fin = client.post("/api/session/finish", json={
+            "session_id": z_start.json()["session_id"],
+            "exercise_id": "squat",
+            "completed_reps": 0,
+            "duration_seconds": 0,
+            "outcome": "abandoned",
+        })
+        assert z_fin.status_code == 200
+        assert "exercises" not in z_fin.json()["record"]
+
+
+def test_auth_config_exposes_is_default_client_id(monkeypatch):
+    from backend.main import app
+
+    monkeypatch.delenv("GOOGLE_CLIENT_ID", raising=False)
+    client = TestClient(app)
+    res = client.get("/api/auth/config")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["google_auth_enabled"] is True
+    assert "is_default_client_id" in body
+
+
+def test_frontend_css_has_no_undefined_variables():
+    import re
+    from pathlib import Path
+
+    css_dir = Path(__file__).resolve().parents[1] / "frontend" / "css"
+    css_text = "\n".join(p.read_text(encoding="utf-8") for p in css_dir.glob("*.css"))
+    defined = set(re.findall(r"(--[a-zA-Z0-9_-]+)\s*:", css_text))
+    used = set(re.findall(r"var\(\s*(--[a-zA-Z0-9_-]+)", css_text))
+    missing = sorted(used - defined)
+    assert missing == [], f"Undefined CSS variables: {missing}"
+
+
+def test_progress_persists_per_user_across_switches_and_restart():
+    progress.reset_progress_state()
+    session.ACTIVE_SESSIONS.clear()
+    with auth._SESSION_LOCK:
+        auth.SESSION_TOKENS.clear()
+        auth.CURRENT_SESSION["user_email"] = None
+        auth.CURRENT_SESSION["is_logged_in"] = False
+
+    client_a = TestClient(app)
+    client_b = TestClient(app)
+
+    reg_a = client_a.post("/api/auth/register", json={
+        "name": "User Alpha",
+        "email": "alpha.persist@fitsense.vn",
+        "password": "Password123",
+    })
+    assert reg_a.status_code == 200
+    tok_a = reg_a.json()["session_token"]
+
+    start_res = client_a.post("/api/session/start", json={
+        "exercise_id": "squat",
+        "target_reps": 10,
+        "mode": "manual",
+        "day": "Thứ 2",
+    }, headers={"X-FitSense-Session": tok_a})
+    assert start_res.status_code == 200
+    sid = start_res.json()["session_id"]
+
+    fin_res = client_a.post("/api/session/finish", json={
+        "session_id": sid,
+        "exercise_id": "squat",
+        "completed_reps": 10,
+        "duration_seconds": 660,
+        "active_seconds": 660,
+        "outcome": "completed",
+        "rpe": 6,
+    }, headers={"X-FitSense-Session": tok_a})
+    assert fin_res.status_code == 200
+    workout_id = fin_res.json()["record"]["id"]
+
+    eval_res = client_a.post("/api/progress/evaluate", json={
+        "session_id": workout_id,
+        "completion_rate": 100,
+        "rpe": 6,
+        "auto_apply": False,
+    }, headers={"X-FitSense-Session": tok_a})
+    assert eval_res.status_code == 200
+
+    # User B signs up -> clean empty progress & does not erase User A's persisted records
+    reg_b = client_b.post("/api/auth/register", json={
+        "name": "User Beta",
+        "email": "beta.persist@fitsense.vn",
+        "password": "Password123",
+    })
+    assert reg_b.status_code == 200
+    tok_b = reg_b.json()["session_token"]
+    assert client_b.get("/api/progress/history", headers={"X-FitSense-Session": tok_b}).json()["count"] == 0
+    assert client_b.get("/api/progress/evaluations", headers={"X-FitSense-Session": tok_b}).json()["count"] == 0
+
+    # User A queries again while User B was active -> User A's history & evaluation are restored
+    hist_a = client_a.get("/api/progress/history", headers={"X-FitSense-Session": tok_a}).json()
+    evals_a = client_a.get("/api/progress/evaluations", headers={"X-FitSense-Session": tok_a}).json()
+    assert hist_a["count"] == 1
+    assert evals_a["count"] == 1
+
+    # Simulate server restart (in-memory state wiped) then User A logs in again
+    progress.reset_progress_state()
+    with auth._SESSION_LOCK:
+        auth.SESSION_TOKENS.clear()
+        auth.CURRENT_SESSION["user_email"] = None
+        auth.CURRENT_SESSION["is_logged_in"] = False
+
+    client_a2 = TestClient(app)
+    login_a = client_a2.post("/api/auth/login", json={
+        "email": "alpha.persist@fitsense.vn",
+        "password": "Password123",
+    })
+    assert login_a.status_code == 200
+    tok_a2 = login_a.json()["session_token"]
+    assert client_a2.get("/api/progress/history", headers={"X-FitSense-Session": tok_a2}).json()["count"] == 1
+    assert client_a2.get("/api/progress/evaluations", headers={"X-FitSense-Session": tok_a2}).json()["count"] == 1
+
+
+def test_profile_dir_patch_and_dotenv_setdefault(tmp_path, monkeypatch):
+    import os
+    from backend.main import _load_dotenv
+
+    patched_dir = tmp_path / "profiles"
+    sample_profile = {
+        "name": "Patched User",
+        "email": "patched.dir@fitsense.vn",
+        "goal": "Tăng cơ & Sức mạnh",
+        "fitness_level": "Beginner (Người mới bắt đầu)",
+        "environment": "Tại nhà (Home Workout)",
+        "age": 24,
+        "gender": "Nam",
+        "height_cm": 170.0,
+        "weight_kg": 65.0,
+        "days_per_week": 4,
+        "session_duration_minutes": 45,
+        "restrictions": ["Không có hạn chế nào (Thể trạng hoàn toàn khỏe mạnh)"],
+        "equipment": ["Không có dụng cụ (Chỉ tập Bodyweight)"],
+    }
+    with patch.object(profile_mod, "PROFILE_DIR", patched_dir):
+        saved_path = profile_mod.save_profile("patched.dir@fitsense.vn", sample_profile)
+        assert saved_path.parent == patched_dir
+        assert profile_mod.load_profile("patched.dir@fitsense.vn")["name"] == "Patched User"
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("# comment\nFITAI_API_KEY='from-dotenv'\nTEST_DOTENV_ONLY=\"hello\"\n", encoding="utf-8")
+    monkeypatch.setenv("FITAI_API_KEY", "")
+    monkeypatch.delenv("TEST_DOTENV_ONLY", raising=False)
+    _load_dotenv(env_file)
+    assert os.environ["FITAI_API_KEY"] == ""
+    assert os.environ["TEST_DOTENV_ONLY"] == "hello"
 
 
 if __name__ == "__main__":

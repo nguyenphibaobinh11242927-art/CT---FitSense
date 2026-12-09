@@ -86,15 +86,16 @@ def sync_registered_profile(users: dict, email: str | None, updated: dict) -> bo
     return True
 
 
-def profile_path(identifier: str, directory: Path = PROFILE_DIR) -> Path:
+def profile_path(identifier: str, directory: Path | None = None) -> Path:
     """Use a pseudonymous filename instead of exposing an email/name in the path."""
     if not isinstance(identifier, str) or not identifier.strip():
         raise ValueError("Cần mã định danh người dùng để lưu hồ sơ.")
+    target_dir = PROFILE_DIR if directory is None else Path(directory)
     digest = hashlib.sha256(identifier.strip().lower().encode("utf-8")).hexdigest()
-    return Path(directory) / f"{digest}.json"
+    return target_dir / f"{digest}.json"
 
 
-def load_profile(identifier: str, directory: Path = PROFILE_DIR) -> dict[str, Any] | None:
+def load_profile(identifier: str, directory: Path | None = None) -> dict[str, Any] | None:
     """Read a previously saved profile; raise a descriptive error for corrupt JSON."""
     path = profile_path(identifier, directory)
     if not path.exists():
@@ -109,7 +110,7 @@ def load_profile(identifier: str, directory: Path = PROFILE_DIR) -> dict[str, An
     return data
 
 
-def save_profile(identifier: str, profile: dict[str, Any], directory: Path = PROFILE_DIR) -> Path:
+def save_profile(identifier: str, profile: dict[str, Any], directory: Path | None = None) -> Path:
     """Validate and atomically write one user's local profile JSON."""
     errors = validate_profile(profile)
     if errors:

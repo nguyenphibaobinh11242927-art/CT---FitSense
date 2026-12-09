@@ -1,12 +1,33 @@
 """Workout Progress, History, and Muscle Recovery Heatmap Router."""
 
+from copy import deepcopy
 from datetime import date, datetime, timedelta
+from hashlib import sha256
+import json
+import math
+import os
+from pathlib import Path
+import tempfile
 from typing import Any, Optional
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from backend.weekly_action_storage import synchronized_plan
 from backend.schemas import EvaluationSubmitRequest
-from src.progress_analytics import build_progress_analytics, compute_personal_records
+from src.adaptive_deload import (
+    adjust_exercises_for_strategy,
+    evaluate_post_workout,
+    find_next_matching_session,
+    scheduled_rest_dates,
+)
+from src.progress_analytics import (
+    build_progress_analytics,
+    compute_personal_records,
+    compute_streak,
+    last_qualified_workout_date,
+    qualifies_for_streak,
+)
+from src.muscle_recovery import build_recovery_heatmap
 
 router = APIRouter(prefix="/api/progress", tags=["Progress & Evaluation"])
 
@@ -23,14 +44,16 @@ RPE_DESCRIPTIONS = {
     10: "🤯 Kiệt sức hoàn toàn (Không thể làm thêm 1 rep)",
 }
 
-PERSONAL_RECORDS = {
+DEFAULT_PERSONAL_RECORDS = {
     "Squat Thể dục": "Chưa ghi nhận",
     "Standard Push-up": "Chưa ghi nhận",
     "Plank Tĩnh": "Chưa ghi nhận",
     "Dips trên ghế": "Chưa ghi nhận",
 }
 
-WEEKLY_VOLUME = [
+PERSONAL_RECORDS: dict[str, str] = dict(DEFAULT_PERSONAL_RECORDS)
+
+DEFAULT_WEEKLY_VOLUME = [
     {"week": "Tuần 1", "reps": 0, "minutes": 0},
     {"week": "Tuần 2", "reps": 0, "minutes": 0},
     {"week": "Tuần 3", "reps": 0, "minutes": 0},
@@ -38,12 +61,443 @@ WEEKLY_VOLUME = [
     {"week": "Tuần này", "reps": 0, "minutes": 0},
 ]
 
+WEEKLY_VOLUME: list[dict[str, Any]] = [dict(x) for x in DEFAULT_WEEKLY_VOLUME]
+
 EVALUATION_HISTORY: list[dict[str, Any]] = []
 
 # Global workout events and history storage (starts empty for genuine user data)
 WORKOUT_HISTORY: list[dict[str, Any]] = []
 
 HAS_WORKED_OUT_TODAY = False
+IS_DEMO_PROGRESS_LOADED = False
+PROGRESS_STORE = Path(__file__).resolve().parents[2] / "data" / "private" / "api_progress"
+DEMO_EMAIL = "demo@fitsense.vn"
+_CURRENT_PROGRESS_EMAIL: Optional[str] = None
+_REAL_WORKOUT_HISTORY = WORKOUT_HISTORY
+_REAL_EVALUATION_HISTORY = EVALUATION_HISTORY
+
+# Tracks original reps before auto_apply so re-evaluating the same session/exercise is idempotent
+AUTO_APPLIED_BASELINES: dict[tuple[str, str], dict[tuple[int, int], Any]] = {}
+
+
+def _is_using_real_lists() -> bool:
+    """Return False when unit tests monkeypatch WORKOUT_HISTORY or EVALUATION_HISTORY."""
+    return WORKOUT_HISTORY is _REAL_WORKOUT_HISTORY and EVALUATION_HISTORY is _REAL_EVALUATION_HISTORY
+
+
+def _progress_path(email: str) -> Path:
+    digest = sha256(email.strip().lower().encode("utf-8")).hexdigest()
+    return PROGRESS_STORE / f"{digest}.json"
+
+
+def _persist_user_progress(email: Optional[str] = None) -> None:
+    """Atomically persist active user's workout & evaluation history to disk."""
+    if not _is_using_real_lists():
+        return
+    target = (email or _CURRENT_PROGRESS_EMAIL or "").strip().lower()
+    if not target or target in {"guest", DEMO_EMAIL}:
+        return
+    path = _progress_path(target)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
+        ) as stream:
+            tmp_path = Path(stream.name)
+            json.dump(
+                {
+                    "workout_history": WORKOUT_HISTORY,
+                    "evaluation_history": EVALUATION_HISTORY,
+                },
+                stream,
+                ensure_ascii=False,
+                indent=2,
+                allow_nan=False,
+            )
+        os.replace(tmp_path, path)
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def clear_auto_applied_baselines(email: str) -> None:
+    """Clear stored auto_apply baselines for a user after their schedule changes."""
+    for key in [k for k in AUTO_APPLIED_BASELINES if k[0] == email]:
+        AUTO_APPLIED_BASELINES.pop(key, None)
+
+
+def reset_progress_state() -> None:
+    """Reset in-memory progress/evaluation state to a clean empty user state."""
+    global HAS_WORKED_OUT_TODAY, IS_DEMO_PROGRESS_LOADED, _CURRENT_PROGRESS_EMAIL
+    WORKOUT_HISTORY.clear()
+    EVALUATION_HISTORY.clear()
+    AUTO_APPLIED_BASELINES.clear()
+    PERSONAL_RECORDS.clear()
+    PERSONAL_RECORDS.update(DEFAULT_PERSONAL_RECORDS)
+    WEEKLY_VOLUME[:] = [dict(x) for x in DEFAULT_WEEKLY_VOLUME]
+    HAS_WORKED_OUT_TODAY = False
+    IS_DEMO_PROGRESS_LOADED = False
+    _CURRENT_PROGRESS_EMAIL = None
+
+
+def load_user_progress_state(email: str) -> None:
+    """Load persisted progress state for `email`, isolating it from prior users."""
+    global HAS_WORKED_OUT_TODAY, _CURRENT_PROGRESS_EMAIL
+    norm = (email or "").strip().lower()
+    if not _is_using_real_lists():
+        _CURRENT_PROGRESS_EMAIL = norm or None
+        return
+    if not norm or norm == "guest":
+        reset_progress_state()
+        return
+    if norm == DEMO_EMAIL:
+        seed_demo_progress_data()
+        _CURRENT_PROGRESS_EMAIL = DEMO_EMAIL
+        return
+
+    reset_progress_state()
+    _CURRENT_PROGRESS_EMAIL = norm
+    path = _progress_path(norm)
+    if not path.exists():
+        return
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return
+    if isinstance(payload, dict):
+        workouts = payload.get("workout_history")
+        evals = payload.get("evaluation_history")
+        if isinstance(workouts, list):
+            WORKOUT_HISTORY[:] = workouts
+        if isinstance(evals, list):
+            EVALUATION_HISTORY[:] = evals
+        HAS_WORKED_OUT_TODAY = compute_streak(WORKOUT_HISTORY)["has_worked_out_today"]
+
+
+def ensure_user_progress_loaded(email: Optional[str]) -> Optional[str]:
+    """Ensure WORKOUT_HISTORY/EVALUATION_HISTORY match `email` without clobbering mocked lists."""
+    if not email or not isinstance(email, str):
+        return None
+    norm = email.strip().lower()
+    if not norm or norm == "guest":
+        return None
+    if not _is_using_real_lists():
+        return norm
+    if norm != _CURRENT_PROGRESS_EMAIL:
+        load_user_progress_state(norm)
+    return norm
+
+
+def sync_user_progress_for_request(request: Request | None) -> Optional[str]:
+    """Resolve token-authenticated user for `request` and sync in-memory progress lists."""
+    if request is None:
+        return None
+    from backend.routers.auth import resolve_authenticated_session
+
+    email, _ = resolve_authenticated_session(request)
+    return ensure_user_progress_loaded(email)
+
+
+def seed_demo_progress_data(force: bool = False) -> None:
+    """Populate realistic pre-seeded workout & evaluation data exclusively for demo@fitsense.vn."""
+    global HAS_WORKED_OUT_TODAY, IS_DEMO_PROGRESS_LOADED, _CURRENT_PROGRESS_EMAIL
+    _CURRENT_PROGRESS_EMAIL = DEMO_EMAIL
+    if IS_DEMO_PROGRESS_LOADED and not force:
+        return
+    now_dt = datetime.now()
+    today_date = date.today()
+    now_ts = now_dt.strftime("%d/%m/%Y %H:%M")
+    prev2_ts = (now_dt - timedelta(days=2)).strftime("%d/%m/%Y 18:20")
+
+    AUTO_APPLIED_BASELINES.clear()
+    PERSONAL_RECORDS.clear()
+    PERSONAL_RECORDS.update({
+        "Squat Thể dục": "45 Reps",
+        "Standard Push-up": "36 Reps",
+        "Plank Tĩnh": "75 Giây",
+        "Dips trên ghế": "30 Reps",
+    })
+    WEEKLY_VOLUME[:] = [
+        {"week": "Tuần 1", "reps": 120, "minutes": 45},
+        {"week": "Tuần 2", "reps": 150, "minutes": 60},
+        {"week": "Tuần 3", "reps": 180, "minutes": 75},
+        {"week": "Tuần 4", "reps": 210, "minutes": 90},
+        {"week": "Tuần này", "reps": 171, "minutes": 68},
+    ]
+
+    EVALUATION_HISTORY[:] = [
+        {
+            "id": "eval-02",
+            "session_id": "w-04",
+            "session_label": "Chủ Nhật: Giãn cơ & Khớp dẻo dai (2 bài)",
+            "scope": "session",
+            "timestamp": now_ts,
+            "created_at": now_ts,
+            "date": now_dt.strftime("%d/%m/%Y"),
+            "completion_rate": 100.0,
+            "rpe": 5,
+            "rpe_description": "😤 Vừa sức lý tưởng (Nhịp tập ổn định)",
+            "muscle_soreness": ["Lưng & Cột sống"],
+            "soreness": ["Lưng & Cột sống"],
+            "doms_severity": "normal",
+            "doms_severity_label": "🟢 Bình thường (Căng cơ nhẹ, phục hồi nhanh)",
+            "satisfaction": "very_satisfied",
+            "satisfaction_label": "🌟 Rất hài lòng (Đúng kế hoạch, thể lực sung mãn)",
+            "strategy": "overload",
+            "recommendation": {
+                "strategy": "overload",
+                "title": "Khuyến nghị Tăng tiến Tải trọng (Progressive Overload +10%) 🔥",
+                "action": "Xuất sắc! Buổi sau sẽ tự động tăng 2 reps/set hoặc gợi ý biến thể nâng cao để bứt phá giới hạn!",
+                "badge": "badge-emerald",
+                "multiplier": 1.10,
+            },
+            "streak_maintained": True,
+            "recovery_items": [
+                {
+                    "target": "Lưng & Cột sống",
+                    "rest_hours": 48,
+                    "stretch_name": "Cat-Cow & Child's Pose (Tư thế đứa trẻ & Con mèo)",
+                    "guide": "Quỳ gối hạ mông chạm gót chân, vươn dài hai tay ra phía trước thả lỏng toàn bộ sống lưng trong 45–60 giây.",
+                }
+            ],
+            "hydration_advice": "Uống bổ sung ~350ml nước lọc hoặc oresol để bù dịch và chất điện giải đã mất.",
+        },
+        {
+            "id": "eval-01",
+            "session_id": "w-03",
+            "session_label": "Thứ 6: Toàn thân & Sức bền tim mạch (2 bài)",
+            "scope": "session",
+            "timestamp": prev2_ts,
+            "created_at": prev2_ts,
+            "date": (now_dt - timedelta(days=2)).strftime("%d/%m/%Y"),
+            "completion_rate": 85.7,
+            "rpe": 8,
+            "rpe_description": "😫 Rất mệt (Cần tập trung cao độ, thở dốc)",
+            "muscle_soreness": ["Khớp gối", "Cổ tay"],
+            "soreness": ["Khớp gối", "Cổ tay"],
+            "doms_severity": "moderate",
+            "doms_severity_label": "🟡 Vừa phải (Mỏi rõ rệt sau bài tập, cần nghỉ ngơi)",
+            "satisfaction": "satisfied",
+            "satisfaction_label": "👍 Hài lòng (Hoàn thành tốt các hiệp chính)",
+            "strategy": "minor_deload",
+            "recommendation": {
+                "strategy": "minor_deload",
+                "title": "Khuyến nghị Giảm nhẹ Củng cố Thể lực (-5%) 📉",
+                "action": "Tự động tinh chỉnh nhẹ -5% số reps và tập trung chuẩn hóa kỹ thuật form trước khi tăng tải trở lại.",
+                "badge": "badge-warning",
+                "multiplier": 0.95,
+            },
+            "streak_maintained": True,
+            "recovery_items": [
+                {
+                    "target": "Khớp gối",
+                    "rest_hours": 48,
+                    "stretch_name": "Calf & Hamstring Gentle Stretch (Thả lỏng bắp chân & gân kheo)",
+                    "guide": "Ngồi duỗi thẳng chân, nghiêng nhẹ người về phía mũi chân không khóa cứng gối; chườm mát nếu thấy sưng nóng.",
+                },
+                {
+                    "target": "Cổ tay",
+                    "rest_hours": 24,
+                    "stretch_name": "Wrist Flexor & Extensor Stretch (Giãn duỗi cổ tay)",
+                    "guide": "Duỗi thẳng một tay về trước, dùng tay kia bẻ nhẹ các ngón tay ngược về sau rồi gập xuống dưới, 20 giây mỗi chiều.",
+                },
+            ],
+            "hydration_advice": "Uống bổ sung ~400ml nước lọc hoặc oresol để bù dịch và chất điện giải đã mất.",
+        },
+    ]
+
+    WORKOUT_HISTORY[:] = [
+        {
+            "id": "w-04",
+            "session_name": "Chủ Nhật: Giãn cơ & Khớp dẻo dai (2 bài)",
+            "focus": "Giãn cơ & Khớp dẻo dai (Active Recovery)",
+            "exercise_id": "recovery_flow",
+            "exercise_name": "Plank Tĩnh + Giãn cơ toàn thân",
+            "actual_date": today_date.isoformat(),
+            "timestamp": now_ts,
+            "reps": 60,
+            "duration_sec": 600,
+            "calories": 55.0,
+            "rpe": 5,
+            "day": "Chủ Nhật",
+            "notes": "Siết cơ bụng tốt, nhịp thở đều",
+            "completion_rate": 100.0,
+            "status": "completed",
+            "exercises": [
+                {
+                    "id": "plank",
+                    "name": "Plank Tĩnh (Core Stability)",
+                    "reps": 60,
+                    "target_reps": 60,
+                    "sets": 3,
+                    "primary_muscle": "Bụng & Core",
+                    "rpe": 5,
+                    "completion_rate": 100.0,
+                    "substitute": "Dead Bug",
+                },
+                {
+                    "id": "stretch",
+                    "name": "Giãn cơ toàn thân (Full Body Stretch)",
+                    "reps": 60,
+                    "target_reps": 60,
+                    "sets": 2,
+                    "primary_muscle": "Toàn thân & Tim mạch",
+                    "rpe": 5,
+                    "completion_rate": 100.0,
+                    "substitute": "Child Pose",
+                },
+            ],
+        },
+        {
+            "id": "w-03",
+            "session_name": "Thứ 6: Toàn thân & Sức bền tim mạch (2 bài)",
+            "focus": "Toàn thân & Sức bền tim mạch (Fullbody Endurance)",
+            "exercise_id": "fullbody_endurance",
+            "exercise_name": "Jumping Jacks + Mountain Climbers",
+            "actual_date": (today_date - timedelta(days=2)).isoformat(),
+            "timestamp": (now_dt - timedelta(days=2)).strftime("%d/%m/%Y 18:00"),
+            "reps": 70,
+            "duration_sec": 720,
+            "calories": 65.0,
+            "rpe": 8,
+            "day": "Thứ 6",
+            "notes": "Hiệp 3 hơi mỏi vai và thở dốc, hoàn thành 70/75 reps",
+            "completion_rate": 85.7,
+            "status": "completed",
+            "exercises": [
+                {
+                    "id": "jumping_jacks",
+                    "name": "Jumping Jacks (Nhảy dang tay nhẹ)",
+                    "reps": 40,
+                    "target_reps": 40,
+                    "sets": 3,
+                    "primary_muscle": "Toàn thân & Tim mạch",
+                    "rpe": 7,
+                    "completion_rate": 100.0,
+                    "substitute": "Step Jacks",
+                },
+                {
+                    "id": "mountain_climbers",
+                    "name": "Mountain Climbers (Leo núi trên thảm)",
+                    "reps": 30,
+                    "target_reps": 35,
+                    "sets": 3,
+                    "primary_muscle": "Bụng & Core",
+                    "rpe": 8,
+                    "completion_rate": 85.7,
+                    "substitute": "Plank Shoulder Tap",
+                },
+            ],
+        },
+        {
+            "id": "w-02",
+            "session_name": "Thứ 3: Thân dưới & Mông (3 bài)",
+            "focus": "Thân dưới & Mông (Lower Body)",
+            "exercise_id": "lower_body_flow",
+            "exercise_name": "Squat Thể dục + Glute Bridge + Calf Raises",
+            "actual_date": (today_date - timedelta(days=4)).isoformat(),
+            "timestamp": (now_dt - timedelta(days=4)).strftime("%d/%m/%Y 19:15"),
+            "reps": 115,
+            "duration_sec": 960,
+            "calories": 95.0,
+            "rpe": None,
+            "day": "Thứ 3",
+            "notes": "Góc gối mở đều, đùi song song mặt sàn (Chờ khảo sát)",
+            "completion_rate": 90.0,
+            "status": "completed",
+            "exercises": [
+                {
+                    "id": "squat",
+                    "name": "Squat Thể dục (Bodyweight Squat)",
+                    "reps": 45,
+                    "target_reps": 50,
+                    "sets": 4,
+                    "primary_muscle": "Cơ đùi trước (Quads)",
+                    "rpe": None,
+                    "completion_rate": 90.0,
+                    "substitute": "Wall Sit (Ngồi tựa tường)",
+                },
+                {
+                    "id": "glute_bridge",
+                    "name": "Glute Bridge (Nâng mông trên thảm)",
+                    "reps": 40,
+                    "target_reps": 40,
+                    "sets": 3,
+                    "primary_muscle": "Cơ mông (Glutes)",
+                    "rpe": None,
+                    "completion_rate": 100.0,
+                    "substitute": "Single Leg Bridge",
+                },
+                {
+                    "id": "calf_raises",
+                    "name": "Calf Raises (Nhón bắp chân)",
+                    "reps": 30,
+                    "target_reps": 35,
+                    "sets": 3,
+                    "primary_muscle": "Bắp chân",
+                    "rpe": None,
+                    "completion_rate": 85.7,
+                    "substitute": "Seated Calf Raise",
+                },
+            ],
+        },
+        {
+            "id": "w-01",
+            "session_name": "Thứ 2: Thân trên: Ngực & Tay sau (3 bài)",
+            "focus": "Thân trên: Ngực & Tay sau (Push Focus)",
+            "exercise_id": "push_focus_flow",
+            "exercise_name": "Standard Push-up + Dips trên ghế + Plank Tĩnh",
+            "actual_date": (today_date - timedelta(days=6)).isoformat(),
+            "timestamp": (now_dt - timedelta(days=6)).strftime("%d/%m/%Y 18:30"),
+            "reps": 96,
+            "duration_sec": 840,
+            "calories": 78.5,
+            "rpe": None,
+            "day": "Thứ 2",
+            "notes": "Chuẩn form 3 bài đẩy, ngực và tay sau kích hoạt tốt (Chờ khảo sát)",
+            "completion_rate": 100.0,
+            "status": "completed",
+            "exercises": [
+                {
+                    "id": "push_up",
+                    "name": "Standard Push-up (Hít đất chuẩn)",
+                    "reps": 36,
+                    "target_reps": 36,
+                    "sets": 3,
+                    "primary_muscle": "Cơ ngực (Chest)",
+                    "rpe": None,
+                    "completion_rate": 100.0,
+                    "substitute": "Knee Push-up",
+                },
+                {
+                    "id": "bench_dip",
+                    "name": "Dips trên ghế (Bench Dips)",
+                    "reps": 30,
+                    "target_reps": 30,
+                    "sets": 3,
+                    "primary_muscle": "Tay sau (Triceps)",
+                    "rpe": None,
+                    "completion_rate": 100.0,
+                    "substitute": "Diamond Push-up",
+                },
+                {
+                    "id": "plank",
+                    "name": "Plank Tĩnh (Core Stability)",
+                    "reps": 30,
+                    "target_reps": 30,
+                    "sets": 3,
+                    "primary_muscle": "Bụng & Core",
+                    "rpe": None,
+                    "completion_rate": 100.0,
+                    "substitute": "Dead Bug",
+                },
+            ],
+        },
+    ]
+
+    HAS_WORKED_OUT_TODAY = True
+    IS_DEMO_PROGRESS_LOADED = True
 
 
 def record_workout(
@@ -58,24 +512,34 @@ def record_workout(
     status: str = "completed",
     mode: Optional[str] = None,
     sets: Optional[list[dict[str, Any]]] = None,
+    exercises: Optional[list[dict[str, Any]]] = None,
+    record_id: Optional[str] = None,
+    active_seconds: Optional[float] = None,
+    email: Optional[str] = None,
 ) -> dict[str, Any]:
     global HAS_WORKED_OUT_TODAY
-    if status == "completed":
-        HAS_WORKED_OUT_TODAY = True
     
     from backend.routers.exercises import get_catalog
+    from src.exercise_library import resolve_exercise
     catalog = get_catalog()
-    ex = next((e for e in catalog if e["id"] == exercise_id), None)
+    ex = next((e for e in catalog if e["id"] == exercise_id), None) or resolve_exercise(exercise_id, catalog)
     ex_name = ex["name"] if ex else exercise_id
     
-    comp_rate = completion_rate if completion_rate is not None else 100.0
+    comp_rate = completion_rate if completion_rate is not None else (
+        100.0 if status == "completed" else 0.0
+    )
+    effective_duration = active_seconds if active_seconds is not None else duration_sec
+    if qualifies_for_streak(comp_rate, effective_duration, reps, status):
+        HAS_WORKED_OUT_TODAY = True
 
+    now_dt = datetime.now()
     record = {
-        "id": f"w-{len(WORKOUT_HISTORY) + 1:02d}",
+        "id": record_id or f"w-{len(WORKOUT_HISTORY) + 1:02d}",
         "exercise_id": exercise_id,
         "exercise_name": ex_name,
         "actual_date": date.today().isoformat(),
-        "timestamp": datetime.now().strftime("%d/%m/%Y %H:%M"),
+        "completed_at": now_dt.isoformat(timespec="seconds"),
+        "timestamp": now_dt.strftime("%d/%m/%Y %H:%M"),
         "reps": reps,
         "duration_sec": duration_sec,
         "calories": calories,
@@ -85,28 +549,36 @@ def record_workout(
         "completion_rate": comp_rate,
         "status": status,
     }
+    if active_seconds is not None:
+        record["active_seconds"] = active_seconds
     if mode is not None:
         record["mode"] = mode
     if sets is not None:
         record["sets"] = sets
+    if exercises:
+        record["exercises"] = exercises
     WORKOUT_HISTORY.insert(0, record)
+    _persist_user_progress(email)
     return record
 
 
 @router.get("/history")
-def get_history():
+def get_history(request: Request = None):
+    sync_user_progress_for_request(request)
     return {
         "count": len(WORKOUT_HISTORY),
         "history": WORKOUT_HISTORY,
     }
 
 @router.get("/analytics")
-def get_analytics(timeframe: str = "week"):
+def get_analytics(timeframe: str = "week", request: Request = None):
     """SCRUM-21: Dynamic Pandas analytics by timeframe (week | month | all) for Plotly charts."""
+    sync_user_progress_for_request(request)
     return build_progress_analytics(WORKOUT_HISTORY, timeframe=timeframe)
 
 @router.get("/stats")
-def get_stats():
+def get_stats(request: Request = None):
+    sync_user_progress_for_request(request)
     total_workouts = len(WORKOUT_HISTORY)
     total_reps = sum(w.get("reps", 0) for w in WORKOUT_HISTORY)
     total_calories = round(sum(w.get("calories", 0) for w in WORKOUT_HISTORY), 1)
@@ -114,17 +586,21 @@ def get_stats():
     rpe_scores = [w.get("rpe", 7) for w in WORKOUT_HISTORY if w.get("rpe", 7) is not None]
     avg_rpe = round(sum(rpe_scores) / len(rpe_scores), 1) if rpe_scores else 0.0
     
-    # Calculate consecutive workout streak
-    has_completed_workout = any(w.get("status", "completed") == "completed" for w in WORKOUT_HISTORY)
-    streak = int(HAS_WORKED_OUT_TODAY or has_completed_workout)
-    longest = max(streak, 0)
+    schedule = None
+    if request is not None:
+        from backend.routers.auth import resolve_authenticated_session
+        from backend.routers.planner import get_user_schedule
+
+        email = resolve_authenticated_session(request)[0] or "guest"
+        schedule = get_user_schedule(email)
+    streak = compute_streak(WORKOUT_HISTORY, weekly_schedule=schedule)
     
-    # Calculate average completion rate
-    if total_workouts == 0:
-        avg_completion_rate = 0.0
-    else:
-        rates = [w.get("completion_rate", 100.0) for w in WORKOUT_HISTORY]
-        avg_completion_rate = round(sum(rates) / len(rates), 1)
+    rates = [
+        workout.get("completion_rate")
+        for workout in WORKOUT_HISTORY
+        if _is_valid_completion_rate(workout.get("completion_rate"))
+    ]
+    avg_completion_rate = round(sum(rates) / len(rates), 1) if rates else 0.0
 
     return {
         "total_workouts": total_workouts,
@@ -133,12 +609,50 @@ def get_stats():
         "total_duration_min": total_duration_min,
         "average_rpe": avg_rpe,
         "average_completion_rate": avg_completion_rate,
-        "current_streak_days": streak,
-        "longest_streak_days": longest,
-        "has_worked_out_today": HAS_WORKED_OUT_TODAY,
+        "invalid_completion_rate_records": total_workouts - len(rates),
+        **streak,
         "personal_records": compute_personal_records(WORKOUT_HISTORY),
         "weekly_volume": WEEKLY_VOLUME,
     }
+
+
+STRETCHING_RECOMMENDATIONS = {
+    "Cơ đùi trước (Quads)": {
+        "rest_hours": 48,
+        "stretch_name": "Standing Quad Stretch (Giãn cơ đùi trước đứng)",
+        "guide": "Đứng thẳng một chân, gập chân kia về sau và dùng tay giữ cổ chân kéo sát mông, giữ 30 giây mỗi bên.",
+    },
+    "Cơ mông (Glutes)": {
+        "rest_hours": 48,
+        "stretch_name": "Pigeon Pose / Figure-4 Stretch (Giãn mông chữ 4)",
+        "guide": "Nằm ngửa hoặc ngồi gác mắt cá chân lên đùi đối diện, ôm đùi kéo nhẹ về phía ngực, giữ 30–45 giây.",
+    },
+    "Cơ ngực (Chest)": {
+        "rest_hours": 48,
+        "stretch_name": "Doorway Chest Stretch (Giãn ngực khung cửa)",
+        "guide": "Đặt cẳng tay vuông góc vào mép cửa, bước nhẹ một chân lên trước và xoay người mở rộng lồng ngực 30 giây.",
+    },
+    "Lưng & Cột sống": {
+        "rest_hours": 48,
+        "stretch_name": "Cat-Cow & Child's Pose (Tư thế đứa trẻ & Con mèo)",
+        "guide": "Quỳ gối hạ mông chạm gót chân, vươn dài hai tay ra phía trước thả lỏng toàn bộ sống lưng trong 45–60 giây.",
+    },
+    "Khớp gối": {
+        "rest_hours": 48,
+        "stretch_name": "Calf & Hamstring Gentle Stretch (Thả lỏng bắp chân & gân kheo)",
+        "guide": "Ngồi duỗi thẳng chân, nghiêng nhẹ người về phía mũi chân không khóa cứng gối; chườm mát nếu thấy sưng nóng.",
+    },
+    "Cổ tay": {
+        "rest_hours": 24,
+        "stretch_name": "Wrist Flexor & Extensor Stretch (Giãn duỗi cổ tay)",
+        "guide": "Duỗi thẳng một tay về trước, dùng tay kia bẻ nhẹ các ngón tay ngược về sau rồi gập xuống dưới, 20 giây mỗi chiều.",
+    },
+    "Không đau mỏi gì đặc biệt": {
+        "rest_hours": 24,
+        "stretch_name": "Full Body Light Shakeout (Thả lỏng toàn thân & Hít thở sâu)",
+        "guide": "Đi bộ chậm 2–3 phút, xoay nhẹ các khớp chính và hít thở sâu bằng cơ hoành để hạ nhịp tim về trạng thái nghỉ.",
+    },
+}
 
 
 @router.get("/evaluation-meta")
@@ -154,50 +668,318 @@ def get_evaluation_metadata():
             "Cổ tay",
             "Không đau mỏi gì đặc biệt",
         ],
+        "doms_severity_options": {
+            "normal": "🟢 Bình thường (Căng cơ nhẹ, phục hồi nhanh)",
+            "moderate": "🟡 Vừa phải (Mỏi rõ rệt sau bài tập, cần nghỉ ngơi)",
+            "intense": "🔴 Đau nhức (Căng cứng khó chịu, cần giãn cơ & chườm)",
+        },
+        "satisfaction_options": {
+            "very_satisfied": "🌟 Rất hài lòng (Đúng kế hoạch, thể lực sung mãn)",
+            "satisfied": "👍 Hài lòng (Hoàn thành tốt các hiệp chính)",
+            "neutral": "😐 Bình thường (Đạt yêu cầu tối thiểu)",
+            "unsatisfied": "⚡ Cần cải thiện (Đuối sức hoặc đứt quãng)",
+        },
+        "stretching_recommendations": STRETCHING_RECOMMENDATIONS,
     }
 
 
 @router.get("/evaluations")
-def get_evaluations():
+def get_evaluations(request: Request = None):
+    sync_user_progress_for_request(request)
     return {
         "count": len(EVALUATION_HISTORY),
         "evaluations": EVALUATION_HISTORY,
     }
 
 
+def _exercise_matches_evaluation(ex: dict[str, Any], payload: EvaluationSubmitRequest) -> bool:
+    if payload.exercise_id and ex.get("id") == payload.exercise_id:
+        return True
+    if payload.exercise_name and ex.get("name") == payload.exercise_name:
+        return True
+    if payload.exercise_id and payload.exercise_id in (ex.get("id"), ex.get("name")):
+        return True
+    return False
+
+
+def _is_valid_completion_rate(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and 0 <= value <= 100
+    except OverflowError:
+        return False
+
+
 @router.post("/evaluate")
-def submit_evaluation(payload: EvaluationSubmitRequest):
+@synchronized_plan
+def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None):
     global HAS_WORKED_OUT_TODAY
-    comp = payload.completion_rate
+    request_email = sync_user_progress_for_request(request)
+    if payload.session_id == "none":
+        raise HTTPException(
+            status_code=400,
+            detail="Chưa có buổi tập nào để đánh giá. Hãy hoàn thành ít nhất một buổi tập trước khi gửi khảo sát!",
+        )
+
+    comp = float(payload.completion_rate)
     user_rpe = payload.rpe
     
-    if comp >= 70:
+    # Locate target workout if session_id provided to obtain duration and context
+    target_w = next((w for w in WORKOUT_HISTORY if w.get("id") == payload.session_id), None) if payload.session_id else None
+    target_ex = None
+    if target_w and payload.scope == "exercise" and payload.exercise_id:
+        target_ex = next(
+            (ex for ex in target_w.get("exercises", []) if ex.get("id") == payload.exercise_id),
+            None,
+        )
+
+    if target_ex is not None:
+        raw_completion_rate = target_ex.get("completion_rate")
+    else:
+        raw_completion_rate = target_w.get("completion_rate") if target_w else None
+    raw_rate_valid = raw_completion_rate is None or _is_valid_completion_rate(raw_completion_rate)
+    if raw_completion_rate is not None and raw_rate_valid:
+        comp = float(raw_completion_rate)
+    session_completion_rate = target_w.get("completion_rate") if target_w else None
+    session_rate_valid = (
+        session_completion_rate is None
+        or _is_valid_completion_rate(session_completion_rate)
+    )
+
+    duration_sec = payload.duration_sec
+    if payload.active_seconds is not None:
+        duration_sec = payload.active_seconds
+    elif target_w:
+        recorded_duration = next(
+            (
+                target_w.get(field)
+                for field in ("active_seconds", "duration_sec", "duration_seconds")
+                if target_w.get(field) is not None
+            ),
+            None,
+        )
+        if recorded_duration is not None:
+            duration_sec = recorded_duration
+    duration_sec = duration_sec or 0
+
+    if payload.scope == "exercise":
+        if target_ex is not None:
+            source_exercises = [target_ex]
+        elif payload.exercise_id:
+            from backend.routers.exercises import get_catalog
+
+            catalog = get_catalog()
+            source_exercises = [
+                exercise for exercise in catalog
+                if exercise.get("id") == payload.exercise_id
+            ]
+        else:
+            source_exercises = []
+    elif target_w and isinstance(target_w.get("exercises"), list) and target_w["exercises"]:
+        source_exercises = target_w["exercises"]
+    else:
+        source_exercises = []
+        exercise_ids = set()
+        if payload.exercise_id:
+            exercise_ids.add(payload.exercise_id)
+        if target_w:
+            if target_w.get("exercise_id"):
+                exercise_ids.add(target_w["exercise_id"])
+            for entry in target_w.get("sets", []):
+                if isinstance(entry, dict) and entry.get("exercise_id"):
+                    exercise_ids.add(entry["exercise_id"])
+        if exercise_ids:
+            from backend.routers.exercises import get_catalog
+
+            catalog = get_catalog()
+            source_exercises = [exercise for exercise in catalog if exercise.get("id") in exercise_ids]
+
+    raw_completed_reps = (
+        target_w.get("completed_reps", target_w.get("reps", 0))
+        if target_w
+        else 0
+    )
+    if isinstance(raw_completed_reps, str) and raw_completed_reps.isascii() and raw_completed_reps.isdigit():
+        raw_completed_reps = int(raw_completed_reps)
+    completed_reps = raw_completed_reps if type(raw_completed_reps) is int and raw_completed_reps > 0 else 0
+    if target_w is None:
+        completed_reps = 0
+    workout_status = target_w.get("status") if target_w else "completed"
+    if workout_status not in ("completed", "abandoned"):
+        workout_status = "abandoned"
+    streak_status = (
+        workout_status
+        if session_rate_valid
+        else "abandoned"
+    )
+
+    email = request_email or "guest"
+    current_schedule = []
+    if payload.auto_apply or request is not None:
+        from backend.routers.planner import get_user_schedule
+
+        current_schedule = get_user_schedule(email)
+
+    if current_schedule:
+        source_ids = {
+            str(exercise.get("id") or exercise.get("exercise_id"))
+            for exercise in source_exercises
+            if isinstance(exercise, dict)
+            and (exercise.get("id") or exercise.get("exercise_id"))
+        }
+        if payload.exercise_id:
+            source_ids.add(str(payload.exercise_id))
+        if payload.scope != "exercise" and target_w:
+            if target_w.get("exercise_id"):
+                source_ids.add(str(target_w["exercise_id"]))
+            source_ids.update(
+                str(entry["exercise_id"])
+                for entry in target_w.get("sets", [])
+                if isinstance(entry, dict) and entry.get("exercise_id")
+            )
+        unresolved_ids = source_ids - {
+            str(exercise.get("id") or exercise.get("exercise_id"))
+            for exercise in source_exercises
+            if isinstance(exercise, dict)
+            and (exercise.get("id") or exercise.get("exercise_id"))
+        }
+        for exercise_id in sorted(unresolved_ids):
+            scheduled_exercise = next(
+                (
+                    exercise
+                    for day_entry in current_schedule
+                    if isinstance(day_entry, dict)
+                    for exercise in day_entry.get("exercises", [])
+                    if isinstance(exercise, dict)
+                    and str(exercise.get("id") or exercise.get("exercise_id") or "")
+                    == exercise_id
+                ),
+                None,
+            )
+            source_exercises.append(
+                deepcopy(scheduled_exercise)
+                if scheduled_exercise is not None
+                else {"id": exercise_id}
+            )
+
+    source_date = date.today()
+    if target_w:
+        try:
+            source_date = min(date.fromisoformat(str(target_w.get("actual_date", ""))), date.today())
+        except ValueError:
+            pass
+    schedule_target = (
+        find_next_matching_session(current_schedule, source_exercises, source_date)
+        if payload.auto_apply and current_schedule and source_exercises
+        else None
+    )
+    next_exercises = []
+    if schedule_target is not None:
+        day_index, exercise_indexes = schedule_target
+        next_exercises = [
+            deepcopy(current_schedule[day_index]["exercises"][index])
+            for index in exercise_indexes
+        ]
+
+    streak_history = []
+    for workout in WORKOUT_HISTORY:
+        try:
+            workout_date = date.fromisoformat(str(workout.get("actual_date", "")))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        if workout_date < source_date:
+            streak_history.append(workout)
+    preceding_date = source_date - timedelta(days=1)
+    last_qualified_date = last_qualified_workout_date(streak_history, preceding_date)
+    rest_dates = scheduled_rest_dates(
+        current_schedule,
+        last_qualified_date + timedelta(days=1) if last_qualified_date else source_date,
+        source_date,
+    )
+    streak_state = compute_streak(streak_history, preceding_date, current_schedule)
+    post_workout = evaluate_post_workout(
+        actual_volume=comp,
+        planned_volume=100.0,
+        rpe=user_rpe,
+        active_minutes=duration_sec / 60,
+        current_streak=streak_state["current_streak_days"],
+        last_qualified_date=last_qualified_date,
+        current_date=source_date,
+        exercises=next_exercises,
+        completed_reps=completed_reps,
+        status=streak_status,
+        scheduled_rest_days=rest_dates,
+        streak_completion_ratio=(
+            float(session_completion_rate) / 100
+            if session_completion_rate is not None and session_rate_valid
+            else 0.0
+        ),
+    )
+    if (
+        target_w is not None
+        and source_date == date.today()
+        and post_workout["streak_result"]["qualified"]
+    ):
         HAS_WORKED_OUT_TODAY = True
-    
-    if comp < 70 or user_rpe >= 9:
-        strategy = "deload"
+    # Keep display copy here; the core helper owns all strategy thresholds.
+    strategy_info = post_workout["strategy"]
+    strategy = strategy_info["strategy"]
+    rep_delta = strategy_info["rep_delta"]
+    multiplier = strategy_info["multiplier"]
+    if strategy == "deload":
         rec_title = "Khuyến nghị Giảm tải (Deload Strategy -15%) 📉"
-        rec_action = "Tự động giảm 1–2 sets hoặc tăng thời gian nghỉ giữa hiệp thêm 15 giây cho buổi kế tiếp để bảo vệ khớp!"
+        rec_action = "Tự động giảm 15% số reps (hoặc bớt 1 set) và tăng thời gian nghỉ giữa hiệp thêm 15 giây cho buổi kế tiếp để bảo vệ khớp!"
         rec_badge = "badge-advanced"
-    elif comp >= 90 and user_rpe <= 6:
-        strategy = "overload"
+    elif strategy == "minor_deload":
+        rec_title = "Khuyến nghị Giảm nhẹ Củng cố Thể lực (-5%) 📉"
+        rec_action = "Tự động tinh chỉnh nhẹ -5% số reps và tập trung chuẩn hóa kỹ thuật form trước khi tăng tải trở lại."
+        rec_badge = "badge-warning"
+    elif strategy == "overload":
         rec_title = "Khuyến nghị Tăng tiến Tải trọng (Progressive Overload +10%) 🔥"
         rec_action = "Xuất sắc! Buổi sau sẽ tự động tăng 2 reps/set hoặc gợi ý biến thể nâng cao để bứt phá giới hạn!"
         rec_badge = "badge-emerald"
     else:
-        strategy = "maintenance"
         rec_title = "Khuyến nghị Giữ nguyên Nhịp độ (Optimal Maintenance) 😊"
-        rec_action = "Duy trì khối lượng và nhịp tập hiện tại để xây dựng nền tảng bền vững cho chu kỳ tuần tới!"
+        rec_action = "Hiệu suất cân bằng tuyệt vời! Duy trì khối lượng và nhịp tập hiện tại để xây dựng nền tảng bền vững cho chu kỳ tuần tới!"
         rec_badge = "badge-intermediate"
-        
+
+    # Lời khuyên phục hồi giãn cơ & bù nước (Yêu cầu 69)
+    recovery_items = []
+    soreness_targets = payload.soreness if payload.soreness else ["Không đau mỏi gì đặc biệt"]
+    for s in soreness_targets:
+        rec_info = STRETCHING_RECOMMENDATIONS.get(s, STRETCHING_RECOMMENDATIONS["Không đau mỏi gì đặc biệt"])
+        recovery_items.append({
+            "target": s,
+            "rest_hours": rec_info["rest_hours"],
+            "stretch_name": rec_info["stretch_name"],
+            "guide": rec_info["guide"],
+        })
+
+    minutes = max(10, duration_sec // 60)
+    hydration_ml = min(800, max(300, round(minutes * 18 / 50) * 50))
+    hydration_advice = f"Uống từng ngụm nhỏ khoảng {hydration_ml}ml nước lọc hoặc bù điện giải trong 30 phút sau khi tập."
+
+    resolved_active_seconds = (
+        payload.active_seconds
+        if payload.active_seconds is not None
+        else (target_w.get("active_seconds") if target_w else None)
+    )
     eval_record = {
         "id": f"eval-{len(EVALUATION_HISTORY) + 1:02d}",
         "session_id": payload.session_id,
         "session_label": payload.session_label or "Buổi tập vừa thực hiện",
+        "scope": payload.scope or "session",
+        "exercise_id": payload.exercise_id,
+        "exercise_name": payload.exercise_name,
         "completion_rate": comp,
         "rpe": user_rpe,
         "rpe_desc": RPE_DESCRIPTIONS.get(user_rpe, ""),
         "soreness": payload.soreness,
+        "doms_severity": payload.doms_severity or "moderate",
+        "satisfaction": payload.satisfaction or "satisfied",
+        "duration_sec": duration_sec,
+        **({"active_seconds": resolved_active_seconds} if resolved_active_seconds is not None else {}),
         "note": payload.note,
         "auto_apply": payload.auto_apply,
         "recommendation": {
@@ -205,48 +987,148 @@ def submit_evaluation(payload: EvaluationSubmitRequest):
             "title": rec_title,
             "action": rec_action,
             "badge": rec_badge,
+            "multiplier": multiplier,
         },
+        "recovery_items": recovery_items,
+        "hydration_ml": hydration_ml,
+        "hydration_advice": hydration_advice,
         "created_at": datetime.now().strftime("%d/%m/%Y %H:%M"),
     }
-    EVALUATION_HISTORY.insert(0, eval_record)
 
-    # Record into workout history so it dynamically shows up in user history
-    if comp > 0:
-        est_reps = max(10, round(36 * comp / 100))
+    # Update existing workout in WORKOUT_HISTORY if matched by session_id
+    if target_w:
+        if payload.scope == "exercise" and payload.exercise_id and "exercises" in target_w:
+            target_ex = next((e for e in target_w["exercises"] if e.get("id") == payload.exercise_id), None)
+            if target_ex:
+                target_ex["rpe"] = user_rpe
+                substitute = target_ex.get("substitute") or "biến thể nhẹ hơn"
+                if strategy in ("deload", "minor_deload"):
+                    eval_record["recommendation"]["title"] = f"Khuyến nghị Tối ưu Động tác ({target_ex['name']}) 🔄"
+                    eval_record["recommendation"]["action"] = (
+                        f"Phát hiện động tác có tải trọng cao hoặc mỏi rõ rệt (RPE {user_rpe}/10). "
+                        f"Buổi tới AI đề xuất chuyển sang biến thể nhẹ hơn: {substitute} để phục hồi khớp & bảo vệ cơ!"
+                    )
+                    eval_record["recommendation"]["badge"] = "badge-warning"
+                    eval_record["recommendation"]["substitute"] = substitute
+                elif strategy == "overload":
+                    eval_record["recommendation"]["title"] = f"Khuyến nghị Tăng tiến Động tác ({target_ex['name']}) 🔥"
+                    eval_record["recommendation"]["action"] = (
+                        f"Xuất sắc! Bạn làm chủ kỹ thuật {target_ex['name']} hoàn hảo (RPE {user_rpe}/10). "
+                        f"Buổi sau đề xuất tăng 2 reps/set hoặc thử thách biến thể nâng cao để bứt phá!"
+                    )
+                    eval_record["recommendation"]["badge"] = "badge-emerald"
+        else:
+            target_w["rpe"] = user_rpe
+            if payload.note:
+                target_w["notes"] = payload.note
+    elif (
+        payload.session_id != "none"
+        and completed_reps > 0
+        and (comp > 0 or duration_sec >= 600)
+    ):
+        fallback_exercise_id = payload.exercise_id or "push_up"
         record_workout(
-            exercise_id="evaluated_workout",
-            reps=est_reps,
-            duration_sec=900,
+            exercise_id=fallback_exercise_id,
+            reps=completed_reps,
+            duration_sec=duration_sec,
             rpe=user_rpe,
             notes=payload.note or f"Đánh giá hoàn thành {comp}% (RPE {user_rpe}/10)",
-            calories=round(est_reps * 0.4 + 45.0, 1),
+            calories=45.0 if duration_sec else 0.0,
             day=payload.session_label or "Buổi tập vừa thực hiện",
+            completion_rate=comp,
+            status="completed",
+            record_id=payload.session_id or None,
+            email=request_email,
         )
 
-    # Adaptive AI schedule adjustment if user selected auto_apply
-    if payload.auto_apply:
-        try:
-            from backend.routers.planner import USER_SCHEDULES
-            from backend.routers.auth import CURRENT_SESSION
-            email = CURRENT_SESSION.get("user_email") or "guest"
-            schedule = USER_SCHEDULES.get(email)
-            if schedule:
-                for d in schedule:
-                    for ex in d.get("exercises", []):
-                        curr_reps = ex.get("reps")
-                        if isinstance(curr_reps, int):
-                            if strategy == "deload":
-                                ex["reps"] = max(5, round(curr_reps * 0.85))
-                            elif strategy == "overload":
-                                ex["reps"] = min(50, curr_reps + 2)
-                        elif isinstance(curr_reps, str) and curr_reps.isdigit():
-                            val = int(curr_reps)
-                            if strategy == "deload":
-                                ex["reps"] = max(5, round(val * 0.85))
-                            elif strategy == "overload":
-                                ex["reps"] = min(50, val + 2)
-        except Exception:
-            pass
+    EVALUATION_HISTORY.insert(0, eval_record)
+    _persist_user_progress(request_email)
+
+    # Adaptive AI schedule adjustment if user selected auto_apply and has valid workout context
+    has_valid_workout_context = payload.session_id != "none" and (target_w is not None or comp > 0)
+    if payload.auto_apply and has_valid_workout_context:
+        from backend.routers.planner import _sync_action_plan
+
+        schedule = deepcopy(current_schedule)
+        if schedule:
+            base_session_key = payload.session_id or "__adhoc__"
+            apply_key = (
+                f"{base_session_key}:{payload.exercise_id}"
+                if payload.scope == "exercise" and payload.exercise_id
+                else base_session_key
+            )
+            baseline = AUTO_APPLIED_BASELINES.get((email, apply_key))
+
+            if strategy == "maintenance":
+                if baseline:
+                    for (day_index, exercise_index), original in baseline.items():
+                        if not 0 <= day_index < len(schedule):
+                            continue
+                        day_entry = schedule[day_index]
+                        exercises = day_entry.get("exercises", [])
+                        if (
+                            day_entry.get("is_rest")
+                            or day_entry.get("workout_status") == "completed"
+                            or day_entry.get("is_completed")
+                            or not 0 <= exercise_index < len(exercises)
+                            or exercises[exercise_index].get("paused")
+                        ):
+                            continue
+                        for field in (
+                            "reps",
+                            "target_reps",
+                            "duration_sec",
+                            "hold_sec",
+                            "hold_seconds",
+                            "weight_kg",
+                            "rest_sec",
+                            "rest_seconds",
+                        ):
+                            if field in original:
+                                exercises[exercise_index][field] = deepcopy(original[field])
+                            else:
+                                exercises[exercise_index].pop(field, None)
+            else:
+                if baseline is None and schedule_target is not None:
+                    day_index, exercise_indexes = schedule_target
+                    baseline = {
+                        (day_index, exercise_index): deepcopy(schedule[day_index]["exercises"][exercise_index])
+                        for exercise_index in exercise_indexes
+                    }
+
+                if baseline:
+                    valid_locations = []
+                    originals = []
+                    for (day_index, exercise_index), original in baseline.items():
+                        if not 0 <= day_index < len(schedule):
+                            continue
+                        day_entry = schedule[day_index]
+                        exercises = day_entry.get("exercises", [])
+                        if (
+                            day_entry.get("is_rest")
+                            or day_entry.get("workout_status") == "completed"
+                            or day_entry.get("is_completed")
+                            or not 0 <= exercise_index < len(exercises)
+                            or exercises[exercise_index].get("paused")
+                        ):
+                            continue
+                        valid_locations.append((day_index, exercise_index))
+                        originals.append(deepcopy(original))
+
+                    adjusted = adjust_exercises_for_strategy(
+                        originals,
+                        strategy,
+                        multiplier,
+                        rep_delta,
+                    )
+                    for (day_index, exercise_index), exercise in zip(valid_locations, adjusted):
+                        schedule[day_index]["exercises"][exercise_index] = exercise
+                    if valid_locations:
+                        AUTO_APPLIED_BASELINES[(email, apply_key)] = baseline
+
+            if schedule != current_schedule:
+                _sync_action_plan(email, schedule)
+                current_schedule[:] = schedule
     
     return {
         "success": True,
@@ -256,77 +1138,15 @@ def submit_evaluation(payload: EvaluationSubmitRequest):
 
 
 @router.get("/heatmap")
-def get_recovery_heatmap():
-    """Returns muscle recovery status matrix based on workout history and soreness feedback."""
-    latest_soreness = []
-    if EVALUATION_HISTORY:
-        latest_soreness = EVALUATION_HISTORY[0].get("soreness", [])
-    
-    is_quads_sore = any("đùi" in s.lower() or "gối" in s.lower() for s in latest_soreness)
-    is_glutes_sore = any("mông" in s.lower() for s in latest_soreness)
-    is_chest_sore = any("ngực" in s.lower() for s in latest_soreness)
-    is_back_sore = any("lưng" in s.lower() or "cột sống" in s.lower() for s in latest_soreness)
-    is_triceps_sore = any("tay" in s.lower() or "cổ tay" in s.lower() for s in latest_soreness)
-    
-    base_recovery = [
-        {
-            "muscle_key": "chest",
-            "name": "Ngực (Chest)",
-            "recovery_pct": 50 if is_chest_sore else (85 if HAS_WORKED_OUT_TODAY else 95),
-            "hours_left": 24 if is_chest_sore else (6 if HAS_WORKED_OUT_TODAY else 0),
-            "status": "Mỏi cơ / Cần nghỉ" if is_chest_sore else ("Đang hồi phục" if HAS_WORKED_OUT_TODAY else "Sẵn sàng tập"),
-            "color": "#EF4444" if is_chest_sore else ("#38BDF8" if not HAS_WORKED_OUT_TODAY else "#F59E0B"),
-        },
-        {
-            "muscle_key": "back",
-            "name": "Lưng & Xô (Back)",
-            "recovery_pct": 55 if is_back_sore else 100,
-            "hours_left": 20 if is_back_sore else 0,
-            "status": "Mỏi cơ / Cần nghỉ" if is_back_sore else "Sẵn sàng tập",
-            "color": "#EF4444" if is_back_sore else "#4ADE80",
-        },
-        {
-            "muscle_key": "quads",
-            "name": "Đùi trước (Quads)",
-            "recovery_pct": 45 if is_quads_sore else 75,
-            "hours_left": 26 if is_quads_sore else 8,
-            "status": "Mỏi cơ / Cần nghỉ" if is_quads_sore else "Đang hồi phục",
-            "color": "#EF4444" if is_quads_sore else "#F59E0B",
-        },
-        {
-            "muscle_key": "glutes",
-            "name": "Mông (Glutes)",
-            "recovery_pct": 50 if is_glutes_sore else 80,
-            "hours_left": 22 if is_glutes_sore else 6,
-            "status": "Mỏi cơ / Cần nghỉ" if is_glutes_sore else "Đang hồi phục",
-            "color": "#EF4444" if is_glutes_sore else "#F59E0B",
-        },
-        {
-            "muscle_key": "triceps",
-            "name": "Tay sau (Triceps)",
-            "recovery_pct": 50 if is_triceps_sore else 70,
-            "hours_left": 20 if is_triceps_sore else 10,
-            "status": "Mỏi cơ / Cần nghỉ" if is_triceps_sore else "Đang hồi phục",
-            "color": "#EF4444" if is_triceps_sore else "#F59E0B",
-        },
-        {
-            "muscle_key": "shoulders",
-            "name": "Vai (Shoulders)",
-            "recovery_pct": 95,
-            "hours_left": 0,
-            "status": "Sẵn sàng tập",
-            "color": "#4ADE80",
-        },
-        {
-            "muscle_key": "core",
-            "name": "Bụng & Core",
-            "recovery_pct": 90,
-            "hours_left": 2,
-            "status": "Sẵn sàng tập",
-            "color": "#4ADE80",
-        },
-    ]
-    return {
-        "muscles": base_recovery,
-        "recommendation": "Dựa trên phản hồi mỏi cơ của bạn, AI đã tự động phân tích và điều chỉnh bảng nhiệt hồi phục sinh học!",
-    }
+def get_recovery_heatmap(theme: str = "dark", request: Request = None):
+    """SCRUM-26: Returns physiological muscle recovery matrix (48h large / 24h small) and anatomical SVG."""
+    from backend.routers.exercises import get_catalog
+
+    sync_user_progress_for_request(request)
+    safe_theme = "light" if str(theme).lower() == "light" else "dark"
+    return build_recovery_heatmap(
+        WORKOUT_HISTORY,
+        EVALUATION_HISTORY,
+        catalog=get_catalog(),
+        theme=safe_theme,
+    )

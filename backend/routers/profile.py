@@ -1,8 +1,8 @@
 """Profile and Biometrics API Router."""
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from backend.schemas import BMICalculationRequest, BMICalculationResponse, ProfileSchema
-from backend.routers.auth import CURRENT_SESSION
+from backend.routers.auth import CURRENT_SESSION, resolve_authenticated_session
 from backend.routers.planner import realign_schedule_with_profile
 from src.profile import load_profile, save_profile, validate_profile
 
@@ -41,8 +41,8 @@ def calculate_bmi(payload: BMICalculationRequest):
 
 
 @router.get("")
-def get_profile():
-    email = CURRENT_SESSION.get("user_email")
+def get_profile(request: Request = None):
+    email = (resolve_authenticated_session(request)[0] if request is not None else None) or CURRENT_SESSION.get("user_email")
     if not email:
         return None
     profile = load_profile(email)
@@ -67,13 +67,13 @@ def get_profile():
 
 @router.put("")
 @router.post("")
-def update_profile(payload: ProfileSchema):
+def update_profile(payload: ProfileSchema, request: Request = None):
     profile_data = payload.model_dump()
     errors = validate_profile(profile_data)
     if errors:
         raise HTTPException(status_code=400, detail=" ".join(errors))
     
-    email = CURRENT_SESSION.get("user_email") or profile_data.get("email") or "guest"
+    email = (resolve_authenticated_session(request)[0] if request is not None else None) or CURRENT_SESSION.get("user_email") or profile_data.get("email") or "guest"
     try:
         save_profile(email, profile_data)
     except Exception as exc:

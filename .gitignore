@@ -21,6 +21,21 @@ data/private/
 uploads/
 docs_private/
 docs/
+!docs/
+docs/*
+!docs/Bang_Phan_Cong_Cong_Viec_FitSense (1).xlsx
+!docs/Bao_Cao_Kien_Truc_FitSense_Computational_Thinking.pdf
+!docs/CAPYBARA_ACTION_ENGINE.md
+!docs/FitSense_Bao_Cao_Cuoi_Ky_Nhom3_CSC10014.docx
+!docs/Logbook_Nhom3_FitSense.md
+!docs/SCRUM-20-nghiem-thu.md
+!docs/SCRUM-24_TEST_CASES.md
+!docs/SCRUM-25-adaptive-deload.md
+!docs/SCRUM-33-voice-assistant.md
+!docs/fitsense_presentation.html
+!docs/contracts/
+!docs/algorithms/
+!docs/diagrams/
 
 # Editor and OS
 .idea/

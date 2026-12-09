@@ -13,3 +13,14 @@ class JointAngleTests(unittest.TestCase):
     def test_coincident_points(self):
         self.assertIsNone(joint_angle((1, 1), (1, 1), (2, 2)))
         self.assertIsNone(joint_angle((2, 2), (1, 1), (1, 1)))
+
+
+class TestScrum24Boundaries(unittest.TestCase):
+    def test_joint_geometry(self):
+        for endpoint, angle in (((2, 0), 0), ((1, 1), 45), ((-1, 1), 135)):
+            with self.subTest(endpoint=endpoint):
+                self.assertAlmostEqual(joint_angle((1, 0), (0, 0), endpoint), angle)
+
+
+if __name__ == "__main__":
+    unittest.main()

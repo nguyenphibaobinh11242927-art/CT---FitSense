@@ -2,8 +2,16 @@
  * FitSense Dashboard View
  */
 
-import { API } from "../api.js";
-import { Store } from "../state.js";
+import { API } from "../api.js?v=3.0.1";
+
+function escapeHtml(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 export const DashboardView = {
   lastRenderTime: 0,
@@ -18,10 +26,11 @@ export const DashboardView = {
     }
 
     try {
-      const [stats, weekData, user] = await Promise.all([
+      const [stats, weekData, user, heatmapData] = await Promise.all([
         API.progress.stats(),
         API.planner.getWeek(),
         API.profile.get(),
+        API.progress.heatmap().catch(() => null),
       ]);
       this.lastRenderTime = Date.now();
 
@@ -32,6 +41,12 @@ export const DashboardView = {
 
       const userName = user?.name || "Vận động viên";
       const userGoal = user?.goal || "Tăng cơ & Sức mạnh";
+
+      const hmMuscles = Array.isArray(heatmapData?.muscles) ? heatmapData.muscles : [];
+      const hmReady = hmMuscles.filter((m) => m.recovery_pct >= 85);
+      const hmResting = hmMuscles.filter((m) => m.recovery_pct < 85);
+      const hmStillTicking = hmMuscles.filter((m) => (m.remaining_seconds ?? 0) > 0);
+      const hmFullyRecovered = hmMuscles.length > 0 && hmStillTicking.length === 0 && hmMuscles.every((m) => m.recovery_pct >= 100);
 
       const brandLogoSvg = (document.querySelector(".brand-logo")?.innerHTML || "")
         .replace(/hdrPinkG/g, "homeBannerPinkG")
@@ -59,8 +74,8 @@ export const DashboardView = {
 
         <div class="view-header">
           <div class="view-title-group">
-            <h2>⚡ Xin chào, ${userName}!</h2>
-            <p>Hôm nay là <b>${todayName}</b>. Mục tiêu hiện tại của bạn: <b>${userGoal}</b>.</p>
+            <h2>⚡ Xin chào, ${escapeHtml(userName)}!</h2>
+            <p>Hôm nay là <b>${escapeHtml(todayName)}</b>. Mục tiêu hiện tại của bạn: <b>${escapeHtml(userGoal)}</b>.</p>
           </div>
           <div class="header-actions">
             <button class="btn btn-emerald" id="btn-dash-quick-workout">
@@ -113,47 +128,47 @@ export const DashboardView = {
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem; flex-wrap: wrap; gap: 0.5rem;">
             <div>
               <span style="font-size: 0.78rem; text-transform: uppercase; font-weight: 700; color: var(--accent-cyan); letter-spacing: 0.5px;">
-                Lịch trình hôm nay (${todayName})
+                Lịch trình hôm nay (${escapeHtml(todayName)})
               </span>
               <h3 style="font-size: 1.3rem; font-weight: 800; margin-top: 0.2rem;">
-                ${todaySchedule.focus}
+                ${escapeHtml(todaySchedule.focus)}
               </h3>
             </div>
-            ${todaySchedule.is_rest 
+            ${todaySchedule.is_rest
               ? `<span class="badge badge-beginner" style="font-size: 0.85rem; padding: 0.4rem 0.8rem;">🛌 Ngày nghỉ hồi phục</span>`
               : `<button class="btn btn-primary btn-sm" id="btn-start-today-session">▶️ Bắt đầu trọn bộ hôm nay</button>`
             }
           </div>
 
           <div class="ai-reason-box" style="margin-bottom: 1.25rem;">
-            💡 <b>Ghi chú từ AI:</b> ${todaySchedule.ai_reason}
+            💡 <b>Ghi chú từ AI:</b> ${escapeHtml(todaySchedule.ai_reason)}
           </div>
 
-          ${todaySchedule.exercises && todaySchedule.exercises.length > 0 
+          ${todaySchedule.exercises && todaySchedule.exercises.length > 0
             ? `
               <div class="planner-exercise-grid">
                 ${todaySchedule.exercises.map((ex, index) => `
                   <div class="planner-ex-card">
                     <div class="ex-card-top">
                       <div>
-                        <div class="ex-card-title">${ex.name}</div>
+                        <div class="ex-card-title">${escapeHtml(ex.name)}</div>
                         <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.15rem;">
-                          Thiết bị: ${ex.equipment || "Bodyweight"}
+                          Thiết bị: ${escapeHtml(ex.equipment || "Bodyweight")}
                         </div>
                       </div>
-                      <span class="badge badge-intermediate">${ex.difficulty || "Beginner"}</span>
+                      <span class="badge badge-intermediate">${escapeHtml(ex.difficulty || "Beginner")}</span>
                     </div>
 
                     <div class="ex-card-metrics">
-                      <span class="ex-metric">🔢 <strong>${ex.sets}</strong> hiệp</span>
-                      <span class="ex-metric">🎯 <strong>${ex.reps}</strong> reps</span>
-                      ${ex.hold_seconds > 0 ? `<span class="ex-metric">Giữ <strong>${ex.hold_seconds}s</strong> mỗi rep</span>` : ""}
-                      <span class="ex-metric">⏱️ Nghỉ <strong>${ex.rest_sec ?? 60}s</strong></span>
+                      <span class="ex-metric">🔢 <strong>${escapeHtml(ex.sets)}</strong> hiệp</span>
+                      <span class="ex-metric">🎯 <strong>${escapeHtml(ex.reps)}</strong> reps</span>
+                      ${ex.hold_seconds > 0 ? `<span class="ex-metric">Giữ <strong>${escapeHtml(ex.hold_seconds)}s</strong> mỗi rep</span>` : ""}
+                      <span class="ex-metric">⏱️ Nghỉ <strong>${escapeHtml(ex.rest_sec ?? 60)}s</strong></span>
                     </div>
 
                     <div class="ex-card-muscles">
-                      <span class="muscle-pill">${ex.primary_muscle || "Toàn thân"}</span>
-                      ${ex.secondary_muscle ? `<span class="muscle-pill">${ex.secondary_muscle}</span>` : ""}
+                      <span class="muscle-pill">${escapeHtml(ex.primary_muscle || "Toàn thân")}</span>
+                      ${ex.secondary_muscle ? `<span class="muscle-pill">${escapeHtml(ex.secondary_muscle)}</span>` : ""}
                     </div>
 
                     <div class="ex-card-actions">
@@ -174,6 +189,40 @@ export const DashboardView = {
             `
           }
         </div>
+
+        <!-- Muscle Recovery Quick Status (SCRUM-26) -->
+        ${hmMuscles.length > 0 ? `
+          <div class="fitsense-card mh-dash-widget" style="margin-bottom: 1.75rem;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 0.85rem;">
+              <div>
+                <h3 style="font-size: 1.1rem; font-weight: 800; margin: 0;">🔥 Trạng thái Phục hồi Cơ bắp (48h / 24h)</h3>
+                <p style="font-size: 0.83rem; color: var(--text-secondary); margin: 0.2rem 0 0 0;">
+                  ${hmReady.length}/${hmMuscles.length} nhóm cơ sẵn sàng tập · ${hmResting.length} nhóm đang hồi phục
+                </p>
+              </div>
+              <button class="btn btn-outline btn-sm" id="btn-dash-open-heatmap">
+                🧍 Xem mô hình giải phẫu
+              </button>
+            </div>
+            <div class="mh-pill-row">
+              ${hmResting.length > 0
+                ? hmResting.slice(0, 6).map((m) => `
+                    <span class="muscle-pill ${m.recovery_pct < 50 ? "mh-pill-fatigued" : "mh-pill-recovering"}">
+                      ${escapeHtml(m.short_name || m.name)}: ${m.recovery_pct}% (${escapeHtml(m.countdown_text || `${m.hours_left}h`)})
+                    </span>
+                  `).join("")
+                : hmFullyRecovered
+                  ? `<span class="muscle-pill mh-pill-ready">✅ Toàn bộ ${hmMuscles.length} nhóm cơ đã phục hồi 100% — Sẵn sàng bứt phá!</span>`
+                  : `<span class="muscle-pill mh-pill-ready">✅ Toàn bộ ${hmMuscles.length} nhóm cơ đã sẵn sàng tập (≥85%)</span>` +
+                    hmStillTicking.slice(0, 4).map((m) => `
+                      <span class="muscle-pill mh-pill-ready">
+                        ${escapeHtml(m.short_name || m.name)}: ${m.recovery_pct}% (${escapeHtml(m.countdown_text || `${m.hours_left}h`)})
+                      </span>
+                    `).join("")
+              }
+            </div>
+          </div>
+        ` : ""}
 
         <!-- Quick Access Banners -->
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.25rem;">
@@ -200,7 +249,7 @@ export const DashboardView = {
               📊 Ma trận Phục hồi Cơ bắp
             </h4>
             <p style="font-size: 0.88rem; color: var(--text-secondary);">
-              Theo dõi tình trạng hồi phục sinh học của 7 nhóm cơ và lịch sử các buổi tập.
+              Theo dõi tình trạng hồi phục sinh học của 10 nhóm cơ và lịch sử các buổi tập.
             </p>
           </div>
         </div>
@@ -249,9 +298,15 @@ export const DashboardView = {
       container.querySelector("#card-nav-planner")?.addEventListener("click", () => window.navigateTo("planner"));
       container.querySelector("#card-nav-library")?.addEventListener("click", () => window.navigateTo("library"));
       container.querySelector("#card-nav-progress")?.addEventListener("click", () => window.navigateTo("progress"));
+      container.querySelector("#btn-dash-open-heatmap")?.addEventListener("click", () => window.navigateTo("progress", true));
     } catch (err) {
       console.error("Dashboard render error:", err);
-      container.innerHTML = `<div class="fitsense-card" style="color: var(--accent-crimson);">Lỗi tải bảng điều khiển: ${err.message}</div>`;
+      container.innerHTML = "";
+      const errDiv = document.createElement("div");
+      errDiv.className = "fitsense-card";
+      errDiv.style.color = "var(--accent-crimson)";
+      errDiv.textContent = `Lỗi tải bảng điều khiển: ${err.message}`;
+      container.appendChild(errDiv);
     }
   },
 };

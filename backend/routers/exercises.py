@@ -1,6 +1,6 @@
 """Exercise Catalog and Search API Router."""
 
-from fastapi import APIRouter, HTTPException, Query, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from typing import Optional
 from src.exercise_library import (
     CATALOG_PATH,
@@ -16,7 +16,7 @@ from src.exercise_library_view import muscle_svg
 from src.profile import load_profile
 from src.planner_generation import planner_profile_filters
 from src.workout_planner import WorkoutPlanError
-from backend.routers.auth import CURRENT_SESSION
+from backend.routers.auth import CURRENT_SESSION, resolve_authenticated_session
 
 router = APIRouter(prefix="/api/exercises", tags=["Exercises"])
 
@@ -74,6 +74,7 @@ def get_metadata():
 
 @router.get("")
 def list_exercises(
+    request: Request = None,
     query: str = Query(default=""),
     muscle: str = Query(default=""),
     role: str = Query(default="all"),
@@ -123,7 +124,7 @@ def list_exercises(
         raise HTTPException(status_code=400, detail=str(exc))
     
     # Check user limitations from active profile
-    email = CURRENT_SESSION.get("user_email")
+    email = (resolve_authenticated_session(request)[0] if request is not None else None) or CURRENT_SESSION.get("user_email")
     profile = load_profile(email) if email else {}
     available, limitations = extract_profile_filters(profile)
     
@@ -144,11 +145,11 @@ def list_exercises(
 
 
 @router.get("/{exercise_id}")
-def get_exercise_detail(exercise_id: str):
+def get_exercise_detail(exercise_id: str, request: Request = None):
     catalog = get_catalog()
     for ex in catalog:
         if ex["id"] == exercise_id:
-            email = CURRENT_SESSION.get("user_email")
+            email = (resolve_authenticated_session(request)[0] if request is not None else None) or CURRENT_SESSION.get("user_email")
             profile = load_profile(email) if email else {}
             available, limitations = extract_profile_filters(profile)
             
@@ -186,13 +187,13 @@ def get_exercise_svg(exercise_id: str):
 
 
 @router.get("/{exercise_id}/alternatives")
-def get_exercise_alternatives(exercise_id: str, preferred_id: str | None = None):
+def get_exercise_alternatives(exercise_id: str, preferred_id: str | None = None, request: Request = None):
     catalog = get_catalog()
     exercise = next((ex for ex in catalog if ex["id"] == exercise_id), None)
     if not exercise:
         raise HTTPException(status_code=404, detail="Không tìm thấy bài tập")
     
-    email = CURRENT_SESSION.get("user_email")
+    email = (resolve_authenticated_session(request)[0] if request is not None else None) or CURRENT_SESSION.get("user_email")
     profile = load_profile(email) if email else None
     try:
         available, limitations = planner_profile_filters(profile or {})

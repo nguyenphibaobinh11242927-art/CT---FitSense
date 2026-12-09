@@ -2,19 +2,75 @@
  * FitSense Weekly Planner View
  */
 
-import { API } from "../api.js";
-import { Toast } from "../components/toast.js";
+import { API } from "../api.js?v=3.0.1";
+import { Toast } from "../components/toast.js?v=3.0.0";
 import { showConfirmModal } from "../components/modal.js";
+
+const MUSCLE_LABELS_VI = {
+  chest: "Ngực",
+  back: "Lưng / xô",
+  shoulders: "Vai",
+  triceps: "Tay sau",
+  biceps: "Tay trước",
+  core: "Bụng / core",
+  glutes: "Mông",
+  quads: "Đùi trước",
+  hamstrings: "Đùi sau",
+  calves: "Bắp chân",
+  hip_flexors: "Cơ gập hông",
+};
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function normalizeSearchText(value) {
+  return String(value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/gi, "d")
+    .trim()
+    .toLowerCase();
+}
+
+function parseStrictInt(raw) {
+  const s = String(raw ?? "").trim();
+  if (!/^-?\d+$/.test(s)) return NaN;
+  return Number(s);
+}
+
+function validateRepsInput(raw) {
+  const s = String(raw ?? "").trim();
+  if (/^\d+$/.test(s)) {
+    const n = Number(s);
+    return n >= 1 && n <= 100 ? { valid: true, value: String(n) } : { valid: false };
+  }
+  const match = /^(\d+)\s*s$/i.exec(s);
+  if (match) {
+    const n = Number(match[1]);
+    return n >= 5 && n <= 300 ? { valid: true, value: `${n}s` } : { valid: false };
+  }
+  return { valid: false };
+}
 
 export const PlannerView = {
   scheduleData: null,
   activeDayIndex: 0,
   catalog: [],
   generationGoal: "",
+  _dropdownState: null,
+  _dropdownListenersBound: false,
+  _catalogLoading: false,
 
   findCatalogMatch(name) {
     if (!name) return null;
     const clean = name.trim().toLowerCase();
+    if (!clean) return null;
     if (clean.includes("bài tập tự do") || clean.includes("tu_do") || clean === "custom") {
       return null;
     }
@@ -25,6 +81,270 @@ export const PlannerView = {
       clean.includes(c.name.toLowerCase()) ||
       c.name.toLowerCase().includes(clean)
     );
+  },
+
+  getPrimaryMuscleLabel(ex, matched) {
+    const key = matched?.primary_muscles?.[0];
+    return MUSCLE_LABELS_VI[key] || key || ex?.primary_muscle || "Toàn thân";
+  },
+
+  filterCatalogExercises(query) {
+    const q = normalizeSearchText(query);
+    const catalog = this.catalog || [];
+    if (!q) return catalog;
+    return catalog.filter((c) => {
+      const muscleKey = c.primary_muscles?.[0] || "";
+      const muscleLabel = MUSCLE_LABELS_VI[muscleKey] || "";
+      const haystack = normalizeSearchText(
+        `${c.name || ""} ${c.name_en || ""} ${c.id || ""} ${muscleKey} ${muscleLabel}`
+      );
+      return haystack.includes(q);
+    });
+  },
+
+  ensureExerciseDropdown() {
+    let menu = document.getElementById("planner-ex-dropdown");
+    if (!menu) {
+      menu = document.createElement("div");
+      menu.id = "planner-ex-dropdown";
+      menu.className = "ex-combobox-menu";
+      menu.setAttribute("role", "listbox");
+      menu.hidden = true;
+      menu.addEventListener("mousedown", (e) => e.preventDefault());
+      document.body.appendChild(menu);
+    }
+
+    if (!this._dropdownListenersBound) {
+      this._dropdownListenersBound = true;
+      document.addEventListener("mousedown", (e) => {
+        if (!this._dropdownState) return;
+        const activeMenu = document.getElementById("planner-ex-dropdown");
+        if (activeMenu && (activeMenu === e.target || activeMenu.contains(e.target))) return;
+        if (this._dropdownState.combobox?.contains(e.target)) return;
+        this.closeExerciseDropdown();
+      });
+      const reposition = (e) => {
+        if (!this._dropdownState) return;
+        const activeMenu = document.getElementById("planner-ex-dropdown");
+        if (e?.type === "scroll" && activeMenu && (e.target === activeMenu || activeMenu.contains(e.target))) {
+          return;
+        }
+        this.positionExerciseDropdown();
+      };
+      window.addEventListener("scroll", reposition, { capture: true, passive: true });
+      window.addEventListener("resize", reposition, { passive: true });
+    }
+
+    return menu;
+  },
+
+  positionExerciseDropdown() {
+    const state = this._dropdownState;
+    const menu = document.getElementById("planner-ex-dropdown");
+    if (!state || !menu || menu.hidden) return;
+    const rect = state.input.getBoundingClientRect();
+    if (!state.input.isConnected || (rect.width === 0 && rect.height === 0)) {
+      this.closeExerciseDropdown();
+      return;
+    }
+
+    const gap = 4;
+    const maxMenuHeight = 280;
+    const viewportW = window.innerWidth;
+    const viewportH = window.innerHeight;
+    const menuWidth = Math.min(Math.max(rect.width, 280), viewportW - 16);
+    const left = Math.max(8, Math.min(rect.left, viewportW - menuWidth - 8));
+    const spaceBelow = viewportH - rect.bottom - gap - 12;
+    const spaceAbove = rect.top - gap - 12;
+    const openUpward = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const availableHeight = openUpward ? spaceAbove : spaceBelow;
+
+    menu.style.left = `${left}px`;
+    menu.style.width = `${menuWidth}px`;
+    menu.style.maxHeight = `${Math.max(120, Math.min(maxMenuHeight, availableHeight))}px`;
+    if (openUpward) {
+      menu.style.top = "auto";
+      menu.style.bottom = `${viewportH - rect.top + gap}px`;
+    } else {
+      menu.style.bottom = "auto";
+      menu.style.top = `${rect.bottom + gap}px`;
+    }
+  },
+
+  closeExerciseDropdown() {
+    const menu = document.getElementById("planner-ex-dropdown");
+    if (menu) {
+      menu.hidden = true;
+      menu.innerHTML = "";
+    }
+    if (this._dropdownState) {
+      this._dropdownState.input?.setAttribute("aria-expanded", "false");
+      this._dropdownState.toggleBtn?.classList.remove("is-open");
+      this._dropdownState = null;
+    }
+  },
+
+  setDropdownActiveIndex(nextIndex) {
+    const menu = document.getElementById("planner-ex-dropdown");
+    if (!menu || !this._dropdownState) return;
+    const options = Array.from(menu.querySelectorAll(".ex-combobox-option"));
+    if (options.length === 0) {
+      this._dropdownState.activeIndex = -1;
+      return;
+    }
+    const clamped = ((nextIndex % options.length) + options.length) % options.length;
+    options.forEach((opt, idx) => opt.classList.toggle("is-active", idx === clamped));
+    this._dropdownState.activeIndex = clamped;
+    options[clamped].scrollIntoView({ block: "nearest" });
+  },
+
+  selectDropdownOption(optionEl) {
+    const state = this._dropdownState;
+    if (!state || !optionEl) return;
+    const optType = optionEl.getAttribute("data-option-type");
+    const exId = optionEl.getAttribute("data-ex-id") || "custom";
+    const { input, tr, updateMatch } = state;
+    const muscleInput = tr.querySelector(".ex-row-muscle");
+
+    if (optType === "catalog") {
+      const item = (this.catalog || []).find((c) => c.id === exId);
+      if (item) {
+        input.value = item.name;
+        tr.setAttribute("data-ex-id", item.id);
+        if (muscleInput) {
+          const key = item.primary_muscles?.[0];
+          muscleInput.value = MUSCLE_LABELS_VI[key] || key || "Toàn thân";
+        }
+      }
+      updateMatch();
+      this.closeExerciseDropdown();
+    } else if (optType === "custom-empty") {
+      input.value = "";
+      tr.setAttribute("data-ex-id", "custom");
+      updateMatch();
+      this.closeExerciseDropdown();
+      input.focus();
+    } else if (optType === "custom-typed") {
+      tr.setAttribute("data-ex-id", "custom");
+      updateMatch();
+      this.closeExerciseDropdown();
+    }
+  },
+
+  openExerciseDropdown(inputEl, tr, { showAll = false, updateMatch = () => {} } = {}) {
+    const menu = this.ensureExerciseDropdown();
+    if ((!this.catalog || this.catalog.length === 0) && !this._catalogLoading) {
+      this._catalogLoading = true;
+      API.exercises.list()
+        .then((res) => {
+          this.catalog = res?.exercises || [];
+          if (this._dropdownState?.input === inputEl && inputEl.isConnected) {
+            this.openExerciseDropdown(inputEl, tr, { showAll: this._dropdownState.showAll, updateMatch });
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          this._catalogLoading = false;
+        });
+    }
+
+    if (this._dropdownState && this._dropdownState.input !== inputEl) {
+      this._dropdownState.input?.setAttribute("aria-expanded", "false");
+      this._dropdownState.toggleBtn?.classList.remove("is-open");
+    }
+
+    const rawQuery = inputEl.value.trim();
+    const listAll = showAll || !rawQuery;
+    const matches = listAll ? (this.catalog || []) : this.filterCatalogExercises(rawQuery);
+    const currentMatchedId = this.findCatalogMatch(rawQuery)?.id || null;
+
+    let optionsHtml = matches.map((c) => {
+      const muscleKey = c.primary_muscles?.[0] || "";
+      const muscleText = MUSCLE_LABELS_VI[muscleKey] || muscleKey || "Toàn thân";
+      const isSelected = currentMatchedId === c.id;
+      return `
+        <button type="button" class="ex-combobox-option${isSelected ? " is-selected" : ""}" role="option" aria-selected="${isSelected ? "true" : "false"}" data-option-type="catalog" data-ex-id="${escapeHtml(c.id)}">
+          <span class="ex-combobox-option-title">${escapeHtml(c.name)}</span>
+          <span class="ex-combobox-option-sub">${escapeHtml(c.name_en || c.id)} · ${escapeHtml(muscleText)}</span>
+        </button>
+      `;
+    }).join("");
+
+    if (listAll) {
+      optionsHtml += `
+        <button type="button" class="ex-combobox-option ex-combobox-option-custom" role="option" aria-selected="false" data-option-type="custom-empty" data-ex-id="custom">
+          <span class="ex-combobox-option-title">Bài tập tự do (Tự nhập tên)</span>
+          <span class="ex-combobox-option-sub">Ngoài thư viện 28 bài · Chế độ Không Camera AI</span>
+        </button>
+      `;
+    } else if (matches.length === 0) {
+      optionsHtml = `
+        <button type="button" class="ex-combobox-option ex-combobox-option-custom" role="option" aria-selected="false" data-option-type="custom-typed" data-ex-id="custom">
+          <span class="ex-combobox-option-title">Dùng bài tập tự do: "${escapeHtml(rawQuery)}"</span>
+          <span class="ex-combobox-option-sub">Không có trong thư viện 28 bài · Chế độ Không Camera AI</span>
+        </button>
+      `;
+    }
+
+    menu.innerHTML = optionsHtml;
+    menu.querySelectorAll(".ex-combobox-option").forEach((opt) => {
+      opt.addEventListener("click", () => this.selectDropdownOption(opt));
+    });
+
+    const combobox = inputEl.closest(".ex-combobox");
+    const toggleBtn = tr.querySelector(".ex-combobox-toggle");
+    this._dropdownState = {
+      input: inputEl,
+      tr,
+      combobox,
+      toggleBtn,
+      showAll: listAll,
+      activeIndex: -1,
+      updateMatch,
+    };
+
+    inputEl.setAttribute("aria-expanded", "true");
+    toggleBtn?.classList.add("is-open");
+    menu.hidden = false;
+    this.positionExerciseDropdown();
+
+    if (showAll) {
+      const selectedOpt = menu.querySelector(".ex-combobox-option.is-selected");
+      selectedOpt?.scrollIntoView({ block: "nearest" });
+    }
+  },
+
+  buildEditExerciseRowHtml(ex, rowIdx) {
+    const matched = this.findCatalogMatch(ex.name) || (this.catalog || []).find((c) => c.id === ex.id);
+    const exId = matched?.id || ex.id || "custom";
+    const isKnown = Boolean(exId && exId !== "custom");
+    const muscleLabel = this.getPrimaryMuscleLabel(ex, matched);
+    const badgeHtml = isKnown
+      ? `<div class="ex-match-status" style="font-size: 0.72rem; color: var(--accent-emerald); margin-top: 3px; display: flex; align-items: center; gap: 4px;"><span>✅</span> <span>AI Camera: <b>${escapeHtml(exId)}</b> · ${escapeHtml(muscleLabel)}</span></div>`
+      : `<div class="ex-match-status" style="font-size: 0.72rem; color: var(--accent-amber); margin-top: 3px; display: flex; align-items: center; gap: 4px;"><span>🎯</span> <span>Tự do (Không dùng Camera AI)</span></div>`;
+
+    const rowIdxAttr = rowIdx !== undefined && rowIdx !== null ? ` data-row-idx="${escapeHtml(rowIdx)}"` : "";
+    const muscleValue = ex.primary_muscle || muscleLabel;
+
+    return `
+      <tr${rowIdxAttr} data-ex-id="${escapeHtml(exId)}">
+        <td>
+          <div class="ex-combobox">
+            <input type="text" class="form-control ex-row-name" value="${escapeHtml(ex.name || "")}" placeholder="Chọn bài từ 28 bài chuẩn hoặc tự gõ..." autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" />
+            <button type="button" class="ex-combobox-toggle" aria-label="Mở danh sách bài tập" title="Chọn từ thư viện 28 bài tập" tabindex="-1">
+              <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </div>
+          ${badgeHtml}
+        </td>
+        <td class="col-num"><input type="number" inputmode="numeric" class="form-control ex-num-input ex-row-sets" value="${escapeHtml(ex.sets ?? 3)}" min="1" max="10" /></td>
+        <td class="col-num"><input type="text" class="form-control ex-num-input ex-row-reps" value="${escapeHtml(ex.reps ?? "12")}" /></td>
+        <td class="col-num"><input type="number" inputmode="numeric" class="form-control ex-num-input ex-row-hold" value="${escapeHtml(ex.hold_seconds ?? 0)}" min="0" max="180" /></td>
+        <td class="col-num"><input type="number" inputmode="numeric" class="form-control ex-num-input ex-row-rest" value="${escapeHtml(ex.rest_sec ?? 60)}" min="10" max="300" /></td>
+        <td><input type="text" class="form-control ex-row-muscle" value="${escapeHtml(muscleValue)}" /></td>
+        <td class="col-num"><button type="button" class="btn btn-icon btn-sm btn-del-ex-row" style="color: var(--accent-crimson);">🗑️</button></td>
+      </tr>
+    `;
   },
 
   async render(forceRefresh = false) {
@@ -53,6 +373,7 @@ export const PlannerView = {
   renderContent() {
     const container = document.getElementById("view-planner");
     if (!container || !this.scheduleData) return;
+    this.closeExerciseDropdown();
 
     const schedule = this.scheduleData.schedule || [];
     const todayName = this.scheduleData.today_name || "Thứ 2";
@@ -64,7 +385,7 @@ export const PlannerView = {
     container.innerHTML = `
       <div class="view-header">
         <div class="view-title-group">
-          <h2>📅 Kế hoạch Tuần & Trợ lý AI</h2>
+          <h2>📅 Kế hoạch Tuần & Trợ lý AI <span class="badge badge-primary" style="font-size: 0.82rem; vertical-align: middle; margin-left: 0.5rem; font-weight: 600;">Tuần ${this.scheduleData.week_number || 1}</span></h2>
           <p>Lịch phân bổ nhóm cơ tối ưu phục hồi sinh học và rèn luyện Calisthenics chuẩn khoa học.</p>
         </div>
         <div class="planner-toolbar">
@@ -82,6 +403,9 @@ export const PlannerView = {
           </select>
           <button class="btn btn-primary" id="btn-generate-ai" title="AI tự động phân tích và tạo lịch tập tối ưu">
             🤖 Tạo lịch bằng AI
+          </button>
+          <button class="btn btn-emerald" id="btn-next-week" title="Xoay chuyển giáo án và bước sang tuần mới (tránh xung đột nhóm cơ)">
+            🗓️ Sang tuần mới (Tuần ${(this.scheduleData.week_number || 1) + 1})
           </button>
           <button class="btn btn-outline" id="btn-reset-planner" title="Khôi phục về giáo án chuẩn ban đầu">
             🔄 Đặt lại mẫu
@@ -137,7 +461,7 @@ export const PlannerView = {
               ${activeDay.focus}
             </div>
           </div>
-          ${activeDay.is_rest 
+          ${activeDay.exercises?.some(ex => ex.paused) ? `<span class="badge">⚠️ Có bài tạm ngừng; hãy đổi bài trước khi tập.</span>` : activeDay.is_rest
             ? `<span class="badge badge-beginner" style="font-size: 0.9rem; padding: 0.4rem 0.9rem;">🛌 Nghỉ ngơi hồi phục (Rest Day)</span>`
             : (isTodayActive 
                 ? `<button class="btn btn-emerald btn-sm" id="btn-start-day-workout">🚀 Bắt đầu tập buổi hôm nay (${activeDay.day})</button>`
@@ -166,7 +490,7 @@ export const PlannerView = {
               <div class="planner-ex-card">
                 <div class="ex-card-top">
                   <div>
-                    <div class="ex-card-title">${ex.name}</div>
+                    <div class="ex-card-title">${ex.name}${ex.paused ? " – Tạm ngừng" : ""}</div>
                     <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.2rem;">
                       Thiết bị: ${ex.equipment || "Bodyweight"}
                     </div>
@@ -192,7 +516,7 @@ export const PlannerView = {
                   <button class="btn btn-outline btn-sm btn-swap-exercise" data-ex-index="${exIdx}" ${ex.id ? "" : "disabled"}>
                     🔄 Đổi bài tập
                   </button>
-                  <button class="btn btn-primary btn-sm btn-start-planner-ex" data-ex-index="${exIdx}" ${ex.id ? "" : 'disabled title="Chọn bài có trong thư viện để mở HUD"'}>
+                  <button class="btn btn-primary btn-sm btn-start-planner-ex" data-ex-index="${exIdx}" ${ex.id && !activeDay.exercises.some(item => item.paused) ? "" : 'disabled title="Buổi tập có bài tạm ngừng hoặc bài không có trong thư viện"'}>
                     ▶️ Tập bài này
                   </button>
                 </div>
@@ -218,7 +542,7 @@ export const PlannerView = {
             <div style="margin-top: 1rem; cursor: default;">
               <div class="form-group">
                 <label class="form-label">Trọng tâm buổi tập:</label>
-                <input type="text" class="form-control" id="edit-day-focus" value="${activeDay.focus}" />
+                <input type="text" class="form-control" id="edit-day-focus" value="${escapeHtml(activeDay.focus)}" />
               </div>
 
               <div class="form-group" style="display: flex; align-items: center; gap: 0.5rem; margin-bottom: 1rem;">
@@ -232,51 +556,21 @@ export const PlannerView = {
                   <button class="btn btn-outline btn-sm" id="btn-add-exercise-row" type="button">➕ Thêm bài tập</button>
                 </div>
 
-                <!-- Datalist gợi ý từ 28 bài tập Calisthenics chuẩn của thư viện -->
-                <datalist id="catalog-exercises-datalist">
-                  ${(this.catalog || []).map(c => `
-                    <option value="${c.name}">${c.name} (${c.name_en || c.id}) · ${c.primary_muscles?.[0] || 'Toàn thân'}</option>
-                  `).join("")}
-                  <option value="Bài tập tự do (Tự nhập tên)">🎯 Bài tập tự do ngoài thư viện (Chế độ Không Camera)</option>
-                </datalist>
-
                 <div class="table-wrapper">
                   <table class="fitsense-table" id="table-edit-day-exercises">
                     <thead>
                       <tr>
-                        <th style="min-width: 240px;">Tên bài tập (Chọn thư viện 28 bài hoặc tự gõ)</th>
-                        <th style="width: 80px;">Sets</th>
-                        <th style="width: 90px;">Reps</th>
-                        <th style="width: 80px;">Giữ (s)</th>
-                        <th style="width: 80px;">Nghỉ (s)</th>
-                        <th style="min-width: 140px;">Nhóm cơ</th>
-                        <th style="width: 60px;">Xóa</th>
+                        <th style="min-width: 260px;">Tên bài tập (Chọn thư viện 28 bài hoặc tự gõ)</th>
+                        <th class="col-num" style="width: 86px;">Sets</th>
+                        <th class="col-num" style="width: 94px;">Reps</th>
+                        <th class="col-num" style="width: 88px;">Giữ (s)</th>
+                        <th class="col-num" style="width: 92px;">Nghỉ (s)</th>
+                        <th style="min-width: 150px;">Nhóm cơ</th>
+                        <th class="col-num" style="width: 58px;">Xóa</th>
                       </tr>
                     </thead>
                     <tbody>
-                      ${(activeDay.exercises || []).map((ex, i) => {
-                        const matched = this.findCatalogMatch(ex.name) || (this.catalog || []).find(c => c.id === ex.id);
-                        const exId = matched?.id || ex.id || "custom";
-                        const isKnown = exId && exId !== "custom";
-                        const badgeHtml = isKnown
-                          ? `<div class="ex-match-status" style="font-size: 0.72rem; color: var(--accent-emerald); margin-top: 3px; display: flex; align-items: center; gap: 4px;"><span>✅</span> <span>AI Camera: <b>${exId}</b> · ${matched?.primary_muscles?.[0] || ex.primary_muscle || 'Chuẩn'}</span></div>`
-                          : `<div class="ex-match-status" style="font-size: 0.72rem; color: var(--accent-amber); margin-top: 3px; display: flex; align-items: center; gap: 4px;"><span>🎯</span> <span>Tự do (Không dùng Camera AI)</span></div>`;
-
-                        return `
-                        <tr data-row-idx="${i}" data-ex-id="${exId}">
-                          <td>
-                            <input type="text" class="form-control ex-row-name" list="catalog-exercises-datalist" value="${ex.name}" placeholder="Chọn bài từ 28 bài chuẩn hoặc tự gõ..." autocomplete="off" />
-                            ${badgeHtml}
-                          </td>
-                          <td><input type="number" class="form-control ex-row-sets" value="${ex.sets || 3}" min="1" max="10" /></td>
-                          <td><input type="text" class="form-control ex-row-reps" value="${ex.reps || '12'}" /></td>
-                            <td><input type="number" class="form-control ex-row-hold" value="${ex.hold_seconds ?? 0}" min="0" /></td>
-                            <td><input type="number" class="form-control ex-row-rest" value="${ex.rest_sec ?? 60}" min="10" max="300" /></td>
-                            <td><input type="text" class="form-control ex-row-muscle" value="${ex.primary_muscle || matched?.primary_muscles?.[0] || 'Toàn thân'}" /></td>
-                          <td style="text-align: center;"><button type="button" class="btn btn-icon btn-sm btn-del-ex-row" style="color: var(--accent-crimson);">🗑️</button></td>
-                        </tr>
-                        `;
-                      }).join("")}
+                      ${(activeDay.exercises || []).map((ex, i) => this.buildEditExerciseRowHtml(ex, i)).join("")}
                     </tbody>
                   </table>
                 </div>
@@ -313,6 +607,9 @@ export const PlannerView = {
       try {
         const result = await API.planner.generate(this.generationGoal || undefined);
         Toast.success(result.message || "Tạo lịch tập thành công!");
+        document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+          detail: {message: result.message || "Đã tạo lịch tập mới."},
+        }));
         this.scheduleData = await API.planner.getWeek();
         this.renderContent();
       } catch (e) {
@@ -338,10 +635,39 @@ export const PlannerView = {
         try {
           await API.planner.reset();
           Toast.info("Đã đặt lại lịch tập tuần.");
+          document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+            detail: {message: "Đã đặt lại lịch tập tuần."},
+          }));
           this.scheduleData = await API.planner.getWeek();
           this.renderContent();
         } catch (e) {
           Toast.error(e.message);
+        }
+      }
+    });
+
+    // Advance to next week button
+    container.querySelector("#btn-next-week")?.addEventListener("click", async () => {
+      const currentWeek = this.scheduleData?.week_number || 1;
+      const nextWeek = currentWeek + 1;
+      const confirmed = await showConfirmModal({
+        title: `Bước Sang Tuần Mới (Tuần ${nextWeek})`,
+        subtitle: "Xoay chuyển nhóm cơ & Tránh xung đột",
+        icon: "🗓️",
+        message: `Hệ thống sẽ tự động xoay chuyển thứ tự các nhóm cơ (Split Rotation) cho Tuần ${nextWeek} nhằm giúp các nhóm cơ tập cuối tuần trước có đủ 48h-72h phục hồi, triệt tiêu 100% xung đột cơ bắp giữa cuối tuần và đầu tuần. Bạn có muốn chuyển sang tuần mới ngay?`,
+        confirmText: `Bắt đầu Tuần ${nextWeek}`,
+        cancelText: "Hủy bỏ",
+        confirmClass: "btn btn-emerald",
+      });
+      if (confirmed) {
+        try {
+          const res = await API.planner.nextWeek();
+          Toast.success(res.message || `🎉 Đã chuyển sang Tuần ${nextWeek} thành công!`);
+          this.scheduleData = await API.planner.getWeek();
+          this.activeDayIndex = 0;
+          this.renderContent();
+        } catch (e) {
+          Toast.error("Lỗi chuyển tuần: " + e.message);
         }
       }
     });
@@ -404,6 +730,9 @@ export const PlannerView = {
           const content = e.target.result;
           const res = await API.planner.upload(content, file.name);
           Toast.success(res.message);
+          document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+            detail: {message: res.message || "Đã nạp giáo án mới."},
+          }));
           this.scheduleData = await API.planner.getWeek();
           this.renderContent();
         } catch (err) {
@@ -416,27 +745,36 @@ export const PlannerView = {
     // Toggle rest day in editor
     const isRestCheckbox = container.querySelector("#edit-day-is-rest");
     isRestCheckbox?.addEventListener("change", (e) => {
+      if (e.target.checked) this.closeExerciseDropdown();
       const exContainer = container.querySelector("#edit-day-exercises-container");
       if (exContainer) exContainer.style.display = e.target.checked ? "none" : "block";
     });
 
-    // Helper to dynamically update row metadata and AI status badge
-    const attachNameInputListener = (tr) => {
+    const editDayDetails = container.querySelector("#details-edit-day");
+    editDayDetails?.addEventListener("toggle", () => {
+      if (!editDayDetails.open) this.closeExerciseDropdown();
+    });
+
+    // Helper to dynamically update row metadata, combobox dropdown, and delete action
+    const attachEditRowListeners = (tr) => {
       const nameInput = tr.querySelector(".ex-row-name");
+      const toggleBtn = tr.querySelector(".ex-combobox-toggle");
       const statusDiv = tr.querySelector(".ex-match-status");
       const muscleInput = tr.querySelector(".ex-row-muscle");
+      const delBtn = tr.querySelector(".btn-del-ex-row");
 
       const updateMatch = () => {
         const val = nameInput?.value.trim() || "";
         const matched = this.findCatalogMatch(val);
         if (matched) {
+          const muscleText = this.getPrimaryMuscleLabel(null, matched);
           tr.setAttribute("data-ex-id", matched.id);
           if (statusDiv) {
-            statusDiv.innerHTML = `<span>✅</span> <span>AI Camera: <b>${matched.id}</b> · ${matched.primary_muscles?.[0] || 'Chuẩn'}</span>`;
+            statusDiv.innerHTML = `<span>✅</span> <span>AI Camera: <b>${escapeHtml(matched.id)}</b> · ${escapeHtml(muscleText)}</span>`;
             statusDiv.style.color = "var(--accent-emerald)";
           }
           if (muscleInput && (!muscleInput.value || muscleInput.value === "Toàn thân")) {
-            muscleInput.value = matched.primary_muscles?.[0] || "Toàn thân";
+            muscleInput.value = muscleText;
           }
         } else {
           tr.setAttribute("data-ex-id", "custom");
@@ -447,46 +785,95 @@ export const PlannerView = {
         }
       };
 
-      nameInput?.addEventListener("input", updateMatch);
+      nameInput?.addEventListener("input", () => {
+        updateMatch();
+        this.openExerciseDropdown(nameInput, tr, { showAll: false, updateMatch });
+      });
       nameInput?.addEventListener("change", updateMatch);
+      nameInput?.addEventListener("focus", () => {
+        if (!nameInput.value.trim()) {
+          this.openExerciseDropdown(nameInput, tr, { showAll: true, updateMatch });
+        }
+      });
+      nameInput?.addEventListener("keydown", (e) => {
+        const isOpenForInput = this._dropdownState?.input === nameInput;
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          if (!isOpenForInput) {
+            this.openExerciseDropdown(nameInput, tr, { showAll: !nameInput.value.trim(), updateMatch });
+            this.setDropdownActiveIndex(0);
+          } else {
+            this.setDropdownActiveIndex((this._dropdownState.activeIndex ?? -1) + 1);
+          }
+        } else if (e.key === "ArrowUp" && isOpenForInput) {
+          e.preventDefault();
+          this.setDropdownActiveIndex((this._dropdownState.activeIndex ?? 0) - 1);
+        } else if (e.key === "Enter" && isOpenForInput && this._dropdownState.activeIndex >= 0) {
+          e.preventDefault();
+          const menu = document.getElementById("planner-ex-dropdown");
+          const activeOpt = menu?.querySelectorAll(".ex-combobox-option")?.[this._dropdownState.activeIndex];
+          if (activeOpt) this.selectDropdownOption(activeOpt);
+        } else if (e.key === "Escape" && isOpenForInput) {
+          e.preventDefault();
+          e.stopPropagation();
+          this.closeExerciseDropdown();
+        } else if (e.key === "Tab" && isOpenForInput) {
+          this.closeExerciseDropdown();
+        }
+      });
+
+      toggleBtn?.addEventListener("mousedown", (e) => e.preventDefault());
+      toggleBtn?.addEventListener("click", () => {
+        if (this._dropdownState?.input === nameInput && this._dropdownState?.showAll) {
+          this.closeExerciseDropdown();
+        } else if (nameInput) {
+          nameInput.focus();
+          this.openExerciseDropdown(nameInput, tr, { showAll: true, updateMatch });
+        }
+      });
+
+      delBtn?.addEventListener("click", () => {
+        if (this._dropdownState?.tr === tr) this.closeExerciseDropdown();
+        tr.remove();
+      });
+
+      tr.querySelectorAll(".ex-num-input").forEach((numInput) => {
+        numInput.addEventListener("input", () => {
+          numInput.classList.remove("is-invalid");
+        });
+      });
     };
 
     // Attach to existing rows
     container.querySelectorAll("#table-edit-day-exercises tbody tr").forEach((tr) => {
-      attachNameInputListener(tr);
+      attachEditRowListeners(tr);
     });
 
     // Add new exercise row
     container.querySelector("#btn-add-exercise-row")?.addEventListener("click", () => {
       const tbody = container.querySelector("#table-edit-day-exercises tbody");
       if (!tbody) return;
-      const firstCat = this.catalog?.[0] || { id: "squat", name: "Squat Thể dục (Bodyweight Squat)", primary_muscles: ["Đùi trước (Quads)"] };
-      const tr = document.createElement("tr");
-      tr.setAttribute("data-ex-id", firstCat.id || "squat");
-      tr.innerHTML = `
-        <td>
-          <input type="text" class="form-control ex-row-name" list="catalog-exercises-datalist" value="${firstCat.name}" placeholder="Chọn bài từ 28 bài chuẩn hoặc tự gõ..." autocomplete="off" />
-          <div class="ex-match-status" style="font-size: 0.72rem; color: var(--accent-emerald); margin-top: 3px; display: flex; align-items: center; gap: 4px;">
-            <span>✅</span> <span>AI Camera: <b>${firstCat.id}</b> · ${firstCat.primary_muscles?.[0] || 'Chuẩn'}</span>
-          </div>
-        </td>
-        <td><input type="number" class="form-control ex-row-sets" value="3" min="1" max="10" /></td>
-        <td><input type="text" class="form-control ex-row-reps" value="12" /></td>
-        <td><input type="number" class="form-control ex-row-hold" value="0" min="0" /></td>
-        <td><input type="number" class="form-control ex-row-rest" value="60" min="10" max="300" /></td>
-        <td><input type="text" class="form-control ex-row-muscle" value="${firstCat.primary_muscles?.[0] || 'Toàn thân'}" /></td>
-        <td style="text-align: center;"><button type="button" class="btn btn-icon btn-sm btn-del-ex-row" style="color: var(--accent-crimson);">🗑️</button></td>
-      `;
-      tr.querySelector(".btn-del-ex-row")?.addEventListener("click", () => tr.remove());
-      attachNameInputListener(tr);
-      tbody.appendChild(tr);
-    });
-
-    // Bind delete row buttons
-    container.querySelectorAll(".btn-del-ex-row").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        btn.closest("tr")?.remove();
+      const firstCat = this.catalog?.[0] || {
+        id: "squat",
+        name: "Squat thể dục",
+        primary_muscles: ["quads"],
+      };
+      const rowHtml = this.buildEditExerciseRowHtml({
+        id: firstCat.id || "squat",
+        name: firstCat.name,
+        sets: 3,
+        reps: "12",
+        hold_seconds: 0,
+        rest_sec: 60,
+        primary_muscle: this.getPrimaryMuscleLabel(null, firstCat),
       });
+      const template = document.createElement("template");
+      template.innerHTML = rowHtml.trim();
+      const tr = template.content.firstElementChild;
+      if (tr) {
+        attachEditRowListeners(tr);
+        tbody.appendChild(tr);
+      }
     });
 
     // Save day edit
@@ -495,17 +882,55 @@ export const PlannerView = {
       const isRest = container.querySelector("#edit-day-is-rest")?.checked || false;
       const exercises = [];
 
+      container.querySelectorAll("#table-edit-day-exercises .is-invalid").forEach((el) => {
+        el.classList.remove("is-invalid");
+      });
+
       if (!isRest) {
-        container.querySelectorAll("#table-edit-day-exercises tbody tr").forEach((tr) => {
+        const rows = Array.from(container.querySelectorAll("#table-edit-day-exercises tbody tr"));
+        for (const tr of rows) {
           const nameInput = tr.querySelector(".ex-row-name");
           const name = nameInput?.value.trim();
-          if (!name) return;
+          if (!name) continue;
+
+          const setsInput = tr.querySelector(".ex-row-sets");
+          const repsInput = tr.querySelector(".ex-row-reps");
+          const holdInput = tr.querySelector(".ex-row-hold");
+          const restInput = tr.querySelector(".ex-row-rest");
+
+          const failField = (inputEl, msg) => {
+            inputEl?.classList.add("is-invalid");
+            inputEl?.focus();
+            inputEl?.scrollIntoView({ block: "nearest" });
+            Toast.error(`Bài "${name}": ${msg}`);
+          };
+
+          const sets = parseStrictInt(setsInput?.value);
+          if (!Number.isInteger(sets) || sets < 1 || sets > 10) {
+            failField(setsInput, "Sets phải là số nguyên từ 1 đến 10.");
+            return;
+          }
+
+          const repsCheck = validateRepsInput(repsInput?.value);
+          if (!repsCheck.valid) {
+            failField(repsInput, "Reps phải từ 1–100 hoặc dạng thời gian 5s–300s (vd: 45s).");
+            return;
+          }
+
+          const holdValue = parseStrictInt(holdInput?.value);
+          if (!Number.isInteger(holdValue) || holdValue < 0 || holdValue > 180) {
+            failField(holdInput, "Thời gian giữ (s) phải là số nguyên từ 0 đến 180.");
+            return;
+          }
+
+          const restValue = parseStrictInt(restInput?.value);
+          if (!Number.isInteger(restValue) || restValue < 10 || restValue > 300) {
+            failField(restInput, "Thời gian nghỉ (s) phải là số nguyên từ 10 đến 300.");
+            return;
+          }
+
           const matched = this.findCatalogMatch(name);
           const exId = tr.getAttribute("data-ex-id") || matched?.id || "custom";
-          const sets = parseInt(tr.querySelector(".ex-row-sets")?.value, 10) || 3;
-          const reps = tr.querySelector(".ex-row-reps")?.value.trim() || "12";
-          const restValue = parseInt(tr.querySelector(".ex-row-rest")?.value, 10);
-          const holdValue = parseInt(tr.querySelector(".ex-row-hold")?.value, 10);
           const previous = activeDay.exercises?.[Number(tr.dataset.rowIdx)];
           const muscle = tr.querySelector(".ex-row-muscle")?.value.trim() || matched?.primary_muscles?.[0] || "Toàn thân";
           exercises.push({
@@ -513,20 +938,23 @@ export const PlannerView = {
             id: exId,
             name,
             sets,
-            reps,
-            hold_seconds: Number.isInteger(holdValue) ? Math.max(0, holdValue) : 0,
-            rest_sec: Number.isInteger(restValue) ? Math.min(300, Math.max(10, restValue)) : 60,
+            reps: repsCheck.value,
+            hold_seconds: holdValue,
+            rest_sec: restValue,
             primary_muscle: muscle,
             secondary_muscle: matched?.secondary_muscles?.[0] || "Core",
             equipment: matched?.equipment || "Bodyweight",
             difficulty: matched?.difficulty || "Beginner",
           });
-        });
+        }
       }
 
       try {
         const res = await API.planner.updateDay(activeDay.day, focus, isRest, exercises);
         Toast.success(res.message);
+        document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+          detail: {message: res.message || "Đã cập nhật giáo án tập luyện."},
+        }));
         this.scheduleData = await API.planner.getWeek();
         this.renderContent();
       } catch (err) {
@@ -599,6 +1027,9 @@ export const PlannerView = {
         const res = await API.planner.startDayWorkout(activeDay.day, true);
         if (res.rearranged) {
           Toast.success(`✨ ${res.message}`);
+          document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+            detail: {message: res.message || "Đã đổi lịch tập xong rồi nhé!"},
+          }));
           this.scheduleData = await API.planner.getWeek();
           const newTodayIdx = this.scheduleData.schedule.findIndex(d => d.day.toLowerCase() === todayName.toLowerCase());
           if (newTodayIdx !== -1) this.activeDayIndex = newTodayIdx;
@@ -649,6 +1080,9 @@ export const PlannerView = {
             if (res.rearranged) {
               workoutDay = todayName;
               Toast.success(`✨ ${res.message}`);
+              document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+                detail: {message: res.message || "Đã đổi lịch tập xong rồi nhé!"},
+              }));
               this.scheduleData = await API.planner.getWeek();
               const newTodayIdx = this.scheduleData.schedule.findIndex(d => d.day.toLowerCase() === todayName.toLowerCase());
               if (newTodayIdx !== -1) this.activeDayIndex = newTodayIdx;
@@ -687,6 +1121,9 @@ export const PlannerView = {
     try {
       const data = await API.exercises.alternatives(exId, prescribed?.id);
       const alternatives = data.alternatives || [];
+      const currentSchedule = this.scheduleData?.schedule || [];
+      const activeDayObj = currentSchedule.find((d) => d.day.toLowerCase() === day.toLowerCase());
+      const scheduledIds = new Set((activeDayObj?.exercises || []).map((e) => e.id).filter(Boolean));
 
       if (alternatives.length === 0) {
         modalBody.innerHTML = `
@@ -711,9 +1148,10 @@ export const PlannerView = {
               <div>
                 <div style="font-weight: 700; font-size: 1rem; color: var(--text-primary);">${alt.name}</div>
                 <div style="font-size: 0.8rem; color: var(--text-muted);">${alt.name_en} • ${alt.category}</div>
-                <div style="display: flex; gap: 0.4rem; margin-top: 0.4rem;">
+                <div style="display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.4rem;">
                   <span class="badge badge-beginner">${alt.difficulty}</span>
-                  <span class="muscle-pill">${(alt.primary_muscles || []).join(", ")}</span>
+                  <span class="muscle-pill">${(alt.primary_muscles || []).map((m) => MUSCLE_LABELS_VI[m] || m).join(", ")}</span>
+                  ${scheduledIds.has(alt.id) ? `<span class="badge badge-outline" style="font-size: 0.72rem;">Đã có trong buổi</span>` : ""}
                   ${alt.id === prescribed?.id ? `<span class="muscle-pill">${prescribed.sets} hiệp × ${prescribed.reps} rep · Nghỉ ${prescribed.rest_sec}s</span>` : ""}
                 </div>
               </div>
@@ -734,6 +1172,9 @@ export const PlannerView = {
           try {
             const res = await API.planner.swap(d, c, n, index);
             Toast.success(res.message);
+            document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+              detail: {message: res.message || "Đã đổi bài tập trong giáo án."},
+            }));
             modalBackdrop.classList.remove("active");
             this.scheduleData = await API.planner.getWeek();
             this.renderContent();
