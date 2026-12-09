@@ -1062,6 +1062,78 @@ def test_manual_activity_idle_gap_is_capped_and_still_allows_valid_no_camera_wor
     assert progress.HAS_WORKED_OUT_TODAY is False
 
 
+def test_ai_static_angles_idle_10_minutes_do_not_earn_streak(monkeypatch):
+    from backend.main import app
+    from backend.routers import progress, session
+
+    client = TestClient(app)
+    now = [0.0]
+    monkeypatch.setattr(session, "monotonic", lambda: now[0])
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+    monkeypatch.setattr(session, "ACTIVE_SESSIONS", {})
+
+    sid = client.post("/api/session/start", json={
+        "exercise_id": "squat", "target_reps": 20, "total_sets": 1, "mode": "ai",
+    }).json()["session_id"]
+    for fid, ang in enumerate((170.0, 140.0, 85.0, 120.0, 170.0), start=1):
+        now[0] += 1.0
+        assert client.post("/api/session/fsm-rep", json={
+            "session_id": sid, "angle": ang, "landmark_type": "knee", "frame_id": fid,
+        }).status_code == 200
+    # User stands still in front of camera for 10 minutes with minor jitter (< 8 deg)
+    for idx in range(1, 11):
+        now[0] += 60.0
+        assert client.post("/api/session/fsm-rep", json={
+            "session_id": sid,
+            "angle": 172.0 + (idx % 2) * 2.0,
+            "landmark_type": "knee",
+            "frame_id": 10 + idx,
+        }).status_code == 200
+
+    res = client.post("/api/session/finish", json={
+        "session_id": sid, "exercise_id": "squat", "duration_seconds": 605, "active_seconds": 605,
+    })
+    assert res.status_code == 200
+    assert res.json()["record"]["reps"] == 1
+    assert res.json()["record"]["active_seconds"] == 123.0
+    assert progress.HAS_WORKED_OUT_TODAY is False
+    assert progress.get_stats()["current_streak_days"] == 0
+
+
+def test_manual_workout_with_rest_and_active_10m_qualifies_for_streak(monkeypatch):
+    from backend.main import app
+    from backend.routers import progress, session
+
+    client = TestClient(app)
+    now = [0.0]
+    monkeypatch.setattr(session, "monotonic", lambda: now[0])
+    monkeypatch.setattr(progress, "WORKOUT_HISTORY", [])
+    monkeypatch.setattr(progress, "HAS_WORKED_OUT_TODAY", False)
+    monkeypatch.setattr(session, "ACTIVE_SESSIONS", {})
+
+    sid = client.post("/api/session/start", json={
+        "exercise_id": "squat", "target_reps": 20, "total_sets": 2, "mode": "manual",
+    }).json()["session_id"]
+    for t in (0.0, 100.0, 200.0, 300.0):
+        now[0] = t
+        assert client.post("/api/session/activity", json={"session_id": sid}).status_code == 200
+    now[0] = 300.0
+    assert client.post("/api/session/activity", json={"session_id": sid, "resting": True}).status_code == 200
+    for t in (400.0, 500.0, 600.0, 700.0):
+        now[0] = t
+        assert client.post("/api/session/activity", json={"session_id": sid}).status_code == 200
+
+    res = client.post("/api/session/finish", json={
+        "session_id": sid, "exercise_id": "squat", "completed_reps": 5,
+        "duration_seconds": 700, "active_seconds": 600,
+    })
+    assert res.status_code == 200
+    assert res.json()["record"]["active_seconds"] == 600
+    assert progress.HAS_WORKED_OUT_TODAY is True
+    assert progress.get_stats()["current_streak_days"] == 1
+
+
 def test_manual_completion_rate_threshold_qualifies_without_camera(monkeypatch):
     from backend.main import app
     from backend.routers import progress, session

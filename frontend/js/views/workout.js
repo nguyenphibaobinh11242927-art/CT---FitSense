@@ -1101,8 +1101,8 @@ export const WorkoutView = {
     this.manualSetReps.set(this.manualSetKey(), this.repCount);
     if (delta > 0) {
       this.playVoiceEvent({kind: "rep", count: this.repCount});
+      this.recordManualActivity();
     }
-    this.recordManualActivity();
     return true;
   },
 
