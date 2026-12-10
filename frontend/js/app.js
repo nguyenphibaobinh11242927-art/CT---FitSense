@@ -13,7 +13,7 @@ import { SpaceBg } from "./components/space-bg.js?v=3.1.0";
 import { DashboardView } from "./views/dashboard.js?v=3.0.3";
 import { PlannerView } from "./views/planner.js?v=3.0.7";
 import { LibraryView } from "./views/library.js?v=3.0.5";
-import { WorkoutView } from "./views/workout.js?v=3.0.9";
+import { WorkoutView } from "./views/workout.js?v=3.0.11";
 import { ProgressView } from "./views/progress.js?v=3.0.5";
 import { ProfileView } from "./views/profile.js?v=3.0.5";
 

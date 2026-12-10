@@ -1,5 +1,19 @@
 let detector = null;
 let initializing = false;
+let lastTimestamp = -1;
+
+async function loadWasmModuleFactory(loaderUrl) {
+  const response = await fetch(loaderUrl);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch WASM loader (${response.status}): ${loaderUrl}`);
+  }
+  const scriptText = await response.text();
+  const factory = new Function(`${scriptText}\nreturn ModuleFactory;`)();
+  if (typeof factory !== "function") {
+    throw new Error("ModuleFactory is missing from WASM loader.");
+  }
+  return factory;
+}
 
 self.onmessage = async ({ data }) => {
   if (data?.type === "init") {
@@ -14,30 +28,41 @@ self.onmessage = async ({ data }) => {
         "/assets/webcam/vendor/mediapipe/vision_bundle.mjs"
       );
       const wasmFiles = await FilesetResolver.forVisionTasks(data.wasmUrl);
-      const canvas = new OffscreenCanvas(1, 1);
-      const baseOptions = {
-        modelAssetBuffer: new Uint8Array(data.modelBuffer),
-      };
-      if (!data.forceCPU) baseOptions.delegate = "GPU";
-      const options = {
-        baseOptions,
-        runningMode: "VIDEO",
-        numPoses: 1,
-        canvas,
+      // Module workers cannot call importScripts(); preload Emscripten ModuleFactory via fetch.
+      const moduleFactory = wasmFiles.wasmLoaderPath
+        ? await loadWasmModuleFactory(wasmFiles.wasmLoaderPath)
+        : null;
+      const workerWasmFiles = moduleFactory
+        ? { ...wasmFiles, wasmLoaderPath: "" }
+        : wasmFiles;
+
+      const createDetector = async (useGPU) => {
+        if (moduleFactory) self.ModuleFactory = moduleFactory;
+        const canvas = new OffscreenCanvas(1, 1);
+        const baseOptions = {
+          modelAssetBuffer: new Uint8Array(data.modelBuffer.slice(0)),
+        };
+        if (useGPU) baseOptions.delegate = "GPU";
+        return PoseLandmarker.createFromOptions(workerWasmFiles, {
+          baseOptions,
+          runningMode: "VIDEO",
+          numPoses: 1,
+          canvas,
+        });
       };
 
       if (data.forceCPU) {
         console.info("Using CPU delegate for mobile pose inference.");
-        detector = await PoseLandmarker.createFromOptions(wasmFiles, options);
+        detector = await createDetector(false);
       } else {
         try {
-          detector = await PoseLandmarker.createFromOptions(wasmFiles, options);
+          detector = await createDetector(true);
         } catch (gpuError) {
           console.warn("Worker GPU delegate unavailable; falling back to CPU:", gpuError);
-          delete options.baseOptions.delegate;
-          detector = await PoseLandmarker.createFromOptions(wasmFiles, options);
+          detector = await createDetector(false);
         }
       }
+      lastTimestamp = -1;
       self.postMessage({ type: "ready" });
     } catch (error) {
       self.postMessage({
@@ -52,7 +77,9 @@ self.onmessage = async ({ data }) => {
 
   if (data?.type !== "frame" || !detector || !data.bitmap) return;
   try {
-    const result = detector.detectForVideo(data.bitmap, data.timestamp);
+    const ts = Math.max(lastTimestamp + 1, Math.floor(data.timestamp || 0));
+    lastTimestamp = ts;
+    const result = detector.detectForVideo(data.bitmap, ts);
     self.postMessage({
       type: "result",
       id: data.id,
