@@ -2,7 +2,7 @@
  * FitSense Dashboard View
  */
 
-import { API } from "../api.js?v=3.0.1";
+import { API } from "../api.js?v=3.0.2";
 
 function escapeHtml(str) {
   return String(str ?? "")

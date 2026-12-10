@@ -20,7 +20,11 @@ export const Toast = {
     toast.className = `toast ${type}`;
 
     const icon = type === "success" ? "✅" : type === "error" ? "❌" : type === "warning" ? "⚠️" : "ℹ️";
-    toast.innerHTML = `<span>${icon}</span> <span>${message}</span>`;
+    const iconSpan = document.createElement("span");
+    iconSpan.textContent = icon;
+    const msgSpan = document.createElement("span");
+    msgSpan.textContent = String(message ?? "");
+    toast.replaceChildren(iconSpan, document.createTextNode(" "), msgSpan);
 
     this.container.appendChild(toast);
 

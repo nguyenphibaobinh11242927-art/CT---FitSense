@@ -1350,10 +1350,10 @@ def test_frontend_modules_use_single_api_module_specifier():
 
     js_root = Path(__file__).resolve().parents[1] / "frontend" / "js"
     expected_versions = {
-        "api.js": "api.js?v=3.0.1",
+        "api.js": "api.js?v=3.0.2",
         "capybara.js": "capybara.js?v=3.0.4",
-        "capybara_chat.js": "capybara_chat.js?v=3.0.3",
-        "toast.js": "toast.js?v=3.0.0",
+        "capybara_chat.js": "capybara_chat.js?v=3.0.4",
+        "toast.js": "toast.js?v=3.0.1",
     }
     import_re = re.compile(r"""(?:from\s+|import\()\s*["']([^"']*(?:api|capybara|capybara_chat|toast)\.js[^"']*)["']""")
     seen: dict[str, set[str]] = {name: set() for name in expected_versions}
@@ -1671,6 +1671,122 @@ def test_auth_switch_local_google_avatar_and_focus_ring_regressions():
     # S1-06: accessible focus-visible ring not suppressed globally by outline: none !important
     assert "button:focus-visible" in css
     assert "outline: none !important;" not in css
+
+
+def test_audit_regression_catalog_persistence_auth_security_and_dom_safety(tmp_path):
+    import json
+    from copy import deepcopy
+    from pathlib import Path
+    from backend.main import app
+    from backend import weekly_action_storage
+    from backend.routers import auth, exercises, planner, progress, session
+    from src.planner_generation import extract_supported_profile_filters, profile_goal_id
+    import src.profile as profile_mod
+
+    repo_root = Path(__file__).resolve().parents[1]
+
+    # 1) Zero git merge conflict markers anywhere in source or tests
+    for folder in ("backend", "frontend/js", "frontend/css", "src", "tests"):
+        for file_path in (repo_root / folder).rglob("*"):
+            if file_path.is_file() and file_path.suffix in {".py", ".js", ".mjs", ".css", ".html"}:
+                content = file_path.read_text(encoding="utf-8", errors="ignore")
+                assert not any(line.startswith(("<<<<<<< ", "=======\n", "=======\r", ">>>>>>> ")) for line in content.splitlines(True)), f"Conflict marker found in {file_path}"
+
+    # 2) All default weekly exercises map to valid catalog IDs and default profile goal maps cleanly
+    catalog_ids = {ex["id"] for ex in exercises.get_catalog()}
+    for day in planner.DEFAULT_WEEKLY_SCHEDULE:
+        for ex in day.get("exercises", []):
+            assert ex["id"] in catalog_ids, f"Missing catalog id {ex['id']} in {day['day']}"
+    assert profile_goal_id("Tăng cơ & Sức mạnh") == "endurance"
+    _, wrist_limits = extract_supported_profile_filters({"restrictions": ["Bắp tay săn chắc", "Cổ tay đau"]})
+    assert wrist_limits == {"wrist"}
+
+    # 3) Worker bitmap close, safe toast/modal/library DOM, and logout cleanup
+    worker_js = (repo_root / "frontend/js/workers/pose_landmarker.worker.js").read_text(encoding="utf-8")
+    toast_js = (repo_root / "frontend/js/components/toast.js").read_text(encoding="utf-8")
+    modal_js = (repo_root / "frontend/js/components/modal.js").read_text(encoding="utf-8")
+    app_js = (repo_root / "frontend/js/app.js").read_text(encoding="utf-8")
+    workout_js = (repo_root / "frontend/js/views/workout.js").read_text(encoding="utf-8")
+    assert "if (!detector) {\n    data.bitmap.close();" in worker_js
+    assert ".innerHTML" not in toast_js
+    assert ".innerHTML" not in modal_js
+    assert "WorkoutView.leave();" in app_js
+    assert "fitsense_welcome_shown" in app_js
+    assert "DashboardView.lastRenderTime = 0;" in app_js
+    assert "this.recordManualActivity()" in workout_js
+
+    # 4) Planner disk persistence without prior Capybara file + scrypt + session isolation & ownership
+    with (
+        patch.object(auth, "USERS_FILE", tmp_path / "users.json"),
+        patch.object(profile_mod, "PROFILE_DIR", tmp_path / "profiles"),
+        patch.object(weekly_action_storage, "STORE", tmp_path / "api_weekly_plans"),
+        patch.object(progress, "PROGRESS_STORE", tmp_path / "api_progress"),
+    ):
+        planner.USER_SCHEDULES.clear()
+        planner.USER_WEEK_NUMBERS.clear()
+        planner._LOADED_PLAN_WEEKS.clear()
+        session.ACTIVE_SESSIONS.clear()
+        with auth._SESSION_LOCK:
+            auth.SESSION_TOKENS.clear()
+            auth.CURRENT_SESSION["user_email"] = None
+            auth.CURRENT_SESSION["is_logged_in"] = False
+
+        client_a = TestClient(app)
+        client_b = TestClient(app)
+
+        reg = client_a.post("/api/auth/register", json={
+            "name": "Planner Saver",
+            "email": "saver@fitsense.vn",
+            "password": "Password123",
+        })
+        assert reg.status_code == 200
+        tok_a = reg.json()["session_token"]
+        users_saved = json.loads((tmp_path / "users.json").read_text(encoding="utf-8"))
+        assert users_saved["saver@fitsense.vn"]["password_hash"].startswith("scrypt$")
+
+        # Update day on planner persists to disk even before any Capybara action
+        upd = client_a.post("/api/planner/update-day", headers={"X-FitSense-Session": tok_a}, json={
+            "day": "Thứ 2",
+            "focus": "Custom Saved Focus",
+            "is_rest": False,
+            "exercises": [{"id": "squat", "name": "Squat", "sets": 3, "reps": "15"}],
+        })
+        assert upd.status_code == 200
+        planner.USER_SCHEDULES.clear()
+        reloaded = client_a.get("/api/planner/week", headers={"X-FitSense-Session": tok_a})
+        assert reloaded.status_code == 200
+        assert reloaded.json()["schedule"][0]["focus"] == "Custom Saved Focus"
+
+        # Google onboarding cannot overwrite existing registered email (409), Google-only user rejects password login (401)
+        g_reg = client_b.post("/api/auth/google/complete-registration", json={
+            "email": "onlygoogle@gmail.com",
+            "name": "Only Google",
+        })
+        assert g_reg.status_code == 200
+        tok_b = g_reg.json()["session_token"]
+        dup_g = client_b.post("/api/auth/google/complete-registration", json={
+            "email": "saver@fitsense.vn",
+            "name": "Hijack Attempt",
+        })
+        assert dup_g.status_code == 409
+        pw_login = TestClient(app).post("/api/auth/login", json={
+            "email": "onlygoogle@gmail.com",
+            "password": "Password123",
+        })
+        assert pw_login.status_code == 401
+
+        # Cross-user workout session access blocked (403)
+        s_start = client_a.post("/api/session/start", headers={"X-FitSense-Session": tok_a}, json={
+            "exercise_id": "squat", "target_reps": 10, "mode": "manual",
+        })
+        sid = s_start.json()["session_id"]
+        hijack_summary = client_b.get(f"/api/session/summary/{sid}", headers={"X-FitSense-Session": tok_b})
+        assert hijack_summary.status_code == 403
+
+        # User B logging out while User A has loaded progress must NOT clear User A's in-memory progress if active
+        progress.load_user_progress_state("saver@fitsense.vn")
+        client_b.post("/api/auth/logout", headers={"X-FitSense-Session": tok_b})
+        assert progress._CURRENT_PROGRESS_EMAIL == "saver@fitsense.vn"
 
 
 if __name__ == "__main__":

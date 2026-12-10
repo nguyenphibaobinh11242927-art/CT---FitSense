@@ -9,6 +9,7 @@ from src.workout_planner import GOALS, Exercise, WorkoutPlanError, generate_work
 
 DEFAULT_DAYS = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ Nhật"]
 _PROFILE_GOALS = {
+    "Tăng cơ": "endurance",
     "Sức bền": "endurance",
     "Dẻo dai": "flexibility",
     "Đốt mỡ": "fat_loss",
@@ -24,6 +25,42 @@ _PROFILE_EQUIPMENT = {
 
 def profile_goal_id(label: str) -> str | None:
     return _PROFILE_GOALS.get(label.split(" & ", 1)[0], label if label in GOALS else None)
+
+
+def extract_supported_profile_filters(profile: dict | None) -> tuple[set[str] | None, set[str]]:
+    """Map profile restrictions/equipment to supported catalog codes without raising."""
+    if not profile:
+        return None, set()
+    raw_equip = profile.get("equipment")
+    available: set[str] | None = None
+    if isinstance(raw_equip, list):
+        available = set()
+        for item in raw_equip:
+            if item in _PROFILE_EQUIPMENT:
+                available.add(_PROFILE_EQUIPMENT[item])
+                continue
+            label = str(item).lower()
+            if "thảm" in label:
+                available.add("mat")
+            if "ghế" in label or "điểm tựa" in label:
+                available.add("chair")
+            if "dây kháng lực" in label:
+                available.add("band")
+
+    limitations: set[str] = set()
+    for raw in profile.get("restrictions", []) or []:
+        if raw == NO_RESTRICTIONS:
+            continue
+        mapped = _PROFILE_RESTRICTIONS.get(str(raw).split(" (", 1)[0])
+        if mapped is not None:
+            limitations.add(mapped)
+            continue
+        label = str(raw).lower()
+        if "cổ tay" in label or "wrist" in label:
+            limitations.add("wrist")
+        if "gối" in label or "knee" in label:
+            limitations.add("knee")
+    return available, limitations
 
 
 def planner_profile_filters(profile: dict) -> tuple[set[str], set[str]]:

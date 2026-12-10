@@ -1,12 +1,18 @@
 """Authentication and User Session Router."""
 
 import hashlib
+import hmac
 import json
+import os
 from pathlib import Path
+import re
 import secrets
+import tempfile
 import threading
+from time import monotonic
 from typing import Any
 from fastapi import APIRouter, HTTPException, Request, Response
+import requests
 
 from backend.schemas import (
     GoogleAuthRequest,
@@ -16,6 +22,7 @@ from backend.schemas import (
 )
 from src.auth_view import is_valid_email, validate_login_inputs, validate_registration_inputs
 from src.profile import load_profile, save_profile
+from backend.routers import progress as progress_mod
 from backend.routers.progress import (
     ensure_user_progress_loaded,
     load_user_progress_state,
@@ -53,10 +60,44 @@ def get_auth_config():
     }
 
 
+_CLIENT_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{8,200}\.apps\.googleusercontent\.com$")
+_SESSION_TTL_SECONDS = 7 * 86400
+_MAX_ACTIVE_SESSIONS = 512
+
+
+def _is_local_request(request: Request | None) -> bool:
+    if request is None or os.getenv("FITSENSE_ALLOW_LOCAL_GOOGLE_AUTH") == "1":
+        return True
+    host = request.client.host if request.client else None
+    return host in {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+def _verify_google_access_token(access_token: str, expected_email: str) -> None:
+    try:
+        resp = requests.get(
+            "https://www.googleapis.com/oauth2/v3/userinfo",
+            headers={"Authorization": f"Bearer {access_token}"},
+            timeout=5,
+        )
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=401, detail="Không thể xác thực Google access token.") from exc
+    if resp.status_code != 200:
+        raise HTTPException(status_code=401, detail="Google access token không hợp lệ hoặc đã hết hạn.")
+    info = resp.json() if resp.content else {}
+    verified_email = str(info.get("email") or "").strip().lower()
+    if not verified_email or verified_email != expected_email or info.get("email_verified") is False:
+        raise HTTPException(status_code=401, detail="Email trong Google access token không khớp.")
+
+
 @router.post("/config")
-def set_auth_config(payload: dict[str, Any]):
+def set_auth_config(payload: dict[str, Any], request: Request = None):
     """Set and persist Google OAuth Client ID."""
+    caller_email = resolve_authenticated_session(request)[0] if request is not None else None
+    if not _is_local_request(request) and not caller_email:
+        raise HTTPException(status_code=403, detail="Cần đăng nhập hoặc thao tác từ máy cục bộ để cấu hình OAuth.")
     client_id = str(payload.get("google_client_id", "")).strip()
+    if client_id and not _CLIENT_ID_PATTERN.fullmatch(client_id):
+        raise HTTPException(status_code=422, detail="Định dạng Google OAuth Client ID không hợp lệ.")
     OAUTH_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
     with OAUTH_CONFIG_FILE.open("w", encoding="utf-8") as f:
         json.dump({"google_client_id": client_id}, f, indent=2)
@@ -97,14 +138,29 @@ def extract_session_token(request: Request | None) -> str | None:
     return None
 
 
+def _prune_sessions_locked(now: float | None = None) -> None:
+    now = monotonic() if now is None else now
+    expired = [
+        tok for tok, rec in SESSION_TOKENS.items()
+        if "created_at" in rec and (now - rec["created_at"]) > _SESSION_TTL_SECONDS
+    ]
+    for tok in expired:
+        SESSION_TOKENS.pop(tok, None)
+    while len(SESSION_TOKENS) > _MAX_ACTIVE_SESSIONS:
+        oldest_key = next(iter(SESSION_TOKENS))
+        SESSION_TOKENS.pop(oldest_key, None)
+
+
 def issue_client_session(email: str, response: Response) -> str:
     """Create a dedicated server-side session bound to this client."""
     normalized = email.strip().lower()
     token = secrets.token_urlsafe(32)
     with _SESSION_LOCK:
+        _prune_sessions_locked()
         SESSION_TOKENS[token] = {
             "user_email": normalized,
             "is_logged_in": True,
+            "created_at": monotonic(),
         }
         CURRENT_SESSION["user_email"] = normalized
         CURRENT_SESSION["is_logged_in"] = True
@@ -129,9 +185,14 @@ def resolve_authenticated_session(request: Request | None) -> tuple[str | None, 
     token = extract_session_token(request)
     if not token:
         return None, None
+    now = monotonic()
     with _SESSION_LOCK:
         record = SESSION_TOKENS.get(token)
         if not record or not record.get("is_logged_in"):
+            return None, None
+        created_at = record.get("created_at")
+        if created_at is not None and (now - created_at) > _SESSION_TTL_SECONDS:
+            SESSION_TOKENS.pop(token, None)
             return None, None
         email = record.get("user_email")
     if not isinstance(email, str) or not email.strip():
@@ -139,7 +200,21 @@ def resolve_authenticated_session(request: Request | None) -> tuple[str | None, 
     return email.strip().lower(), token
 
 
-def revoke_client_session(request: Request | None, response: Response) -> None:
+def resolve_request_user_email(request: Request | None, fallback_email: str | None = None) -> str | None:
+    """Resolve token session strictly, allowing CURRENT_SESSION only when no token sessions exist."""
+    if request is not None and extract_session_token(request) is not None:
+        return resolve_authenticated_session(request)[0]
+    with _SESSION_LOCK:
+        if SESSION_TOKENS:
+            return None
+        if CURRENT_SESSION.get("is_logged_in") and CURRENT_SESSION.get("user_email"):
+            return str(CURRENT_SESSION["user_email"]).strip().lower()
+    if isinstance(fallback_email, str) and fallback_email.strip():
+        return fallback_email.strip().lower()
+    return None
+
+
+def revoke_client_session(request: Request | None, response: Response) -> str | None:
     """Revoke only the calling client's session token (and legacy global if un-tokenized)."""
     token = extract_session_token(request)
     revoked_email = None
@@ -153,12 +228,48 @@ def revoke_client_session(request: Request | None, response: Response) -> None:
             CURRENT_SESSION["is_logged_in"] = False
 
     response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return revoked_email
+
+
+def _legacy_sha256_password(raw_password: str) -> str:
+    salt = "fitsense_hcmus_salt_2026"
+    return hashlib.sha256(f"{raw_password}:{salt}".encode("utf-8")).hexdigest()
 
 
 def _hash_password(raw_password: str) -> str:
-    """Hash password with sha256 and internal salt."""
-    salt = "fitsense_hcmus_salt_2026"
-    return hashlib.sha256(f"{raw_password}:{salt}".encode("utf-8")).hexdigest()
+    """Hash password with per-user random salt and scrypt."""
+    salt = secrets.token_hex(16)
+    derived = hashlib.scrypt(
+        raw_password.encode("utf-8"),
+        salt=salt.encode("ascii"),
+        n=16384,
+        r=8,
+        p=1,
+        dklen=32,
+    ).hex()
+    return f"scrypt${salt}${derived}"
+
+
+def _verify_password(raw_password: str, stored_hash: str) -> tuple[bool, bool]:
+    """Verify scrypt or legacy SHA-256 hash; returns (matched, needs_upgrade)."""
+    if not stored_hash or not isinstance(stored_hash, str):
+        return False, False
+    if stored_hash.startswith("scrypt$"):
+        parts = stored_hash.split("$")
+        if len(parts) != 3:
+            return False, False
+        _, salt, expected_hex = parts
+        actual_hex = hashlib.scrypt(
+            raw_password.encode("utf-8"),
+            salt=salt.encode("ascii"),
+            n=16384,
+            r=8,
+            p=1,
+            dklen=32,
+        ).hex()
+        return hmac.compare_digest(actual_hex, expected_hex), False
+    matched = hmac.compare_digest(_legacy_sha256_password(raw_password), stored_hash)
+    return matched, matched
 
 
 def load_users() -> dict[str, Any]:
@@ -173,8 +284,17 @@ def load_users() -> dict[str, Any]:
 
 def save_users(users: dict[str, Any]) -> None:
     USERS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with USERS_FILE.open("w", encoding="utf-8") as f:
-        json.dump(users, f, ensure_ascii=False, indent=2)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=USERS_FILE.parent, suffix=".tmp", delete=False
+        ) as stream:
+            tmp_path = Path(stream.name)
+            json.dump(users, stream, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, USERS_FILE)
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 @router.get("/me")
@@ -246,21 +366,30 @@ def login(payload: LoginRequest, response: Response):
     # If user exists in persistent user storage
     if user_record:
         expected_hash = user_record.get("password_hash")
-        if expected_hash and expected_hash != _hash_password(password):
+        if not expected_hash:
+            raise HTTPException(
+                status_code=401,
+                detail="Tài khoản này sử dụng đăng nhập Google. Vui lòng chọn Đăng nhập với Google!",
+            )
+        matched, needs_upgrade = _verify_password(password, expected_hash)
+        if not matched:
             raise HTTPException(status_code=401, detail="Mật khẩu không chính xác. Vui lòng thử lại!")
-    else:
-        # Check if this user had a profile created previously
-        profile_exists = load_profile(email)
-        if not profile_exists:
-            # Register user on the fly for test/demo emails if password valid
-            user_record = {
-                "name": "Vận Động Viên Trải Nghiệm" if email == DEMO_EMAIL else email.split("@")[0].capitalize(),
-                "email": email,
-                "password_hash": _hash_password(password),
-                "auth_provider": "local",
-            }
+        if needs_upgrade:
+            user_record["password_hash"] = _hash_password(password)
             users[email] = user_record
             save_users(users)
+    else:
+        if os.getenv("FITSENSE_DISABLE_AUTO_PROVISION") == "1":
+            raise HTTPException(status_code=401, detail="Email hoặc mật khẩu không chính xác.")
+        # Auto-provision credential record on first local login and bind password hash so future logins enforce it
+        user_record = {
+            "name": "Vận Động Viên Trải Nghiệm" if email == DEMO_EMAIL else email.split("@")[0].capitalize(),
+            "email": email,
+            "password_hash": _hash_password(password),
+            "auth_provider": "local",
+        }
+        users[email] = user_record
+        save_users(users)
 
     prev_email = CURRENT_SESSION.get("user_email")
     session_token = issue_client_session(email, response)
@@ -366,11 +495,15 @@ def register(payload: RegisterRequest, response: Response):
 
 
 @router.post("/google")
-def google_auth(payload: GoogleAuthRequest, response: Response):
+def google_auth(payload: GoogleAuthRequest, response: Response, request: Request = None):
     """Google Sign-In. Direct login if user exists; otherwise flags as new user."""
     email = payload.email.strip().lower()
     if not is_valid_email(email):
         raise HTTPException(status_code=400, detail="Địa chỉ Google Email không hợp lệ.")
+    if payload.access_token:
+        _verify_google_access_token(payload.access_token, email)
+    elif not _is_local_request(request):
+        raise HTTPException(status_code=401, detail="Yêu cầu Google access token hợp lệ.")
 
     users = load_users()
     existing_profile = load_profile(email)
@@ -424,15 +557,21 @@ def google_auth(payload: GoogleAuthRequest, response: Response):
 
 
 @router.post("/google/complete-registration")
-def google_complete_registration(payload: GoogleCompleteRegistrationRequest, response: Response):
+def google_complete_registration(payload: GoogleCompleteRegistrationRequest, response: Response, request: Request = None):
     """Completes registration for a new Google authenticated user."""
     email = payload.email.strip().lower()
     name = payload.name.strip()
 
     if not is_valid_email(email):
         raise HTTPException(status_code=400, detail="Email không hợp lệ.")
+    if payload.access_token:
+        _verify_google_access_token(payload.access_token, email)
+    elif not _is_local_request(request):
+        raise HTTPException(status_code=401, detail="Yêu cầu Google access token hợp lệ.")
 
     users = load_users()
+    if email in users:
+        raise HTTPException(status_code=409, detail="Email này đã được đăng ký tài khoản.")
     users[email] = {
         "name": name,
         "email": email,
@@ -472,6 +611,11 @@ def google_complete_registration(payload: GoogleCompleteRegistrationRequest, res
 
 @router.post("/logout")
 def logout(request: Request, response: Response):
-    revoke_client_session(request, response)
-    reset_progress_state()
+    revoked_email = revoke_client_session(request, response)
+    with _SESSION_LOCK:
+        should_reset = (not SESSION_TOKENS) or (
+            revoked_email is not None and progress_mod._CURRENT_PROGRESS_EMAIL == revoked_email
+        )
+    if should_reset:
+        reset_progress_state()
     return {"success": True, "message": "Đã đăng xuất thành công."}

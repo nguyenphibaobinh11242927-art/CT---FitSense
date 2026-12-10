@@ -14,9 +14,9 @@ from src.exercise_library import (
 )
 from src.exercise_library_view import muscle_svg
 from src.profile import load_profile
-from src.planner_generation import planner_profile_filters
+from src.planner_generation import extract_supported_profile_filters, planner_profile_filters
 from src.workout_planner import WorkoutPlanError
-from backend.routers.auth import CURRENT_SESSION, resolve_authenticated_session
+from backend.routers.auth import resolve_request_user_email
 
 router = APIRouter(prefix="/api/exercises", tags=["Exercises"])
 
@@ -24,30 +24,7 @@ _CATALOG = None
 
 
 def extract_profile_filters(profile: dict | None) -> tuple[set[str] | None, set[str]]:
-    if not profile:
-        return None, set()
-    raw_equip = profile.get("equipment")
-    available = None
-    if isinstance(raw_equip, list):
-        available = set()
-        for name in raw_equip:
-            label = str(name).lower()
-            if "thảm" in label:
-                available.add("mat")
-            if "ghế" in label or "điểm tựa" in label:
-                available.add("chair")
-            if "dây kháng lực" in label:
-                available.add("band")
-    restrictions = set()
-    for tag in profile.get("restrictions", []) or []:
-        label = str(tag).lower()
-        if "cổ tay" in label:
-            restrictions.add("wrist")
-        if "gối" in label:
-            restrictions.add("knee")
-        if "vai" in label:
-            restrictions.add("shoulder")
-    return available, restrictions
+    return extract_supported_profile_filters(profile)
 
 
 
@@ -124,9 +101,9 @@ def list_exercises(
         raise HTTPException(status_code=400, detail=str(exc))
     
     # Check user limitations from active profile
-    email = (resolve_authenticated_session(request)[0] if request is not None else None) or CURRENT_SESSION.get("user_email")
+    email = resolve_request_user_email(request)
     profile = load_profile(email) if email else {}
-    available, limitations = extract_profile_filters(profile)
+    available, limitations = extract_supported_profile_filters(profile)
     
     enriched = []
     for ex in results:
@@ -149,9 +126,9 @@ def get_exercise_detail(exercise_id: str, request: Request = None):
     catalog = get_catalog()
     for ex in catalog:
         if ex["id"] == exercise_id:
-            email = (resolve_authenticated_session(request)[0] if request is not None else None) or CURRENT_SESSION.get("user_email")
+            email = resolve_request_user_email(request)
             profile = load_profile(email) if email else {}
-            available, limitations = extract_profile_filters(profile)
+            available, limitations = extract_supported_profile_filters(profile)
             
             avoid_if = set(ex.get("avoid_if", []))
             has_warning = bool(limitations.intersection(avoid_if))
@@ -193,12 +170,13 @@ def get_exercise_alternatives(exercise_id: str, preferred_id: str | None = None,
     if not exercise:
         raise HTTPException(status_code=404, detail="Không tìm thấy bài tập")
     
-    email = (resolve_authenticated_session(request)[0] if request is not None else None) or CURRENT_SESSION.get("user_email")
+    email = resolve_request_user_email(request)
     profile = load_profile(email) if email else None
     try:
         available, limitations = planner_profile_filters(profile or {})
-    except WorkoutPlanError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except WorkoutPlanError:
+        avail, limitations = extract_supported_profile_filters(profile or {})
+        available = avail or set()
 
     alternatives = suggest_alternatives(
         exercise=exercise,

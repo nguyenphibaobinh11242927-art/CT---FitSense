@@ -32,15 +32,15 @@ export function showConfirmModal({
     if (iconEl) iconEl.textContent = icon;
 
     if (bodyEl) {
-      if (typeof message === "string" && message.includes("<")) {
-        bodyEl.innerHTML = message;
-      } else {
-        bodyEl.innerHTML = String(message)
-          .split("\n")
-          .filter((p) => p.trim())
-          .map((p) => `<p style="margin-bottom: 0.5rem;">${p}</p>`)
-          .join("");
-      }
+      const lines = String(message ?? "").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]*>/g, "").split("\n").filter((p) => p.trim());
+      bodyEl.replaceChildren(
+        ...lines.map((line) => {
+          const p = document.createElement("p");
+          p.style.marginBottom = "0.5rem";
+          p.textContent = line;
+          return p;
+        })
+      );
     }
 
     if (okBtn) {

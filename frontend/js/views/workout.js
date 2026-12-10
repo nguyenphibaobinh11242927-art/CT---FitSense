@@ -3,8 +3,8 @@
  * Full MediaPipe Pose Tracking (Skeleton & Joints), Live Joint Angles, Real Webcam & Video Upload
  */
 
-import { API } from "../api.js?v=3.0.1";
-import { Toast } from "../components/toast.js?v=3.0.0";
+import { API } from "../api.js?v=3.0.2";
+import { Toast } from "../components/toast.js?v=3.0.1";
 import { createVoiceCoach } from "/assets/webcam/voice_coach.mjs?v=voice-feedback-3";
 import { createCameraPositionMonitor, POSITION_MESSAGES } from "../camera_position.mjs?v=3.0.1";
 import { createVoiceCommands } from "../voice_commands.mjs?v=3.0.2";
@@ -157,7 +157,7 @@ async function loadModelBuffer() {
 
 async function createWorkerDetector(modelBytes) {
   const worker = new Worker(
-    new URL("../workers/pose_landmarker.worker.js?v=3.0.3", import.meta.url),
+    new URL("../workers/pose_landmarker.worker.js?v=3.0.4", import.meta.url),
     { type: "module", name: "fitsense-pose-landmarker" }
   );
   const modelBuffer = modelBytes.slice().buffer;
@@ -238,67 +238,32 @@ async function createWorkerDetector(modelBytes) {
   });
 }
 
-async function createMainThreadDetector(modelBytes) {
-  const { FilesetResolver, PoseLandmarker } = await import(
-    "/assets/webcam/vendor/mediapipe/vision_bundle.mjs"
-  );
-  const wasmFiles = await FilesetResolver.forVisionTasks(
-    new URL("/assets/webcam/vendor/mediapipe/wasm", window.location.origin).href
-  );
-  const baseOptions = { modelAssetBuffer: modelBytes.slice() };
-  let landmarker;
-  try {
-    landmarker = await PoseLandmarker.createFromOptions(wasmFiles, {
-      baseOptions: { ...baseOptions, delegate: "GPU" },
-      runningMode: "VIDEO",
-      numPoses: 1,
-    });
-  } catch (gpuError) {
-    console.warn("Pose GPU delegate unavailable; using CPU in the main thread:", gpuError);
-    landmarker = await PoseLandmarker.createFromOptions(wasmFiles, {
-      baseOptions,
-      runningMode: "VIDEO",
-      numPoses: 1,
-    });
-  }
-
-  return {
-    kind: "main",
-    landmarker,
-    detectForVideo(source, timestamp) {
-      return landmarker.detectForVideo(source, timestamp);
-    },
-  };
-}
-
 async function getPoseDetector() {
   if (poseDetectorInstance) return poseDetectorInstance;
   if (poseDetectorPromise) return poseDetectorPromise;
 
   poseDetectorPromise = (async () => {
+    if (typeof Worker !== "function" ||
+        typeof createImageBitmap !== "function" ||
+        typeof OffscreenCanvas !== "function") {
+      const status = document.getElementById("tech-ai-status");
+      const message = "Trình duyệt chưa hỗ trợ AI Pose trong Worker. Camera vẫn hoạt động; hãy dùng chế độ tập thủ công.";
+      if (status && status.textContent !== message) status.textContent = message;
+      console.warn("Worker pose inference is unsupported; main-thread inference is disabled to avoid blocking the UI.");
+      return null;
+    }
+
     const modelBytes = await loadModelBuffer();
     if (!modelBytes) throw new Error("Could not load pose landmarker model.");
 
-    if (typeof Worker === "function" &&
-        typeof createImageBitmap === "function" &&
-        typeof OffscreenCanvas === "function") {
-      try {
-        poseDetectorInstance = await createWorkerDetector(modelBytes);
-        console.log("⚡ MediaPipe PoseLandmarker initialized in a Worker.");
-        return poseDetectorInstance;
-      } catch (workerError) {
-        console.warn("Pose worker unavailable; falling back to main-thread MediaPipe:", workerError);
-      }
-    }
-
     try {
-      poseDetectorInstance = await createMainThreadDetector(modelBytes);
-      console.log("⚡ MediaPipe PoseLandmarker initialized on the main thread.");
+      poseDetectorInstance = await createWorkerDetector(modelBytes);
+      console.log("⚡ MediaPipe PoseLandmarker initialized in a Worker.");
       return poseDetectorInstance;
-    } catch (mainThreadError) {
-      console.error("Pose inference initialization failed:", mainThreadError);
+    } catch (workerError) {
+      console.error("Pose worker initialization failed; AI inference disabled to keep the UI responsive:", workerError);
       const status = document.getElementById("tech-ai-status");
-      const message = "Không khởi tạo được AI Pose. Camera vẫn hoạt động; hãy dùng chế độ tập thủ công.";
+      const message = "Không khởi tạo được AI Pose Worker. Camera vẫn hoạt động; hãy dùng chế độ tập thủ công.";
       if (status && status.textContent !== message) status.textContent = message;
       return null;
     }
@@ -847,7 +812,8 @@ export const WorkoutView = {
       this.renderManualBulkList();
       this.syncManualBulkToSetReps();
       this.updateSetsDisplay();
-      if (!this.isWorkingOut) void this.startWorkout();
+      if (!this.isWorkingOut) await this.startWorkout();
+      if (this.isWorkingOut && this.manualSetReps?.size > 0) this.recordManualActivity();
     });
 
     container.querySelector("#btn-manual-finish-workout")?.addEventListener("click", () => {
@@ -1160,12 +1126,19 @@ export const WorkoutView = {
 
       const onInputChange = (inputEl) => {
         inputEl.classList.remove("is-invalid");
+        const prevEntry = this.manualBulkEntries.get(idx);
+        const prevTotal = prevEntry
+          ? Math.max(0, parseInt(prevEntry.sets, 10) || 0) * Math.max(0, parseInt(prevEntry.reps, 10) || 0)
+          : 0;
         const sVal = Math.max(0, parseInt(setsInput?.value, 10) || 0);
         const rVal = Math.max(0, parseInt(repsInput?.value, 10) || 0);
+        const nextTotal = sVal * rVal;
         this.manualBulkEntries.set(idx, { sets: sVal, reps: rVal });
-        if (totalEl) totalEl.textContent = `= ${sVal * rVal} reps`;
+        if (totalEl) totalEl.textContent = `= ${nextTotal} reps`;
         this.syncManualBulkToSetReps();
-        if (sVal > 0 && rVal > 0) this.recordManualActivity();
+        if (this.workoutMode === "manual" && this.isWorkingOut && !this.isResting && nextTotal > prevTotal) {
+          this.recordManualActivity();
+        }
       };
 
       setsInput?.addEventListener("input", () => onInputChange(setsInput));
@@ -1640,11 +1613,11 @@ export const WorkoutView = {
           <div class="up-next-item completed">
             <div class="up-next-item-main">
               <div class="up-next-title-row">
-                <span class="up-next-name">✅ ${idx + 1}. ${ex.name}</span>
+                <span class="up-next-name">✅ ${idx + 1}. ${escapeHtml(ex.name)}</span>
                 <span class="badge badge-success" style="font-size: 0.72rem; padding: 0.15rem 0.5rem;">ĐÃ HOÀN THÀNH</span>
               </div>
               <div class="up-next-sub">
-                ${totalSets}/${totalSets} sets • ${reps} reps • ${muscle}
+                ${escapeHtml(totalSets)}/${escapeHtml(totalSets)} sets • ${escapeHtml(reps)} reps • ${escapeHtml(muscle)}
               </div>
             </div>
           </div>
@@ -1654,13 +1627,13 @@ export const WorkoutView = {
           <div class="up-next-item active">
             <div class="up-next-item-main">
               <div class="up-next-title-row">
-                <span class="up-next-name active-glow">🎯 ${idx + 1}. ${ex.name}</span>
+                <span class="up-next-name active-glow">🎯 ${idx + 1}. ${escapeHtml(ex.name)}</span>
                 <span class="badge badge-primary" style="font-size: 0.72rem; padding: 0.15rem 0.5rem;">ĐANG TẬP</span>
               </div>
               <div class="up-next-sub">
-                <b>Tiến độ:</b> Hiệp ${this.currentSet}/${totalSets} • <b>Mục tiêu:</b> ${reps} reps • Nghỉ: ${restSec}s • ${muscle}
+                <b>Tiến độ:</b> Hiệp ${this.currentSet}/${escapeHtml(totalSets)} • <b>Mục tiêu:</b> ${escapeHtml(reps)} reps • Nghỉ: ${escapeHtml(restSec)}s • ${escapeHtml(muscle)}
               </div>
-              ${ex.form_tip ? `<div class="up-next-tip">💡 ${ex.form_tip}</div>` : ""}
+              ${ex.form_tip ? `<div class="up-next-tip">💡 ${escapeHtml(ex.form_tip)}</div>` : ""}
             </div>
           </div>
         `;
@@ -1669,11 +1642,11 @@ export const WorkoutView = {
           <div class="up-next-item upcoming">
             <div class="up-next-item-main">
               <div class="up-next-title-row">
-                <span class="up-next-name">⏳ ${idx + 1}. ${ex.name}</span>
+                <span class="up-next-name">⏳ ${idx + 1}. ${escapeHtml(ex.name)}</span>
                 <span class="badge badge-outline" style="font-size: 0.72rem; padding: 0.15rem 0.5rem;">SẮP TỚI</span>
               </div>
               <div class="up-next-sub">
-                ${totalSets} sets × ${reps} reps • Nghỉ: ${restSec}s • ${muscle}
+                ${escapeHtml(totalSets)} sets × ${escapeHtml(reps)} reps • Nghỉ: ${escapeHtml(restSec)}s • ${escapeHtml(muscle)}
               </div>
             </div>
             <div class="up-next-actions">
@@ -1776,7 +1749,11 @@ export const WorkoutView = {
 
     const calEl = document.getElementById("hud-calories");
     if (calEl) {
-      const cal = (this.repCount * 0.4 + (elapsed / 60) * 4).toFixed(1);
+      const totalManualReps =
+        this.workoutMode === "manual" && this.manualSetReps?.size > 0
+          ? [...this.manualSetReps.values()].reduce((sum, n) => sum + (Number(n) || 0), 0)
+          : this.repCount;
+      const cal = (totalManualReps * 0.4 + (elapsed / 60) * 4).toFixed(1);
       calEl.textContent = `${cal} kcal`;
     }
   },
@@ -2239,21 +2216,6 @@ export const WorkoutView = {
               detector.pending = false;
               void detector.fallback(error);
             });
-          }
-        } else if (detector?.kind === "main") {
-          if (now - lastInferenceAt >= INFERENCE_INTERVAL_MS) {
-            lastInferenceAt = now;
-            try {
-              const result = detector.detectForVideo(v, now);
-              poseResult = result?.landmarks?.[0] || null;
-              hasPoseResult = true;
-            } catch (error) {
-              console.error("Main-thread pose inference failed:", error);
-              poseDetectorInstance = null;
-              poseDetectorPromise = null;
-              const status = document.getElementById("tech-ai-status");
-              if (status) status.textContent = "Không khởi tạo được AI Pose. Camera vẫn hoạt động; hãy dùng chế độ tập thủ công.";
-            }
           }
         }
 

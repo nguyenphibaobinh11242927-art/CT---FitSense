@@ -53,3 +53,36 @@ def save_plan(email, plan, today=None):
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def week_meta_path(email, today=None):
+    today = today or date.today()
+    monday = today - timedelta(days=today.weekday())
+    key = sha256(email.strip().lower().encode()).hexdigest()
+    return STORE / f'{key}_{monday.isoformat()}.meta.json'
+
+
+def read_week_number(email, today=None):
+    path = week_meta_path(email, today)
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        week_number = data.get('week_number')
+        return week_number if isinstance(week_number, int) and week_number >= 1 else None
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def save_week_number(email, week_number, today=None):
+    path = week_meta_path(email, today)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump({'week_number': int(week_number)}, stream, ensure_ascii=False, indent=2)
+        os.replace(temporary, path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)

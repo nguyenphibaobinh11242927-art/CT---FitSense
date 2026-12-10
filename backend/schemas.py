@@ -63,12 +63,14 @@ class GoogleAuthRequest(BaseModel):
     name: Optional[str] = "Google Athlete"
     google_id: Optional[str] = None
     avatar_url: Optional[str] = None
+    access_token: Optional[str] = None
 
 
 class GoogleCompleteRegistrationRequest(BaseModel):
     email: str
     name: str
     avatar_url: Optional[str] = None
+    access_token: Optional[str] = None
     age: int = Field(default=22, ge=12, le=90)
     gender: str = Field(default="Nam")
     height_cm: float = Field(default=170.0, ge=100, le=230)

@@ -54,10 +54,12 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 
-# Enable CORS for local cross-origin development
+# Enable CORS for local cross-origin development and explicit configured origins
+_cors_env = [o.strip() for o in os.getenv("FITSENSE_CORS_ORIGINS", "").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_env,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

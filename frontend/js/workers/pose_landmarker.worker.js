@@ -75,7 +75,11 @@ self.onmessage = async ({ data }) => {
     return;
   }
 
-  if (data?.type !== "frame" || !detector || !data.bitmap) return;
+  if (data?.type !== "frame" || !data.bitmap) return;
+  if (!detector) {
+    data.bitmap.close();
+    return;
+  }
   try {
     const ts = Math.max(lastTimestamp + 1, Math.floor(data.timestamp || 0));
     lastTimestamp = ts;

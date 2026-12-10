@@ -3,19 +3,28 @@
  * SPA View Router, Authentication Controller, Theme Manager & Event Coordinator
  */
 
-import { API } from "./api.js?v=3.0.1";
+import { API } from "./api.js?v=3.0.2";
 import { Store } from "./state.js?v=3.0.0";
-import { Toast } from "./components/toast.js?v=3.0.0";
+import { Toast } from "./components/toast.js?v=3.0.1";
 import { Capybara } from "./components/capybara.js?v=3.0.4";
-import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.3";
+import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.4";
 import { SpaceBg } from "./components/space-bg.js?v=3.1.0";
 
-import { DashboardView } from "./views/dashboard.js?v=3.0.3";
-import { PlannerView } from "./views/planner.js?v=3.0.7";
-import { LibraryView } from "./views/library.js?v=3.0.5";
-import { WorkoutView } from "./views/workout.js?v=3.0.11";
-import { ProgressView } from "./views/progress.js?v=3.0.5";
-import { ProfileView } from "./views/profile.js?v=3.0.5";
+import { DashboardView } from "./views/dashboard.js?v=3.0.4";
+import { PlannerView } from "./views/planner.js?v=3.0.8";
+import { LibraryView } from "./views/library.js?v=3.0.6";
+import { WorkoutView } from "./views/workout.js?v=3.0.12";
+import { ProgressView } from "./views/progress.js?v=3.0.6";
+import { ProfileView } from "./views/profile.js?v=3.0.6";
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 const VIEWS = {
   dashboard: DashboardView,
@@ -30,6 +39,7 @@ class FitSenseApp {
   constructor() {
     this.currentView = "dashboard";
     this.pendingGoogleUser = null;
+    this.pendingGoogleAccessToken = null;
     this._activeUserEmail = null;
     this._capybaraInitialized = false;
     this.useLocalGoogleChooser = this._isLocalDevHost();
@@ -99,7 +109,11 @@ class FitSenseApp {
     CapybaraChat.init();
     document.addEventListener("capy:plan-updated", () => {
       PlannerView.scheduleData = null;
+      DashboardView.lastRenderTime = 0;
+      LibraryView.catalog = [];
       if (this.currentView === "planner") void PlannerView.render(true);
+      else if (this.currentView === "dashboard") void DashboardView.render(true);
+      else if (this.currentView === "library") void LibraryView.render(true);
     });
 
     // Global helper methods for cross-view navigation
@@ -143,6 +157,14 @@ class FitSenseApp {
 
   showAuthGate() {
     this._activeUserEmail = null;
+    this.pendingGoogleAccessToken = null;
+    this.currentView = "dashboard";
+    void WorkoutView.leave();
+    try {
+      sessionStorage.removeItem("fitsense_welcome_shown");
+    } catch {}
+    document.getElementById("modal-rpe")?.classList.remove("active");
+    document.getElementById("modal-daily-welcome")?.classList.remove("active");
     this.resetUserViewCaches();
     Store.set("user", null);
     CapybaraChat.setActiveUser(null);
@@ -212,22 +234,22 @@ class FitSenseApp {
         <div style="text-align: center; margin-bottom: 1.25rem;">
           <div style="font-size: 2.5rem; margin-bottom: 0.5rem;">⚡</div>
           <h3 style="font-size: 1.3rem; font-weight: 800; color: var(--text-primary); margin-bottom: 0.25rem;">
-            Chào mừng trở lại, ${userName}!
+            Chào mừng trở lại, ${escapeHtml(userName)}!
           </h3>
           <p style="font-size: 0.88rem; color: var(--text-secondary);">
-            Hôm nay là <b>${todayName}</b>. Cùng xem kế hoạch rèn luyện hôm nay của bạn nhé:
+            Hôm nay là <b>${escapeHtml(todayName)}</b>. Cùng xem kế hoạch rèn luyện hôm nay của bạn nhé:
           </p>
         </div>
 
         <div class="fitsense-card" style="margin-bottom: 1.25rem; border-color: var(--accent-cyan); background: rgba(56, 189, 248, 0.05);">
           <div style="font-size: 0.8rem; font-weight: 700; color: var(--accent-cyan); text-transform: uppercase;">
-            Trọng tâm ${todayDay.day}:
+            Trọng tâm ${escapeHtml(todayDay.day)}:
           </div>
           <div style="font-size: 1.1rem; font-weight: 800; color: var(--text-primary); margin: 0.25rem 0;">
-            ${todayDay.focus}
+            ${escapeHtml(todayDay.focus)}
           </div>
           <div style="font-size: 0.85rem; color: var(--text-secondary);">
-            💡 ${todayDay.ai_reason}
+            💡 ${escapeHtml(todayDay.ai_reason)}
           </div>
         </div>
 
@@ -246,10 +268,10 @@ class FitSenseApp {
               ${(todayDay.exercises || []).map((ex) => `
                 <div style="display: flex; justify-content: space-between; align-items: center; padding: 0.6rem 0.8rem; background: var(--surface-card); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle);">
                   <div>
-                    <div style="font-size: 0.88rem; font-weight: 700; color: var(--text-primary);">${ex.name}</div>
-                    <div style="font-size: 0.75rem; color: var(--text-muted);">${ex.primary_muscle || "Toàn thân"} • ${ex.equipment || "Bodyweight"}</div>
+                    <div style="font-size: 0.88rem; font-weight: 700; color: var(--text-primary);">${escapeHtml(ex.name)}</div>
+                    <div style="font-size: 0.75rem; color: var(--text-muted);">${escapeHtml(ex.primary_muscle || "Toàn thân")} • ${escapeHtml(ex.equipment || "Bodyweight")}</div>
                   </div>
-                  <span class="badge badge-beginner" style="font-size: 0.78rem;">${ex.sets} sets × ${ex.reps}</span>
+                  <span class="badge badge-beginner" style="font-size: 0.78rem;">${escapeHtml(ex.sets)} sets × ${escapeHtml(ex.reps)}</span>
                 </div>
               `).join("")}
             </div>
@@ -420,8 +442,8 @@ class FitSenseApp {
         container.innerHTML = `
           <div style="display: flex; align-items: center; gap: 0.5rem;">
             <div class="user-profile-badge" id="nav-user-chip" title="Xem hồ sơ cá nhân">
-              <div class="user-avatar">${initial}</div>
-              <span class="user-name">${user.name}</span>
+              <div class="user-avatar">${escapeHtml(initial)}</div>
+              <span class="user-name">${escapeHtml(user.name)}</span>
             </div>
             <button class="btn-logout-small" id="btn-header-logout" title="Đăng xuất">
               Đăng xuất
@@ -724,6 +746,7 @@ class FitSenseApp {
           email: this.pendingGoogleUser.email,
           name: this.pendingGoogleUser.name,
           avatar_url: this.pendingGoogleUser.avatar_url,
+          access_token: this.pendingGoogleAccessToken || null,
           height_cm,
           weight_kg,
           age,
@@ -744,6 +767,7 @@ class FitSenseApp {
         document.getElementById("modal-auth")?.classList.remove("active");
 
         this.pendingGoogleUser = null;
+        this.pendingGoogleAccessToken = null;
         await this.showApp(res.user);
       } catch (err) {
         Toast.error("Lỗi hoàn tất đăng ký: " + err.message);
@@ -818,17 +842,19 @@ class FitSenseApp {
 
         const hasCustomName = acc.name && acc.name.toLowerCase() !== acc.email.split("@")[0].toLowerCase();
 
+        const safeEmail = escapeHtml(acc.email);
+        const safeName = escapeHtml(acc.name || "");
         return `
-          <div class="google-acc-row" data-acc-idx="${idx}" data-email="${acc.email}" data-name="${acc.name || ""}" data-avatar="${safeAvatar || ""}" style="display: flex; align-items: center; padding: 14px 10px; cursor: pointer; border-bottom: 1px solid #e0e0e0; transition: background 0.15s; border-radius: 4px;">
+          <div class="google-acc-row" data-acc-idx="${idx}" data-email="${safeEmail}" data-name="${safeName}" data-avatar="${escapeHtml(safeAvatar || "")}" style="display: flex; align-items: center; padding: 14px 10px; cursor: pointer; border-bottom: 1px solid #e0e0e0; transition: background 0.15s; border-radius: 4px;">
             <div class="google-acc-avatar-slot" style="width: 36px; height: 36px; min-width: 36px; border-radius: 50%; background: ${avatarBg}; display: flex; align-items: center; justify-content: center; margin-right: 14px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.12);">
-              <span style="font-weight: 700; font-size: 1.05rem; color: #ffffff;">${initial}</span>
+              <span style="font-weight: 700; font-size: 1.05rem; color: #ffffff;">${escapeHtml(initial)}</span>
             </div>
             <div style="flex: 1; text-align: left; overflow: hidden;">
               ${hasCustomName ? `
-                <div style="font-weight: 500; font-size: 0.95rem; color: #1f1f1f; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${acc.name}</div>
-                <div style="font-size: 0.82rem; color: #5f6368; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${acc.email}</div>
+                <div style="font-weight: 500; font-size: 0.95rem; color: #1f1f1f; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${safeName}</div>
+                <div style="font-size: 0.82rem; color: #5f6368; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${safeEmail}</div>
               ` : `
-                <div style="font-weight: 500; font-size: 0.95rem; color: #1f1f1f; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${acc.email}</div>
+                <div style="font-weight: 500; font-size: 0.95rem; color: #1f1f1f; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${safeEmail}</div>
               `}
             </div>
           </div>
@@ -906,7 +932,8 @@ class FitSenseApp {
                 userInfo.email,
                 userInfo.name,
                 userInfo.picture,
-                userInfo.sub
+                userInfo.sub,
+                tokenResponse.access_token
               );
             } catch (err) {
               console.error("Lỗi lấy thông tin Google:", err);
@@ -1052,7 +1079,7 @@ class FitSenseApp {
     }
   }
 
-  async processGoogleAuth(email, name, avatar_url = null, google_id = null) {
+  async processGoogleAuth(email, name, avatar_url = null, google_id = null, access_token = null) {
     document.getElementById("modal-google-chooser")?.classList.remove("active");
 
     try {
@@ -1061,11 +1088,13 @@ class FitSenseApp {
         name,
         avatar_url: this._normalizeAvatarUrl(avatar_url),
         google_id,
+        access_token,
       });
 
       if (res.is_new_user) {
         // Step 2: New Google Account -> Show Onboarding Modal
         this.pendingGoogleUser = res.google_data;
+        this.pendingGoogleAccessToken = access_token || null;
         const onboardName = document.getElementById("onboard-google-name");
         const onboardEmail = document.getElementById("onboard-google-email");
         const onboardAvatar = document.getElementById("onboard-google-avatar");
@@ -1082,6 +1111,7 @@ class FitSenseApp {
         document.getElementById("modal-google-onboarding")?.classList.add("active");
       } else {
         // Existing User -> Login complete
+        this.pendingGoogleAccessToken = null;
         Toast.success(res.message || `Đăng nhập thành công với ${email}!`);
         document.getElementById("modal-auth")?.classList.remove("active");
         await this.showApp(res.user);

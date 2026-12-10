@@ -9,7 +9,7 @@ globalThis.CustomEvent = class {
 };
 
 const { CapybaraChat } = await import("../frontend/js/components/capybara_chat.js");
-const { API } = await import("../frontend/js/api.js?v=3.0.1");
+const { API } = await import("../frontend/js/api.js?v=3.0.2");
 
 class Recognition {
   start() { this.onstart(); }

@@ -2,8 +2,48 @@
  * FitSense Profile & Biometrics View
  */
 
-import { API } from "../api.js?v=3.0.1";
-import { Toast } from "../components/toast.js?v=3.0.0";
+import { API } from "../api.js?v=3.0.2";
+import { Toast } from "../components/toast.js?v=3.0.1";
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function computeLocalBMI(weightKg, heightCm) {
+  const heightM = heightCm / 100.0;
+  const bmi = Number((weightKg / (heightM * heightM)).toFixed(1));
+  if (bmi < 18.5) {
+    return {
+      bmi,
+      category: "Gầy / Cần tăng cơ",
+      description: "Chỉ số BMI dưới mức tiêu chuẩn. Khuyến nghị tập các bài Calisthenics xây dựng khối cơ và bổ sung dinh dưỡng giàu protein.",
+    };
+  }
+  if (bmi < 25.0) {
+    return {
+      bmi,
+      category: "Cân đối lý tưởng",
+      description: "Chỉ số BMI lý tưởng! Hãy duy trì phong độ với lịch rèn luyện Calisthenics toàn diện.",
+    };
+  }
+  if (bmi < 30.0) {
+    return {
+      bmi,
+      category: "Thừa cân / Cần đốt mỡ",
+      description: "Chỉ số BMI hơi cao. Khuyến nghị tập trung vào các bài Calisthenics nhịp độ cao (HIIT/Circuit) để tiêu hao năng lượng.",
+    };
+  }
+  return {
+    bmi,
+    category: "Béo phì / Cần kiểm soát",
+    description: "Khuyến nghị ưu tiên các bài tập an toàn cho khớp (tránh nhảy cao) và chế độ ăn thâm hụt calo lành mạnh.",
+  };
+}
 
 export const ProfileView = {
   profileData: null,
@@ -27,7 +67,7 @@ export const ProfileView = {
       this.renderContent();
     } catch (err) {
       console.error("Profile load error:", err);
-      container.innerHTML = `<div class="fitsense-card" style="color: var(--accent-crimson);">Lỗi tải hồ sơ: ${err.message}</div>`;
+      container.innerHTML = `<div class="fitsense-card" style="color: var(--accent-crimson);">Lỗi tải hồ sơ: ${escapeHtml(err.message)}</div>`;
     }
   },
 
@@ -80,28 +120,28 @@ export const ProfileView = {
 
           <div class="form-group">
             <label class="form-label">Họ và tên của bạn:</label>
-            <input type="text" class="form-input" id="prof-name" value="${p.name || 'FitSense Athlete'}" />
+            <input type="text" class="form-input" id="prof-name" value="${escapeHtml(p.name || 'FitSense Athlete')}" />
           </div>
 
           <div class="form-group">
             <label class="form-label">Email tài khoản:</label>
-            <input type="email" class="form-input" id="prof-email" value="${p.email || 'user@fitsense.local'}" disabled style="opacity: 0.7; cursor: not-allowed;" />
+            <input type="email" class="form-input" id="prof-email" value="${escapeHtml(p.email || 'user@fitsense.local')}" disabled style="opacity: 0.7; cursor: not-allowed;" />
           </div>
 
           <div class="form-row-3">
             <div class="form-group">
               <label class="form-label">Cân nặng (kg):</label>
-              <input type="number" class="form-input" id="prof-weight" min="30" max="200" step="0.5" value="${p.weight_kg || 65}" />
+              <input type="number" class="form-input" id="prof-weight" min="30" max="200" step="0.5" value="${escapeHtml(p.weight_kg || 65)}" />
             </div>
 
             <div class="form-group">
               <label class="form-label">Chiều cao (cm):</label>
-              <input type="number" class="form-input" id="prof-height" min="100" max="230" step="0.5" value="${p.height_cm || 170}" />
+              <input type="number" class="form-input" id="prof-height" min="100" max="230" step="0.5" value="${escapeHtml(p.height_cm || 170)}" />
             </div>
 
             <div class="form-group">
               <label class="form-label">Tuổi:</label>
-              <input type="number" class="form-input" id="prof-age" min="12" max="90" value="${p.age || 22}" />
+              <input type="number" class="form-input" id="prof-age" min="12" max="90" value="${escapeHtml(p.age || 22)}" />
             </div>
           </div>
 
@@ -173,12 +213,8 @@ export const ProfileView = {
                 <span>Khớp gối yếu (Tránh Squat quá sâu, Jumping Jacks)</span>
               </label>
               <label class="checkbox-label">
-                <input type="checkbox" value="Cổ tay đau (Hạn chế Push-up sàn phẳng)" ${p.restrictions?.some(r => r.includes('tay')) ? 'checked' : ''} class="cb-restr-item" />
+                <input type="checkbox" value="Cổ tay đau (Hạn chế Push-up sàn phẳng)" ${p.restrictions?.some(r => String(r).toLowerCase().includes('cổ tay')) ? 'checked' : ''} class="cb-restr-item" />
                 <span>Cổ tay đau (Hạn chế Push-up sàn phẳng)</span>
-              </label>
-              <label class="checkbox-label">
-                <input type="checkbox" value="Đau lưng dưới / Thoát vị nhẹ (Tránh gập lưng nặng)" ${p.restrictions?.some(r => r.includes('lưng')) ? 'checked' : ''} class="cb-restr-item" />
-                <span>Đau lưng dưới / Thoát vị nhẹ (Tránh gập lưng nặng)</span>
               </label>
             </div>
           </div>
@@ -232,21 +268,19 @@ export const ProfileView = {
     // Dynamic BMI updates when weight or height change
     const weightInp = container.querySelector("#prof-weight");
     const heightInp = container.querySelector("#prof-height");
-    const updateBMI = async () => {
+    const updateBMI = () => {
       const w = parseFloat(weightInp.value) || 60;
       const h = parseFloat(heightInp.value) || 170;
       if (w >= 30 && h >= 100) {
-        try {
-          const res = await API.profile.calculateBMI(w, h);
-          container.querySelector("#bmi-val-text").textContent = res.bmi;
-          container.querySelector("#bmi-category-text").textContent = res.category;
-          container.querySelector("#bmi-desc-text").textContent = res.description;
+        const res = computeLocalBMI(w, h);
+        container.querySelector("#bmi-val-text").textContent = res.bmi;
+        container.querySelector("#bmi-category-text").textContent = res.category;
+        container.querySelector("#bmi-desc-text").textContent = res.description;
 
-          // Needle pos: 15 BMI = 0%, 35 BMI = 100%
-          const pct = Math.max(5, Math.min(95, ((res.bmi - 15) / (35 - 15)) * 100));
-          const needle = container.querySelector("#bmi-needle");
-          if (needle) needle.style.left = `${pct}%`;
-        } catch (e) {}
+        // Needle pos: 15 BMI = 0%, 35 BMI = 100%
+        const pct = Math.max(5, Math.min(95, ((res.bmi - 15) / (35 - 15)) * 100));
+        const needle = container.querySelector("#bmi-needle");
+        if (needle) needle.style.left = `${pct}%`;
       }
     };
 

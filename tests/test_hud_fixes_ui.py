@@ -47,7 +47,7 @@ class TestHudFixesUI(unittest.TestCase):
         with open(self.workout_js_path, "r", encoding="utf-8") as f:
             js = f.read()
 
-        self.assertIn("../workers/pose_landmarker.worker.js?v=3.0.3", js)
+        self.assertIn("../workers/pose_landmarker.worker.js?v=3.0.4", js)
         self.assertIn('{ type: "module", name: "fitsense-pose-landmarker" }', js)
         self.assertIn('if (this.videoSourceType !== "none")', js)
 
@@ -109,8 +109,8 @@ class TestHudFixesUI(unittest.TestCase):
             app_js = f.read()
 
         self.assertIn("/css/workout.css?v=3.0.2", html)
-        self.assertIn("/js/app.js?v=3.1.4", html)
-        self.assertIn("./views/workout.js?v=3.0.11", app_js)
+        self.assertIn("/js/app.js?v=3.1.5", html)
+        self.assertIn("./views/workout.js?v=3.0.12", app_js)
 
 
 if __name__ == "__main__":

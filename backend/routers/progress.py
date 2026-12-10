@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import tempfile
+import threading
 from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -78,6 +79,7 @@ _REAL_EVALUATION_HISTORY = EVALUATION_HISTORY
 
 # Tracks original reps before auto_apply so re-evaluating the same session/exercise is idempotent
 AUTO_APPLIED_BASELINES: dict[tuple[str, str], dict[tuple[int, int], Any]] = {}
+_PROGRESS_LOCK = threading.RLock()
 
 
 def _is_using_real_lists() -> bool:
@@ -130,38 +132,40 @@ def clear_auto_applied_baselines(email: str) -> None:
 def reset_progress_state() -> None:
     """Reset in-memory progress/evaluation state to a clean empty user state."""
     global HAS_WORKED_OUT_TODAY, IS_DEMO_PROGRESS_LOADED, _CURRENT_PROGRESS_EMAIL
-    WORKOUT_HISTORY.clear()
-    EVALUATION_HISTORY.clear()
-    AUTO_APPLIED_BASELINES.clear()
-    PERSONAL_RECORDS.clear()
-    PERSONAL_RECORDS.update(DEFAULT_PERSONAL_RECORDS)
-    WEEKLY_VOLUME[:] = [dict(x) for x in DEFAULT_WEEKLY_VOLUME]
-    HAS_WORKED_OUT_TODAY = False
-    IS_DEMO_PROGRESS_LOADED = False
-    _CURRENT_PROGRESS_EMAIL = None
+    with _PROGRESS_LOCK:
+        WORKOUT_HISTORY.clear()
+        EVALUATION_HISTORY.clear()
+        AUTO_APPLIED_BASELINES.clear()
+        PERSONAL_RECORDS.clear()
+        PERSONAL_RECORDS.update(DEFAULT_PERSONAL_RECORDS)
+        WEEKLY_VOLUME[:] = [dict(x) for x in DEFAULT_WEEKLY_VOLUME]
+        HAS_WORKED_OUT_TODAY = False
+        IS_DEMO_PROGRESS_LOADED = False
+        _CURRENT_PROGRESS_EMAIL = None
 
 
 def load_user_progress_state(email: str) -> None:
     """Load persisted progress state for `email`, isolating it from prior users."""
     global HAS_WORKED_OUT_TODAY, _CURRENT_PROGRESS_EMAIL
-    norm = (email or "").strip().lower()
-    if not _is_using_real_lists():
-        _CURRENT_PROGRESS_EMAIL = norm or None
-        return
-    if not norm or norm == "guest":
-        reset_progress_state()
-        return
-    if norm == DEMO_EMAIL:
-        seed_demo_progress_data()
-        _CURRENT_PROGRESS_EMAIL = DEMO_EMAIL
-        return
+    with _PROGRESS_LOCK:
+        norm = (email or "").strip().lower()
+        if not _is_using_real_lists():
+            _CURRENT_PROGRESS_EMAIL = norm or None
+            return
+        if not norm or norm == "guest":
+            reset_progress_state()
+            return
+        if norm == DEMO_EMAIL:
+            seed_demo_progress_data()
+            _CURRENT_PROGRESS_EMAIL = DEMO_EMAIL
+            return
 
-    reset_progress_state()
-    _CURRENT_PROGRESS_EMAIL = norm
-    workouts, evaluations = read_progress_snapshot(norm)
-    WORKOUT_HISTORY[:] = workouts
-    EVALUATION_HISTORY[:] = evaluations
-    HAS_WORKED_OUT_TODAY = compute_streak(workouts)["has_worked_out_today"]
+        reset_progress_state()
+        _CURRENT_PROGRESS_EMAIL = norm
+        workouts, evaluations = read_progress_snapshot(norm)
+        WORKOUT_HISTORY[:] = workouts
+        EVALUATION_HISTORY[:] = evaluations
+        HAS_WORKED_OUT_TODAY = compute_streak(workouts)["has_worked_out_today"]
 
 
 def read_progress_snapshot(email: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -184,55 +188,57 @@ def read_progress_snapshot(email: str) -> tuple[list[dict[str, Any]], list[dict[
 
 def ensure_user_progress_loaded(email: Optional[str]) -> Optional[str]:
     """Ensure WORKOUT_HISTORY/EVALUATION_HISTORY match `email` without clobbering mocked lists."""
-    if not email or not isinstance(email, str):
-        return None
-    norm = email.strip().lower()
-    if not norm or norm == "guest":
-        return None
-    if not _is_using_real_lists():
+    with _PROGRESS_LOCK:
+        if not email or not isinstance(email, str):
+            return None
+        norm = email.strip().lower()
+        if not norm or norm == "guest":
+            return None
+        if not _is_using_real_lists():
+            return norm
+        if norm != _CURRENT_PROGRESS_EMAIL:
+            load_user_progress_state(norm)
         return norm
-    if norm != _CURRENT_PROGRESS_EMAIL:
-        load_user_progress_state(norm)
-    return norm
 
 
 def sync_user_progress_for_request(request: Request | None) -> Optional[str]:
-    """Resolve token-authenticated user for `request` and sync in-memory progress lists."""
+    """Resolve user for `request` and sync in-memory progress lists."""
     if request is None:
         return None
-    from backend.routers.auth import resolve_authenticated_session
+    from backend.routers.auth import resolve_request_user_email
 
-    email, _ = resolve_authenticated_session(request)
+    email = resolve_request_user_email(request)
     return ensure_user_progress_loaded(email)
 
 
 def seed_demo_progress_data(force: bool = False) -> None:
     """Populate realistic pre-seeded workout & evaluation data exclusively for demo@fitsense.vn."""
     global HAS_WORKED_OUT_TODAY, IS_DEMO_PROGRESS_LOADED, _CURRENT_PROGRESS_EMAIL
-    _CURRENT_PROGRESS_EMAIL = DEMO_EMAIL
-    if IS_DEMO_PROGRESS_LOADED and not force:
-        return
-    AUTO_APPLIED_BASELINES.clear()
-    PERSONAL_RECORDS.clear()
-    PERSONAL_RECORDS.update({
-        "Squat Thể dục": "45 Reps",
-        "Standard Push-up": "36 Reps",
-        "Plank Tĩnh": "75 Giây",
-        "Dips trên ghế": "30 Reps",
-    })
-    WEEKLY_VOLUME[:] = [
-        {"week": "Tuần 1", "reps": 120, "minutes": 45},
-        {"week": "Tuần 2", "reps": 150, "minutes": 60},
-        {"week": "Tuần 3", "reps": 180, "minutes": 75},
-        {"week": "Tuần 4", "reps": 210, "minutes": 90},
-        {"week": "Tuần này", "reps": 171, "minutes": 68},
-    ]
+    with _PROGRESS_LOCK:
+        _CURRENT_PROGRESS_EMAIL = DEMO_EMAIL
+        if IS_DEMO_PROGRESS_LOADED and not force:
+            return
+        AUTO_APPLIED_BASELINES.clear()
+        PERSONAL_RECORDS.clear()
+        PERSONAL_RECORDS.update({
+            "Squat Thể dục": "45 Reps",
+            "Standard Push-up": "36 Reps",
+            "Plank Tĩnh": "75 Giây",
+            "Dips trên ghế": "30 Reps",
+        })
+        WEEKLY_VOLUME[:] = [
+            {"week": "Tuần 1", "reps": 120, "minutes": 45},
+            {"week": "Tuần 2", "reps": 150, "minutes": 60},
+            {"week": "Tuần 3", "reps": 180, "minutes": 75},
+            {"week": "Tuần 4", "reps": 210, "minutes": 90},
+            {"week": "Tuần này", "reps": 171, "minutes": 68},
+        ]
 
-    workouts, evaluations = _demo_progress_records()
-    WORKOUT_HISTORY[:] = workouts
-    EVALUATION_HISTORY[:] = evaluations
-    HAS_WORKED_OUT_TODAY = True
-    IS_DEMO_PROGRESS_LOADED = True
+        workouts, evaluations = _demo_progress_records()
+        WORKOUT_HISTORY[:] = workouts
+        EVALUATION_HISTORY[:] = evaluations
+        HAS_WORKED_OUT_TODAY = True
+        IS_DEMO_PROGRESS_LOADED = True
 
 
 def _demo_progress_records():
@@ -563,71 +569,78 @@ def record_workout(
         "completion_rate": comp_rate,
         "status": status,
     }
-    if active_seconds is not None:
-        record["active_seconds"] = active_seconds
-    if mode is not None:
-        record["mode"] = mode
-    if sets is not None:
-        record["sets"] = sets
-    if exercises:
-        record["exercises"] = exercises
-    WORKOUT_HISTORY.insert(0, record)
-    _persist_user_progress(email)
-    return record
+    with _PROGRESS_LOCK:
+        if active_seconds is not None:
+            record["active_seconds"] = active_seconds
+        if mode is not None:
+            record["mode"] = mode
+        if sets is not None:
+            record["sets"] = sets
+        if exercises:
+            record["exercises"] = exercises
+        WORKOUT_HISTORY.insert(0, record)
+        _persist_user_progress(email)
+        return record
 
 
 @router.get("/history")
 def get_history(request: Request = None):
-    sync_user_progress_for_request(request)
-    return {
-        "count": len(WORKOUT_HISTORY),
-        "history": WORKOUT_HISTORY,
-    }
+    with _PROGRESS_LOCK:
+        sync_user_progress_for_request(request)
+        history_copy = list(WORKOUT_HISTORY)
+        return {
+            "count": len(history_copy),
+            "history": history_copy,
+        }
 
 @router.get("/analytics")
 def get_analytics(timeframe: str = "week", request: Request = None):
     """SCRUM-21: Dynamic Pandas analytics by timeframe (week | month | all) for Plotly charts."""
-    sync_user_progress_for_request(request)
-    return build_progress_analytics(WORKOUT_HISTORY, timeframe=timeframe)
+    with _PROGRESS_LOCK:
+        sync_user_progress_for_request(request)
+        return build_progress_analytics(list(WORKOUT_HISTORY), timeframe=timeframe)
 
 @router.get("/stats")
 def get_stats(request: Request = None):
-    sync_user_progress_for_request(request)
-    total_workouts = len(WORKOUT_HISTORY)
-    total_reps = sum(w.get("reps", 0) for w in WORKOUT_HISTORY)
-    total_calories = round(sum(w.get("calories", 0) for w in WORKOUT_HISTORY), 1)
-    total_duration_min = round(sum(w.get("duration_sec", 0) for w in WORKOUT_HISTORY) / 60, 1)
-    rpe_scores = [w.get("rpe", 7) for w in WORKOUT_HISTORY if w.get("rpe", 7) is not None]
-    avg_rpe = round(sum(rpe_scores) / len(rpe_scores), 1) if rpe_scores else 0.0
-    
     schedule = None
     if request is not None:
-        from backend.routers.auth import resolve_authenticated_session
+        from backend.routers.auth import resolve_request_user_email
         from backend.routers.planner import get_user_schedule
 
-        email = resolve_authenticated_session(request)[0] or "guest"
+        email = resolve_request_user_email(request) or "guest"
         schedule = get_user_schedule(email)
-    streak = compute_streak(WORKOUT_HISTORY, weekly_schedule=schedule)
-    
-    rates = [
-        workout.get("completion_rate")
-        for workout in WORKOUT_HISTORY
-        if _is_valid_completion_rate(workout.get("completion_rate"))
-    ]
-    avg_completion_rate = round(sum(rates) / len(rates), 1) if rates else 0.0
 
-    return {
-        "total_workouts": total_workouts,
-        "total_reps": total_reps,
-        "total_calories": total_calories,
-        "total_duration_min": total_duration_min,
-        "average_rpe": avg_rpe,
-        "average_completion_rate": avg_completion_rate,
-        "invalid_completion_rate_records": total_workouts - len(rates),
-        **streak,
-        "personal_records": compute_personal_records(WORKOUT_HISTORY),
-        "weekly_volume": WEEKLY_VOLUME,
-    }
+    with _PROGRESS_LOCK:
+        sync_user_progress_for_request(request)
+        history_snap = list(WORKOUT_HISTORY)
+        total_workouts = len(history_snap)
+        total_reps = sum(w.get("reps", 0) for w in history_snap)
+        total_calories = round(sum(w.get("calories", 0) for w in history_snap), 1)
+        total_duration_min = round(sum(w.get("duration_sec", 0) for w in history_snap) / 60, 1)
+        rpe_scores = [w.get("rpe", 7) for w in history_snap if w.get("rpe", 7) is not None]
+        avg_rpe = round(sum(rpe_scores) / len(rpe_scores), 1) if rpe_scores else 0.0
+
+        streak = compute_streak(history_snap, weekly_schedule=schedule)
+
+        rates = [
+            workout.get("completion_rate")
+            for workout in history_snap
+            if _is_valid_completion_rate(workout.get("completion_rate"))
+        ]
+        avg_completion_rate = round(sum(rates) / len(rates), 1) if rates else 0.0
+
+        return {
+            "total_workouts": total_workouts,
+            "total_reps": total_reps,
+            "total_calories": total_calories,
+            "total_duration_min": total_duration_min,
+            "average_rpe": avg_rpe,
+            "average_completion_rate": avg_completion_rate,
+            "invalid_completion_rate_records": total_workouts - len(rates),
+            **streak,
+            "personal_records": compute_personal_records(history_snap),
+            "weekly_volume": list(WEEKLY_VOLUME),
+        }
 
 
 STRETCHING_RECOMMENDATIONS = {
@@ -699,11 +712,13 @@ def get_evaluation_metadata():
 
 @router.get("/evaluations")
 def get_evaluations(request: Request = None):
-    sync_user_progress_for_request(request)
-    return {
-        "count": len(EVALUATION_HISTORY),
-        "evaluations": EVALUATION_HISTORY,
-    }
+    with _PROGRESS_LOCK:
+        sync_user_progress_for_request(request)
+        evals_copy = list(EVALUATION_HISTORY)
+        return {
+            "count": len(evals_copy),
+            "evaluations": evals_copy,
+        }
 
 
 def _exercise_matches_evaluation(ex: dict[str, Any], payload: EvaluationSubmitRequest) -> bool:
@@ -728,6 +743,11 @@ def _is_valid_completion_rate(value: Any) -> bool:
 @router.post("/evaluate")
 @synchronized_plan
 def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None):
+    with _PROGRESS_LOCK:
+        return _submit_evaluation_locked(payload, request)
+
+
+def _submit_evaluation_locked(payload: EvaluationSubmitRequest, request: Request = None):
     global HAS_WORKED_OUT_TODAY
     request_email = sync_user_progress_for_request(request)
     if payload.session_id == "none":
@@ -1158,11 +1178,12 @@ def get_recovery_heatmap(theme: str = "dark", request: Request = None):
     """SCRUM-26: Returns physiological muscle recovery matrix (48h large / 24h small) and anatomical SVG."""
     from backend.routers.exercises import get_catalog
 
-    sync_user_progress_for_request(request)
     safe_theme = "light" if str(theme).lower() == "light" else "dark"
-    return build_recovery_heatmap(
-        WORKOUT_HISTORY,
-        EVALUATION_HISTORY,
-        catalog=get_catalog(),
-        theme=safe_theme,
-    )
+    with _PROGRESS_LOCK:
+        sync_user_progress_for_request(request)
+        return build_recovery_heatmap(
+            list(WORKOUT_HISTORY),
+            list(EVALUATION_HISTORY),
+            catalog=get_catalog(),
+            theme=safe_theme,
+        )

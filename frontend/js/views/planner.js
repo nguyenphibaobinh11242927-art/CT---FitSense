@@ -2,9 +2,9 @@
  * FitSense Weekly Planner View
  */
 
-import { API } from "../api.js?v=3.0.1";
-import { Toast } from "../components/toast.js?v=3.0.0";
-import { showConfirmModal } from "../components/modal.js";
+import { API } from "../api.js?v=3.0.2";
+import { Toast } from "../components/toast.js?v=3.0.1";
+import { showConfirmModal } from "../components/modal.js?v=3.0.1";
 
 const MUSCLE_LABELS_VI = {
   chest: "Ngực",
@@ -451,7 +451,7 @@ export const PlannerView = {
           const isActive = idx === this.activeDayIndex;
           return `
             <div class="day-tab ${isActive ? 'active' : ''} ${isToday ? 'today' : ''} ${d.is_rest ? 'is-rest' : ''}" data-idx="${idx}">
-              <span class="day-name">${d.day}</span>
+              <span class="day-name">${escapeHtml(d.day)}</span>
               <span class="day-status">${d.is_rest ? 'Nghỉ ngơi' : `${d.exercises?.length || 0} bài tập`}</span>
             </div>
           `;
@@ -463,23 +463,23 @@ export const PlannerView = {
         <div class="day-content-header">
           <div>
             <span style="font-size: 0.8rem; font-weight: 700; color: var(--accent-cyan); text-transform: uppercase;">
-              Buổi tập ${activeDay.day} ${isTodayActive ? '(Hôm nay)' : ''}
+              Buổi tập ${escapeHtml(activeDay.day)} ${isTodayActive ? '(Hôm nay)' : ''}
             </span>
             <div class="day-focus-badge">
-              ${activeDay.focus}
+              ${escapeHtml(activeDay.focus)}
             </div>
           </div>
           ${activeDay.exercises?.some(ex => ex.paused) ? `<span class="badge">⚠️ Có bài tạm ngừng; hãy đổi bài trước khi tập.</span>` : activeDay.is_rest
             ? `<span class="badge badge-beginner" style="font-size: 0.9rem; padding: 0.4rem 0.9rem;">🛌 Nghỉ ngơi hồi phục (Rest Day)</span>`
             : (isTodayActive 
-                ? `<button class="btn btn-emerald btn-sm" id="btn-start-day-workout">🚀 Bắt đầu tập buổi hôm nay (${activeDay.day})</button>`
-                : `<button class="btn btn-primary btn-sm" id="btn-start-day-workout" style="background: linear-gradient(135deg, #0284c7, #0ea5e9); border: none;" title="Tập giáo án ${activeDay.day} thay cho hôm nay, AI sẽ tự động phân bổ lại các ngày còn lại">🔀 Tập buổi ${activeDay.day} thay cho hôm nay</button>`
+                ? `<button class="btn btn-emerald btn-sm" id="btn-start-day-workout">🚀 Bắt đầu tập buổi hôm nay (${escapeHtml(activeDay.day)})</button>`
+                : `<button class="btn btn-primary btn-sm" id="btn-start-day-workout" style="background: linear-gradient(135deg, #0284c7, #0ea5e9); border: none;" title="Tập giáo án ${escapeHtml(activeDay.day)} thay cho hôm nay, AI sẽ tự động phân bổ lại các ngày còn lại">🔀 Tập buổi ${escapeHtml(activeDay.day)} thay cho hôm nay</button>`
               )
           }
         </div>
 
         <div class="ai-reason-box">
-          💡 <b>Cơ sở khoa học / Gợi ý AI:</b> ${activeDay.ai_reason}
+          💡 <b>Cơ sở khoa học / Gợi ý AI:</b> ${escapeHtml(activeDay.ai_reason)}
         </div>
 
         ${dayWarnings.length > 0 ? `
@@ -487,7 +487,7 @@ export const PlannerView = {
             <span>⚠️</span>
             <div>
               <strong>Cảnh báo phục hồi cơ bắp:</strong>
-              <div>${dayWarnings.join(" • ")}</div>
+              <div>${dayWarnings.map((w) => escapeHtml(w)).join(" • ")}</div>
             </div>
           </div>
         ` : ""}
@@ -1192,7 +1192,7 @@ export const PlannerView = {
         });
       });
     } catch (err) {
-      modalBody.innerHTML = `<div style="color: var(--accent-crimson); padding: 1.5rem;">Lỗi tìm bài thay thế: ${err.message}</div>`;
+      modalBody.innerHTML = `<div style="color: var(--accent-crimson); padding: 1.5rem;">Lỗi tìm bài thay thế: ${escapeHtml(err.message)}</div>`;
     }
   },
 };

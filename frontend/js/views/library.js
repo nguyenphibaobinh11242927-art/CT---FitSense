@@ -2,8 +2,17 @@
  * FitSense Exercise Library View (28 Calisthenics Exercises)
  */
 
-import { API } from "../api.js?v=3.0.1";
-import { Toast } from "../components/toast.js?v=3.0.0";
+import { API } from "../api.js?v=3.0.2";
+import { Toast } from "../components/toast.js?v=3.0.1";
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
 
 export const LibraryView = {
   catalog: [],
@@ -43,7 +52,7 @@ export const LibraryView = {
       this.renderContent();
     } catch (err) {
       console.error("Library render error:", err);
-      container.innerHTML = `<div class="fitsense-card" style="color: var(--accent-crimson);">Lỗi tải thư viện bài tập: ${err.message}</div>`;
+      container.innerHTML = `<div class="fitsense-card" style="color: var(--accent-crimson);">Lỗi tải thư viện bài tập: ${escapeHtml(err.message)}</div>`;
     }
   },
 
@@ -219,40 +228,42 @@ export const LibraryView = {
     }
 
     return this.catalog.map((ex) => {
-      const gifSrc = ex.media_gif ? `/${ex.media_gif}?v=2` : null;
+      const gifSrc = ex.media_gif ? `/${encodeURI(ex.media_gif)}?v=2` : null;
+      const safeName = escapeHtml(ex.name);
+      const safeId = escapeHtml(ex.id);
       return `
         <div class="lib-card">
           <div class="lib-card-media">
             ${gifSrc 
-              ? `<img src="${gifSrc}" alt="${ex.name}" loading="lazy" onerror="this.parentElement.innerHTML='<div class=\\'lib-media-placeholder\\'><span>🏋️</span><span>${ex.name}</span></div>'" />`
+              ? `<img class="lib-card-gif" src="${gifSrc}" alt="${safeName}" data-fallback-name="${safeName}" loading="lazy" />`
               : `<div class="lib-media-placeholder"><span>🤸</span><span style="font-size: 0.8rem; font-weight: 600;">Calisthenics</span></div>`
             }
           </div>
 
           <div class="lib-card-body">
             <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 0.3rem;">
-              <h4 class="lib-card-title">${ex.name}</h4>
+              <h4 class="lib-card-title">${safeName}</h4>
               <div style="display: flex; gap: 0.35rem; align-items: center;">
                 ${ex.has_personal_warning ? `<span class="badge badge-advanced" style="font-size: 0.72rem; padding: 0.2rem 0.5rem;">⚠️ Hạn chế</span>` : ""}
                 <span class="badge ${ex.difficulty === 'Advanced' ? 'badge-advanced' : ex.difficulty === 'Intermediate' ? 'badge-intermediate' : 'badge-beginner'}">
-                  ${ex.difficulty}
+                  ${escapeHtml(ex.difficulty)}
                 </span>
               </div>
             </div>
-            <div class="lib-card-sub">${ex.name_en} • ${ex.category}</div>
+            <div class="lib-card-sub">${escapeHtml(ex.name_en)} • ${escapeHtml(ex.category)}</div>
             
-            <p class="lib-card-desc">${ex.description}</p>
+            <p class="lib-card-desc">${escapeHtml(ex.description)}</p>
 
             <div class="ex-card-muscles" style="margin-bottom: 1.25rem;">
-              ${(ex.primary_muscles || []).map((m) => `<span class="muscle-pill" style="border-color: var(--border-glow);">${m}</span>`).join("")}
-              ${(ex.equipment || []).map((eq) => `<span class="muscle-pill">${eq}</span>`).join("")}
+              ${(ex.primary_muscles || []).map((m) => `<span class="muscle-pill" style="border-color: var(--border-glow);">${escapeHtml(m)}</span>`).join("")}
+              ${(ex.equipment || []).map((eq) => `<span class="muscle-pill">${escapeHtml(eq)}</span>`).join("")}
             </div>
 
             <div style="display: flex; gap: 0.6rem; margin-top: auto;">
-              <button class="btn btn-outline btn-sm btn-view-exercise-detail" style="flex: 1;" data-id="${ex.id}">
+              <button class="btn btn-outline btn-sm btn-view-exercise-detail" style="flex: 1;" data-id="${safeId}">
                 📖 Xem kỹ thuật
               </button>
-              <button class="btn btn-primary btn-sm btn-lib-start-hud" data-id="${ex.id}" data-name="${ex.name}">
+              <button class="btn btn-primary btn-sm btn-lib-start-hud" data-id="${safeId}" data-name="${safeName}">
                 ▶️ Tập
               </button>
             </div>
@@ -288,6 +299,21 @@ export const LibraryView = {
     const container = document.getElementById("view-library");
     if (!container) return;
 
+    container.querySelectorAll(".lib-card-gif").forEach((img) => {
+      img.addEventListener("error", () => {
+        const parent = img.parentElement;
+        if (!parent) return;
+        const placeholder = document.createElement("div");
+        placeholder.className = "lib-media-placeholder";
+        const iconSpan = document.createElement("span");
+        iconSpan.textContent = "🏋️";
+        const nameSpan = document.createElement("span");
+        nameSpan.textContent = img.getAttribute("data-fallback-name") || "Calisthenics";
+        placeholder.append(iconSpan, nameSpan);
+        parent.replaceChildren(placeholder);
+      }, { once: true });
+    });
+
     container.querySelectorAll(".btn-view-exercise-detail").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const id = btn.getAttribute("data-id");
@@ -314,22 +340,22 @@ export const LibraryView = {
 
     try {
       const ex = await API.exercises.detail(exerciseId);
-      const gifSrc = ex.media_gif ? `/${ex.media_gif}?v=2` : null;
+      const gifSrc = ex.media_gif ? `/${encodeURI(ex.media_gif)}?v=2` : null;
 
       modalBody.innerHTML = `
         <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 1rem;">
           <div>
-            <h3 style="font-size: 1.4rem; font-weight: 800; color: var(--text-primary);">${ex.name}</h3>
-            <div style="font-size: 0.9rem; color: var(--accent-cyan);">${ex.name_en} • ${ex.category}</div>
+            <h3 style="font-size: 1.4rem; font-weight: 800; color: var(--text-primary);">${escapeHtml(ex.name)}</h3>
+            <div style="font-size: 0.9rem; color: var(--accent-cyan);">${escapeHtml(ex.name_en)} • ${escapeHtml(ex.category)}</div>
           </div>
           <span class="badge ${ex.difficulty === 'Advanced' ? 'badge-advanced' : ex.difficulty === 'Intermediate' ? 'badge-intermediate' : 'badge-beginner'}" style="font-size: 0.85rem; padding: 0.3rem 0.75rem;">
-            ${ex.difficulty}
+            ${escapeHtml(ex.difficulty)}
           </span>
         </div>
 
         ${ex.has_personal_warning ? `
           <div class="ai-reason-box" style="margin-bottom: 1.25rem; border-color: var(--accent-crimson); background: rgba(239, 68, 68, 0.1); color: var(--accent-crimson); font-weight: 600;">
-            ${ex.personal_warning_message}
+            ${escapeHtml(ex.personal_warning_message)}
           </div>
         ` : ""}
 
@@ -346,38 +372,38 @@ export const LibraryView = {
 
         ${gifSrc ? `
           <div style="width: 100%; height: 250px; background: #0b1221; border: 1px solid var(--border-color); border-radius: var(--radius-md); overflow: hidden; margin-bottom: 1.25rem; display: flex; align-items: center; justify-content: center;">
-            <img src="${gifSrc}" alt="${ex.name}" style="max-height: 100%; max-width: 100%; object-fit: contain; display: block;" />
+            <img src="${gifSrc}" alt="${escapeHtml(ex.name)}" style="max-height: 100%; max-width: 100%; object-fit: contain; display: block;" />
           </div>
         ` : ""}
 
         <div style="margin-bottom: 1.25rem;">
           <h5 style="font-weight: 700; font-size: 0.95rem; margin-bottom: 0.3rem; color: var(--text-primary);">Mô tả chuyển động:</h5>
-          <p style="font-size: 0.88rem; color: var(--text-secondary); line-height: 1.5;">${ex.description}</p>
+          <p style="font-size: 0.88rem; color: var(--text-secondary); line-height: 1.5;">${escapeHtml(ex.description)}</p>
         </div>
 
         <div style="margin-bottom: 1.25rem;">
           <h5 style="font-weight: 700; font-size: 0.95rem; margin-bottom: 0.5rem; color: var(--text-primary);">Các bước thực hiện chuẩn:</h5>
           <ol style="padding-left: 1.2rem; font-size: 0.88rem; color: var(--text-secondary); line-height: 1.6;">
-            ${(ex.steps || []).map((step) => `<li style="margin-bottom: 0.3rem;">${step}</li>`).join("")}
+            ${(ex.steps || []).map((step) => `<li style="margin-bottom: 0.3rem;">${escapeHtml(step)}</li>`).join("")}
           </ol>
         </div>
 
         <div style="margin-bottom: 1.25rem;">
           <h5 style="font-weight: 700; font-size: 0.95rem; margin-bottom: 0.5rem; color: var(--accent-amber);">⚠️ Lỗi sai thường gặp:</h5>
           <ul style="padding-left: 1.2rem; font-size: 0.88rem; color: var(--text-secondary); line-height: 1.6;">
-            ${(ex.common_mistakes || []).map((m) => `<li style="margin-bottom: 0.3rem;">${m}</li>`).join("")}
+            ${(ex.common_mistakes || []).map((m) => `<li style="margin-bottom: 0.3rem;">${escapeHtml(m)}</li>`).join("")}
           </ul>
         </div>
 
         <div class="ai-reason-box" style="margin-bottom: 1.5rem;">
-          🛡️ <b>Lưu ý an toàn khớp:</b> ${ex.safety_notes || "Luôn khởi động kỹ và kiểm soát nhịp thở."}
+          🛡️ <b>Lưu ý an toàn khớp:</b> ${escapeHtml(ex.safety_notes || "Luôn khởi động kỹ và kiểm soát nhịp thở.")}
         </div>
 
         ${ex.suggested_alternatives && ex.suggested_alternatives.length > 0 ? `
           <div style="margin-bottom: 1.5rem; padding: 0.85rem; background: var(--surface-card); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle);">
             <h5 style="font-weight: 700; font-size: 0.88rem; margin-bottom: 0.4rem; color: var(--accent-cyan);">🔄 Gợi ý bài tập thay thế an toàn:</h5>
             <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-              ${ex.suggested_alternatives.map((a) => `<span class="muscle-pill btn-alt-click" style="cursor: pointer; border-color: var(--accent-cyan);" data-alt-id="${a.id}">👉 ${a.name} (${a.difficulty})</span>`).join("")}
+              ${ex.suggested_alternatives.map((a) => `<span class="muscle-pill btn-alt-click" style="cursor: pointer; border-color: var(--accent-cyan);" data-alt-id="${escapeHtml(a.id)}">👉 ${escapeHtml(a.name)} (${escapeHtml(a.difficulty)})</span>`).join("")}
             </div>
           </div>
         ` : ""}

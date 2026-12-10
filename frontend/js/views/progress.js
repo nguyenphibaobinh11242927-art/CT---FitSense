@@ -4,8 +4,8 @@
  * Personal Records (PRs), Weekly Volume Chart, and 7-Muscle Heatmap Matrix.
  */
 
-import { API } from "../api.js?v=3.0.1";
-import { Toast } from "../components/toast.js?v=3.0.0";
+import { API } from "../api.js?v=3.0.2";
+import { Toast } from "../components/toast.js?v=3.0.1";
 import {
   cleanupMuscleHeatmapTimer,
   mountMuscleHeatmapSection,

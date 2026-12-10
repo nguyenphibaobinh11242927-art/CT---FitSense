@@ -88,9 +88,9 @@ class TestPlannerEditorUI(unittest.TestCase):
         with open(self.app_js_path, "r", encoding="utf-8") as f:
             app_js = f.read()
 
-        self.assertIn("/css/style.css?v=3.1.3", html)
-        self.assertIn("/js/app.js?v=3.1.4", html)
-        self.assertIn("./views/planner.js?v=3.0.7", app_js)
+        self.assertIn("/css/style.css?v=3.1.4", html)
+        self.assertIn("/js/app.js?v=3.1.5", html)
+        self.assertIn("./views/planner.js?v=3.0.8", app_js)
 
 
 class TestPlannerUpdateDayValidationAPI(unittest.TestCase):

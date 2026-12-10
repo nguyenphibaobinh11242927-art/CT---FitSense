@@ -27,6 +27,8 @@ router = APIRouter(prefix="/api/session", tags=["Workout Session"])
 
 ACTIVE_SESSIONS: dict[str, dict[str, Any]] = {}
 ACTIVE_IDLE_TIMEOUT_SECONDS = 120.0
+_MAX_ACTIVE_SESSIONS = 256
+_FINISHED_SESSION_TTL_SECONDS = 3600.0
 
 MODEL_PATH = Path(__file__).resolve().parents[2] / "models" / "pose_landmarker_lite.task"
 _CACHED_MODEL_B64 = None
@@ -59,8 +61,43 @@ def get_default_exercises():
     return {"exercises": normalized}
 
 
+def _prune_stale_sessions(now: float | None = None) -> None:
+    now = monotonic() if now is None else now
+    expired_ids = [
+        sid for sid, sess in ACTIVE_SESSIONS.items()
+        if sess.get("status") in ("completed", "abandoned")
+        and (now - sess.get("finished_at", sess.get("created_at", now))) > _FINISHED_SESSION_TTL_SECONDS
+    ]
+    for sid in expired_ids:
+        ACTIVE_SESSIONS.pop(sid, None)
+    if len(ACTIVE_SESSIONS) > _MAX_ACTIVE_SESSIONS:
+        finished = [sid for sid, sess in ACTIVE_SESSIONS.items() if sess.get("status") in ("completed", "abandoned")]
+        for sid in finished:
+            if len(ACTIVE_SESSIONS) <= _MAX_ACTIVE_SESSIONS:
+                break
+            ACTIVE_SESSIONS.pop(sid, None)
+    while len(ACTIVE_SESSIONS) > _MAX_ACTIVE_SESSIONS:
+        oldest_sid = next(iter(ACTIVE_SESSIONS))
+        ACTIVE_SESSIONS.pop(oldest_sid, None)
+
+
+def _require_session_access(session: dict, request: Request | None) -> None:
+    owner_email = session.get("owner_email")
+    if not owner_email or request is None:
+        return
+    from backend.routers.auth import resolve_request_user_email
+
+    caller = resolve_request_user_email(request)
+    if caller != owner_email:
+        raise HTTPException(status_code=403, detail="Không có quyền truy cập phiên tập này.")
+
+
 @router.post("/start")
-def start_session(payload: SessionStartRequest):
+def start_session(payload: SessionStartRequest, request: Request = None):
+    from backend.routers.auth import resolve_request_user_email
+
+    owner_email = resolve_request_user_email(request)
+    _prune_stale_sessions()
     catalog = get_catalog()
     exercise = next((ex for ex in catalog if ex["id"] == payload.exercise_id), None) or resolve_exercise(
         payload.exercise_id, catalog
@@ -81,6 +118,8 @@ def start_session(payload: SessionStartRequest):
     planned_targets[exercise_index] = payload.target_reps * total_sets
     session = ACTIVE_SESSIONS[session_id] = {
         "session_id": session_id,
+        "owner_email": owner_email,
+        "created_at": monotonic(),
         "exercise_id": payload.exercise_id,
         "exercise_name": ex_name,
         "exercise_list": list(payload.exercise_list or []),
@@ -200,15 +239,17 @@ def _open_set(session: dict) -> None:
 
 
 @router.get("/summary/{session_id}")
-def session_summary(session_id: str):
+def session_summary(session_id: str, request: Request = None):
     session = _session(session_id)
+    _require_session_access(session, request)
     with session["lock"]:
         return _summary(session)
 
 
 @router.post("/pause")
-def set_session_pause(payload: SessionPauseRequest):
+def set_session_pause(payload: SessionPauseRequest, request: Request = None):
     session = _session(payload.session_id)
+    _require_session_access(session, request)
     with session["lock"]:
         _require_open(session)
         if session["user_paused"] != payload.paused:
@@ -221,8 +262,9 @@ def set_session_pause(payload: SessionPauseRequest):
 
 
 @router.post("/activity")
-def record_manual_activity(payload: SessionActivityRequest):
+def record_manual_activity(payload: SessionActivityRequest, request: Request = None):
     session = _session(payload.session_id)
+    _require_session_access(session, request)
     with session["lock"]:
         _require_open(session)
         if payload.resting is True:
@@ -235,10 +277,11 @@ def record_manual_activity(payload: SessionActivityRequest):
 
 
 @router.post("/switch-exercise")
-def switch_session_exercise(payload: SessionSwitchExerciseRequest):
+def switch_session_exercise(payload: SessionSwitchExerciseRequest, request: Request = None):
     if payload.current_set > payload.total_sets:
         raise HTTPException(status_code=422, detail="Hiệp tập không hợp lệ.")
     session = _session(payload.session_id)
+    _require_session_access(session, request)
     catalog = get_catalog()
     exercise = next((ex for ex in catalog if ex["id"] == payload.exercise_id), None) or resolve_exercise(
         payload.exercise_id, catalog
@@ -261,8 +304,9 @@ def switch_session_exercise(payload: SessionSwitchExerciseRequest):
 
 
 @router.post("/fsm-rep")
-def process_frame_angle(payload: FSMRepRequest):
+def process_frame_angle(payload: FSMRepRequest, request: Request = None):
     session = _session(payload.session_id)
+    _require_session_access(session, request)
     with session["lock"]:
         _require_open(session)
         if session["mode"] != "ai" or session["user_paused"]:
@@ -453,8 +497,9 @@ def _build_session_exercises(
 def finish_session(payload: SessionFinishRequest, request: Request = None):
     from backend.routers.progress import record_workout, sync_user_progress_for_request
 
-    email = sync_user_progress_for_request(request)
     session = _session(payload.session_id)
+    _require_session_access(session, request)
+    email = sync_user_progress_for_request(request)
     with session["lock"]:
         if "result" in session:
             return session["result"]
@@ -488,6 +533,7 @@ def finish_session(payload: SessionFinishRequest, request: Request = None):
             email=email,
         )
         session["status"] = payload.outcome
+        session["finished_at"] = monotonic()
         session["result"] = {
             "success": True, "calories_burned": est_calories, "record": record,
             "message": "Đã lưu buổi tập bỏ dở." if payload.outcome == "abandoned" else f"Đã ghi nhận {reps} reps!",

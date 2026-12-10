@@ -13,11 +13,17 @@ from backend.schemas import (
     PlanUploadRequest,
     StartDayWorkoutRequest,
 )
-from backend.routers.auth import resolve_authenticated_session
+from backend.routers.auth import resolve_request_user_email
 from backend import weekly_action_storage as action_storage
 from backend.routers.exercises import get_catalog
 from src.profile import load_profile
-from src.planner_generation import DEFAULT_DAYS, generate_ai_schedule, planner_profile_filters, profile_goal_id
+from src.planner_generation import (
+    DEFAULT_DAYS,
+    extract_supported_profile_filters,
+    generate_ai_schedule,
+    planner_profile_filters,
+    profile_goal_id,
+)
 from src.school_ai import FitAIServiceError, complete_with_school_ai
 from src.adaptive_weekly_plan import DAYS, generate_next_week_schedule, recovery_warnings, start_actual_workout
 from src.exercise_library import EQUIPMENT, MUSCLES, compatible_replacements, resolve_exercise
@@ -133,28 +139,28 @@ DEFAULT_WEEKLY_SCHEDULE = [
         "ai_reason": "Cân bằng cơ đối kháng thân trên, cải thiện tư thế đứng thẳng chống gù lưng.",
         "exercises": [
             {
-                "id": "inverted_row",
-                "name": "Inverted Rows (Hít xà nghiêng)",
+                "id": "standing_w_raise",
+                "name": "Đưa tay chữ W đứng (Standing W Raise)",
                 "sets": 3,
-                "reps": "10",
+                "reps": "12",
                 "rest_sec": 60,
-                "primary_muscle": "Lưng & Xô",
+                "primary_muscle": "Lưng / xô, Vai",
                 "secondary_muscle": "Tay trước",
-                "equipment": "Xà đơn / Khăn",
-                "difficulty": "Intermediate",
-                "substitute": "Band Pull-Apart",
+                "equipment": "Bodyweight",
+                "difficulty": "Beginner",
+                "substitute": "Superman giữ tĩnh",
             },
             {
-                "id": "lat_band_pulldown",
-                "name": "Dây kháng lực kéo xô (Lat Band Pulldown)",
+                "id": "superman",
+                "name": "Superman giữ tĩnh (Superman Hold)",
                 "sets": 3,
                 "reps": "15",
                 "rest_sec": 45,
-                "primary_muscle": "Lưng & Xô",
-                "secondary_muscle": "Vai sau",
-                "equipment": "Dây kháng lực",
+                "primary_muscle": "Lưng / xô",
+                "secondary_muscle": "Mông, Đùi sau",
+                "equipment": "Thảm",
                 "difficulty": "Beginner",
-                "substitute": "Superman Hold",
+                "substitute": "Bird Dog",
             },
         ],
     },
@@ -178,16 +184,16 @@ DEFAULT_WEEKLY_SCHEDULE = [
                 "substitute": "Step Jacks",
             },
             {
-                "id": "mountain_climber",
-                "name": "Mountain Climbers (Leo núi trên thảm)",
+                "id": "plank_shoulder_tap",
+                "name": "Plank chạm vai (Plank Shoulder Tap)",
                 "sets": 3,
                 "reps": "20",
                 "rest_sec": 45,
-                "primary_muscle": "Bụng & Core",
-                "secondary_muscle": "Vai",
+                "primary_muscle": "Bụng / core",
+                "secondary_muscle": "Vai, Tay sau",
                 "equipment": "Thảm",
                 "difficulty": "Intermediate",
-                "substitute": "Plank Shoulder Tap",
+                "substitute": "Dead Bug",
             },
         ],
     },
@@ -228,17 +234,27 @@ def get_user_schedule(email: str) -> list[dict[str, Any]]:
             USER_SCHEDULES[email] = stored
         elif email not in USER_SCHEDULES:
             USER_SCHEDULES[email] = deepcopy(DEFAULT_WEEKLY_SCHEDULE)
+        if email != "guest" and email not in USER_WEEK_NUMBERS:
+            stored_week = action_storage.read_week_number(email)
+            if stored_week is not None:
+                USER_WEEK_NUMBERS[email] = stored_week
     _LOADED_PLAN_WEEKS[email] = week
     return USER_SCHEDULES[email]
 
 
 def _sync_action_plan(email, schedule):
-    if email != "guest" and action_storage.plan_path(email).exists():
-        try:
+    if not email or email == "guest":
+        return
+    try:
+        action_storage.validate_schedule(schedule)
+    except ValueError:
+        return
+    try:
+        if action_storage.plan_path(email).exists():
             action_storage.read_plan(email)
-            action_storage.save_plan(email, schedule)
-        except (OSError, ValueError) as exc:
-            raise HTTPException(500, "Không thể lưu lịch tuần.") from exc
+        action_storage.save_plan(email, schedule)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(500, "Không thể lưu lịch tuần.") from exc
 
 
 def _catalog_exercise(exercise: dict, catalog: list[dict]) -> dict | None:
@@ -254,7 +270,7 @@ def _add_catalog_ids(day: dict, catalog: list[dict]) -> None:
 
 @router.get("/week")
 def get_week(request: Request):
-    email = resolve_authenticated_session(request)[0] or "guest"
+    email = resolve_request_user_email(request) or "guest"
     schedule = deepcopy(get_user_schedule(email))
     
     today_weekday_idx = datetime.now().weekday()
@@ -266,13 +282,14 @@ def get_week(request: Request):
     for day in schedule:
         _add_catalog_ids(day, catalog)
     today_date = date.today()
-    from backend.routers.progress import WORKOUT_HISTORY, ensure_user_progress_loaded
+    from backend.routers import progress
 
-    ensure_user_progress_loaded(email)
-    
+    with progress._PROGRESS_LOCK:
+        progress.ensure_user_progress_loaded(email)
+        history_snap = list(progress.WORKOUT_HISTORY)
     for day_data in schedule:
         day_name = day_data["day"]
-        day_warns = recovery_warnings(day_data, today_date, WORKOUT_HISTORY, schedule)
+        day_warns = recovery_warnings(day_data, today_date, history_snap, schedule)
         if day_warns:
             warnings_by_day[day_name] = day_warns
 
@@ -287,7 +304,7 @@ def get_week(request: Request):
 
 @router.post("/generate")
 def generate_schedule(payload: PlanGenerationRequest, request: Request):
-    email = resolve_authenticated_session(request)[0] or "guest"
+    email = resolve_request_user_email(request) or "guest"
     profile = (load_profile(email) if email != "guest" else None) or {
         "goal": "Sức bền",
         "fitness_level": "Beginner (Người mới bắt đầu)",
@@ -330,7 +347,7 @@ def generate_schedule(payload: PlanGenerationRequest, request: Request):
 @router.post("/swap")
 @action_storage.synchronized_plan
 def swap_exercise(payload: ExerciseSwapRequest, request: Request):
-    email = resolve_authenticated_session(request)[0] or "guest"
+    email = resolve_request_user_email(request) or "guest"
     schedule = deepcopy(get_user_schedule(email))
     catalog = get_catalog()
     
@@ -353,8 +370,9 @@ def swap_exercise(payload: ExerciseSwapRequest, request: Request):
     profile = (load_profile(email) if email != "guest" else None) or {}
     try:
         equipment, injuries = planner_profile_filters(profile)
-    except WorkoutPlanError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except WorkoutPlanError:
+        avail, injuries = extract_supported_profile_filters(profile)
+        equipment = avail or set()
     if (new_ex["id"] == payload.current_exercise_id or injuries.intersection(new_ex["avoid_if"])
             or not equipment.issuperset(new_ex["equipment"])):
         raise HTTPException(status_code=422, detail="Bài thay thế không phù hợp với giới hạn hoặc dụng cụ hiện có.")
@@ -393,11 +411,13 @@ def swap_exercise(payload: ExerciseSwapRequest, request: Request):
 @router.post("/reset")
 @action_storage.synchronized_plan
 def reset_schedule(request: Request):
-    email = resolve_authenticated_session(request)[0] or "guest"
+    email = resolve_request_user_email(request) or "guest"
     default_plan = deepcopy(DEFAULT_WEEKLY_SCHEDULE)
     _sync_action_plan(email, default_plan)
     USER_SCHEDULES[email] = default_plan
     USER_WEEK_NUMBERS[email] = 1
+    if email != "guest":
+        action_storage.save_week_number(email, 1)
     from backend.routers.progress import clear_auto_applied_baselines
     clear_auto_applied_baselines(email)
     return {
@@ -412,7 +432,7 @@ def reset_schedule(request: Request):
 @action_storage.synchronized_plan
 def advance_to_next_week(request: Request):
     """Advance user's weekly schedule to the next week (Split Rotation & Conflict Prevention)."""
-    email = resolve_authenticated_session(request)[0] or "guest"
+    email = resolve_request_user_email(request) or "guest"
     current_week = USER_WEEK_NUMBERS.get(email, 1)
     next_week_num = current_week + 1
     current_schedule = get_user_schedule(email)
@@ -420,6 +440,8 @@ def advance_to_next_week(request: Request):
     _sync_action_plan(email, new_schedule)
     USER_SCHEDULES[email] = new_schedule
     USER_WEEK_NUMBERS[email] = next_week_num
+    if email != "guest":
+        action_storage.save_week_number(email, next_week_num)
     from backend.routers.progress import clear_auto_applied_baselines
     clear_auto_applied_baselines(email)
     return {
@@ -444,7 +466,7 @@ def get_sample_template():
 @action_storage.synchronized_plan
 def upload_custom_plan(payload: PlanUploadRequest, request: Request):
     """Uploads and validates custom plan file (.json or .csv)."""
-    email = resolve_authenticated_session(request)[0] or "guest"
+    email = resolve_request_user_email(request) or "guest"
     try:
         parsed = parse_uploaded_plan(payload.content.encode("utf-8"), payload.filename)
         if not parsed:
@@ -540,7 +562,7 @@ def _validate_manual_exercise(ex: dict[str, Any]) -> dict[str, Any]:
 @action_storage.synchronized_plan
 def update_single_day(payload: DayUpdateRequest, request: Request):
     """Updates focus, rest status, and exercises for a specific day."""
-    email = resolve_authenticated_session(request)[0] or "guest"
+    email = resolve_request_user_email(request) or "guest"
     schedule = deepcopy(get_user_schedule(email))
     
     target_idx = None
@@ -580,8 +602,9 @@ def update_single_day(payload: DayUpdateRequest, request: Request):
                     ex["id"] = "custom"
             cleaned_exercises.append(ex)
         
+    canonical_day = schedule[target_idx]["day"]
     schedule[target_idx] = {
-        "day": payload.day,
+        "day": canonical_day,
         "focus": payload.focus or ("Nghỉ ngơi phục hồi" if payload.is_rest else "Buổi tập tùy chỉnh"),
         "is_rest": payload.is_rest,
         "ai_reason": "Chỉnh sửa thủ công bởi người dùng.",
@@ -603,17 +626,19 @@ def update_single_day(payload: DayUpdateRequest, request: Request):
 @router.get("/check-recovery/{day}")
 def check_day_recovery(day: str, request: Request):
     """Checks recovery warnings for a specific day."""
-    email = resolve_authenticated_session(request)[0] or "guest"
+    email = resolve_request_user_email(request) or "guest"
     schedule = get_user_schedule(email)
-    from backend.routers.progress import WORKOUT_HISTORY, ensure_user_progress_loaded
+    from backend.routers import progress
 
-    ensure_user_progress_loaded(email)
-    
+    with progress._PROGRESS_LOCK:
+        progress.ensure_user_progress_loaded(email)
+        history_snap = list(progress.WORKOUT_HISTORY)
+
     day_data = next((d for d in schedule if d["day"].lower() == day.lower()), None)
     if not day_data:
         return {"has_warnings": False, "warnings": []}
-        
-    warns = recovery_warnings(day_data, date.today(), WORKOUT_HISTORY, schedule)
+
+    warns = recovery_warnings(day_data, date.today(), history_snap, schedule)
     return {
         "has_warnings": len(warns) > 0,
         "warnings": warns,
@@ -625,19 +650,7 @@ def check_day_recovery(day: str, request: Request):
 @action_storage.synchronized_plan
 def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
     """Realigns user's active weekly plan by replacing any exercises that conflict with new physical limitations."""
-    restrictions = profile_data.get("restrictions", [])
-    limits: set[str] = set()
-    for r in restrictions:
-        rl = r.lower()
-        if "gối" in rl or "knee" in rl:
-            limits.add("knee")
-        if "cổ tay" in rl or "tay" in rl or "wrist" in rl:
-            limits.add("wrist")
-        if "lưng" in rl or "cột sống" in rl or "back" in rl:
-            limits.add("lower_back")
-        if "vai" in rl or "shoulder" in rl:
-            limits.add("shoulder")
-            
+    _, limits = extract_supported_profile_filters(profile_data)
     if not limits:
         return []
         
@@ -699,7 +712,7 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
 @action_storage.synchronized_plan
 def start_day_workout(payload: StartDayWorkoutRequest, request: Request):
     """Starts a workout day, copying it to today and AI-rescheduling remaining days if out-of-order."""
-    email = resolve_authenticated_session(request)[0] or "guest"
+    email = resolve_request_user_email(request) or "guest"
     schedule = get_user_schedule(email)
     today = date.today()
     today_name = DAYS[today.weekday()]
