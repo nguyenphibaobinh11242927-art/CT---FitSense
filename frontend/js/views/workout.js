@@ -9,6 +9,15 @@ import { createVoiceCoach } from "/assets/webcam/voice_coach.mjs?v=voice-feedbac
 import { createCameraPositionMonitor, POSITION_MESSAGES } from "../camera_position.mjs?v=3.0.1";
 import { createVoiceCommands } from "../voice_commands.mjs?v=3.0.2";
 
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 // Helper: Calculate joint angle in degrees from three 2D/3D points [0, 180]
 function angleAt(a, b, c) {
   if (!a || !b || !c) return null;
@@ -145,7 +154,7 @@ async function loadModelBuffer() {
 
 async function createWorkerDetector(modelBytes) {
   const worker = new Worker(
-    new URL("../workers/pose_landmarker.worker.js?v=3.0.2", import.meta.url),
+    new URL("../workers/pose_landmarker.worker.js?v=3.0.3", import.meta.url),
     { type: "module", name: "fitsense-pose-landmarker" }
   );
   const modelBuffer = modelBytes.slice().buffer;
@@ -275,6 +284,7 @@ export const WorkoutView = {
   sessionClosing: false,
   frameId: 0,
   manualSetReps: new Map(),
+  manualBulkEntries: new Map(),
   exerciseId: "squat",
   exerciseName: "Bodyweight Squat",
   targetReps: 12,
@@ -584,27 +594,17 @@ export const WorkoutView = {
     await yieldRenderFrame();
     stage.insertAdjacentHTML("beforeend", `
       <div class="manual-mode-panel" id="manual-panel">
-        <div class="manual-icon">📝</div>
-        <h3 class="manual-title">Chế độ Không dùng Camera</h3>
-        <div class="manual-meta-row">
-          <span class="badge badge-primary" id="manual-set-badge">Hiệp ${this.currentSet}/${this.totalSets}</span>
-          <span class="manual-meta-ex-name" id="manual-ex-name-label">${this.exerciseName}</span>
+        <div class="manual-header">
+          <div class="manual-icon">📝</div>
+          <h3 class="manual-title">Chế độ Không dùng Camera</h3>
+          <p class="manual-bulk-subtitle">Nhập số hiệp và số reps cho các bài trong buổi tập rồi bấm Hoàn thành.</p>
         </div>
-        <div class="manual-card-box">
-          <div class="manual-reps-label">SỐ REPS HIỆP NÀY</div>
-          <div id="manual-rep-counter">0</div>
-          <div id="manual-target-label">Mục tiêu: ${this.targetReps} reps</div>
-        </div>
-        <div class="manual-rep-buttons-row">
-          <button class="btn btn-outline manual-rep-btn" id="btn-manual-rep-minus">➖ 1 Rep</button>
-          <button class="btn btn-primary manual-rep-btn" id="btn-manual-rep-plus1">➕ 1 Rep</button>
-          <button class="btn btn-primary manual-rep-btn" id="btn-manual-rep-plus5" style="background: var(--accent-emerald); border-color: var(--accent-emerald);">➕ 5 Reps</button>
-          <button class="btn btn-outline manual-rep-btn" id="btn-manual-rep-reset">🔄 Reset</button>
-        </div>
+        <div class="manual-bulk-list" id="manual-bulk-list"></div>
+        <div class="manual-bulk-summary" id="manual-bulk-summary"></div>
         <div class="manual-actions-row">
-          <button class="btn btn-emerald manual-action-btn" id="btn-manual-finish-set">✅ Hoàn thành hiệp</button>
           <button class="btn btn-outline manual-action-btn" id="btn-manual-trigger-rest">⏱️ Bật nghỉ (${this.restDurationSec}s)</button>
-          <button class="btn btn-outline manual-action-btn" id="btn-manual-finish-workout">🏁 Kết thúc buổi tập</button>
+          <button class="btn btn-emerald manual-action-btn" id="btn-manual-finish-workout">🏁 Hoàn thành buổi tập</button>
+          <button class="btn btn-outline manual-action-btn" id="btn-manual-abandon-workout">Bỏ dở buổi tập</button>
         </div>
       </div>
     `);
@@ -685,6 +685,7 @@ export const WorkoutView = {
 
     this.bindEvents();
     this.renderUpNextListUI();
+    this.renderManualBulkList();
   },
 
   bindEvents() {
@@ -698,7 +699,7 @@ export const WorkoutView = {
 
     // Camera buttons
     const handleCameraClick = () => {
-      if (this.videoSourceType === "camera") {
+      if (this.videoSourceType !== "none") {
         this.stopVideoSource();
       } else {
         this.startCamera();
@@ -749,16 +750,11 @@ export const WorkoutView = {
     // Mode Switcher (AI Vision vs Manual Mode)
     const btnCameraMode = container.querySelector("#btn-mode-camera");
     const btnManualMode = container.querySelector("#btn-mode-manual");
+    const viewportGrid = container.querySelector(".hud-viewport-grid");
     const manualPanel = container.querySelector("#manual-panel");
     const coachBanner = container.querySelector("#hud-coach-banner");
     const topOverlay = container.querySelector("#hud-overlay-top");
     const techMetrics = container.querySelector("#hud-tech-metrics");
-    const manualCounter = container.querySelector("#manual-rep-counter");
-
-    const updateManualDisplay = () => {
-      if (manualCounter) manualCounter.textContent = this.repCount;
-      this.updateHUDDisplay(null, this.currentState, 0, null);
-    };
 
     const standbyOverlay = container.querySelector("#stage-standby");
 
@@ -766,6 +762,7 @@ export const WorkoutView = {
       if (!await this.selectWorkoutMode("ai")) return;
       btnCameraMode.classList.add("active");
       btnManualMode?.classList.remove("active");
+      viewportGrid?.classList.remove("is-manual-mode");
       if (manualPanel) manualPanel.style.display = "none";
 
       if (this.isCameraRunning || this.videoSourceType === "file") {
@@ -791,6 +788,7 @@ export const WorkoutView = {
       if (!await this.selectWorkoutMode("manual")) return;
       btnManualMode.classList.add("active");
       btnCameraMode?.classList.remove("active");
+      viewportGrid?.classList.add("is-manual-mode");
       this.positionMonitor?.reset();
 
       // Strictly isolate manual mode: show manual panel, hide all camera HUDs
@@ -803,23 +801,18 @@ export const WorkoutView = {
       if (topOverlay) topOverlay.style.display = "none";
       if (techMetrics) techMetrics.style.display = "none";
 
-      updateManualDisplay();
+      this.renderManualBulkList();
+      this.syncManualBulkToSetReps();
       this.updateSetsDisplay();
       if (!this.isWorkingOut) void this.startWorkout();
     });
 
-    for (const [name, delta] of [["plus1", 1], ["plus5", 5], ["minus", -1], ["reset", null]]) {
-      container.querySelector(`#btn-manual-rep-${name}`)?.addEventListener("click", () => {
-        if (!this.changeManualReps(delta)) return;
-        updateManualDisplay();
-        if (delta > 0 && this.repCount >= this.targetReps) {
-          Toast.success(`Đạt chỉ tiêu hiệp ${this.currentSet}/${this.totalSets}! Bấm "Hoàn thành hiệp" để tiếp tục.`);
-        }
-      });
-    }
-
     container.querySelector("#btn-manual-finish-workout")?.addEventListener("click", () => {
       this.finishWorkout();
+    });
+
+    container.querySelector("#btn-manual-abandon-workout")?.addEventListener("click", () => {
+      this.finishWorkout("abandoned");
     });
 
     // SCRUM-19: Finish Set & Rest Timer Actions
@@ -829,10 +822,6 @@ export const WorkoutView = {
 
     container.querySelector("#btn-sidebar-trigger-rest")?.addEventListener("click", () => {
       void this.runWorkoutAction("rest");
-    });
-
-    container.querySelector("#btn-manual-finish-set")?.addEventListener("click", () => {
-      this.completeCurrentSet();
     });
 
     container.querySelector("#btn-manual-trigger-rest")?.addEventListener("click", () => {
@@ -888,6 +877,7 @@ export const WorkoutView = {
     this.sessionClosed = this.sessionClosing = false;
     this.frameId = 0;
     this.manualSetReps = new Map();
+    this.manualBulkEntries = new Map();
     this.exerciseId = exerciseId || "squat";
     this.exerciseName = exerciseName || "Bodyweight Squat";
     this.targetReps = targetReps || 12;
@@ -1002,7 +992,7 @@ export const WorkoutView = {
     const fields = [
       "sessionId", "exerciseId", "exerciseName", "exerciseList", "currentExerciseIdx", "currentSet",
       "totalSets", "targetReps", "holdSeconds", "restSeconds", "restDurationSec", "restRemainingSec",
-      "isResting", "restNextInfo", "restSoundPlayed", "onRestFinishCallback", "repCount", "manualSetReps", "frameId",
+      "isResting", "restNextInfo", "restSoundPlayed", "onRestFinishCallback", "repCount", "manualSetReps", "manualBulkEntries", "frameId",
       "sessionStartTime", "activeDurationMs", "activeSpanStartTime", "sessionClosed",
     ];
     const previous = Object.fromEntries(fields.map(field => [field, this[field]]));
@@ -1029,6 +1019,7 @@ export const WorkoutView = {
       this.activeSpanStartTime = null;
       this.sessionClosed = false;
       this.manualSetReps = new Map();
+      this.manualBulkEntries = new Map();
     }
     this.modeSessions.set(this.workoutMode, previous);
     this.workoutMode = mode;
@@ -1048,6 +1039,187 @@ export const WorkoutView = {
     this.repCount = delta === null ? 0 : Math.max(0, this.repCount + delta);
     this.manualSetReps.set(this.manualSetKey(), this.repCount);
     if (delta > 0) this.playVoiceEvent({kind: "rep", count: this.repCount});
+    return true;
+  },
+
+  getManualExerciseDefaults(ex) {
+    return {
+      sets: Math.max(1, Math.min(10, parseInt(ex?.sets, 10) || 3)),
+      reps: Math.max(1, Math.min(300, parseInt(ex?.reps, 10) || this.targetReps || 12)),
+    };
+  },
+
+  getManualExercisesForBulk() {
+    if (Array.isArray(this.exerciseList) && this.exerciseList.length > 0) {
+      return this.exerciseList;
+    }
+    return [{
+      id: this.exerciseId,
+      name: this.exerciseName,
+      sets: this.totalSets,
+      reps: this.targetReps,
+      primary_muscle: "",
+    }];
+  },
+
+  renderManualBulkList() {
+    if (typeof document === "undefined") return;
+    const listEl = document.getElementById("manual-bulk-list");
+    if (!listEl) return;
+
+    const exercises = this.getManualExercisesForBulk();
+    listEl.innerHTML = exercises.map((ex, idx) => {
+      const defaults = this.getManualExerciseDefaults(ex);
+      if (!this.manualBulkEntries.has(idx)) {
+        this.manualBulkEntries.set(idx, { ...defaults });
+      }
+      const entry = this.manualBulkEntries.get(idx);
+      const rowTotal = (Number(entry.sets) || 0) * (Number(entry.reps) || 0);
+      return `
+        <div class="manual-bulk-row" data-ex-idx="${idx}">
+          <div class="manual-bulk-info">
+            <div class="manual-bulk-name">${idx + 1}. ${escapeHtml(ex.name || "Bài tập")}</div>
+            <div class="manual-bulk-target">Mục tiêu: ${defaults.sets} hiệp × ${defaults.reps}</div>
+          </div>
+          <div class="manual-bulk-inputs">
+            <label class="manual-bulk-field">
+              <span>Hiệp</span>
+              <input type="number" inputmode="numeric" class="manual-bulk-input manual-bulk-sets" data-ex-idx="${idx}" min="0" max="10" value="${escapeHtml(entry.sets)}" />
+            </label>
+            <span class="manual-bulk-sep">×</span>
+            <label class="manual-bulk-field">
+              <span>Reps</span>
+              <input type="number" inputmode="numeric" class="manual-bulk-input manual-bulk-reps" data-ex-idx="${idx}" min="0" max="300" value="${escapeHtml(entry.reps)}" />
+            </label>
+            <span class="manual-bulk-row-total" data-total-idx="${idx}">= ${rowTotal} reps</span>
+          </div>
+        </div>
+      `;
+    }).join("");
+
+    listEl.querySelectorAll(".manual-bulk-row").forEach((row) => {
+      const idx = Number(row.getAttribute("data-ex-idx"));
+      const setsInput = row.querySelector(".manual-bulk-sets");
+      const repsInput = row.querySelector(".manual-bulk-reps");
+      const totalEl = row.querySelector(".manual-bulk-row-total");
+
+      const onInputChange = (inputEl) => {
+        inputEl.classList.remove("is-invalid");
+        const sVal = Math.max(0, parseInt(setsInput?.value, 10) || 0);
+        const rVal = Math.max(0, parseInt(repsInput?.value, 10) || 0);
+        this.manualBulkEntries.set(idx, { sets: sVal, reps: rVal });
+        if (totalEl) totalEl.textContent = `= ${sVal * rVal} reps`;
+        this.syncManualBulkToSetReps();
+      };
+
+      setsInput?.addEventListener("input", () => onInputChange(setsInput));
+      repsInput?.addEventListener("input", () => onInputChange(repsInput));
+    });
+
+    this.syncManualBulkToSetReps();
+  },
+
+  syncManualBulkToSetReps() {
+    const exercises = this.getManualExercisesForBulk();
+    const nextMap = new Map();
+    let activeExCount = 0;
+    let totalSetsDone = 0;
+    let totalRepsDone = 0;
+
+    exercises.forEach((ex, idx) => {
+      const entry = this.manualBulkEntries.get(idx) || this.getManualExerciseDefaults(ex);
+      const sets = Math.max(0, parseInt(entry.sets, 10) || 0);
+      const reps = Math.max(0, parseInt(entry.reps, 10) || 0);
+      if (sets > 0 && reps > 0) {
+        activeExCount++;
+        totalSetsDone += sets;
+        totalRepsDone += sets * reps;
+        const exId = ex?.id || this.exerciseId;
+        for (let s = 1; s <= sets; s++) {
+          nextMap.set(JSON.stringify([idx, exId, s]), reps);
+        }
+      }
+    });
+
+    this.manualSetReps = nextMap;
+
+    if (typeof document !== "undefined") {
+      const summaryEl = document.getElementById("manual-bulk-summary");
+      if (summaryEl) {
+        summaryEl.innerHTML = `Tổng buổi tập: <b>${activeExCount} bài</b> · <b>${totalSetsDone} hiệp</b> · <b>${totalRepsDone} reps</b>`;
+      }
+    }
+
+    if (this.workoutMode === "manual") {
+      const curEntry = this.manualBulkEntries.get(this.currentExerciseIdx);
+      const curTotal = curEntry ? Math.max(0, (parseInt(curEntry.sets, 10) || 0) * (parseInt(curEntry.reps, 10) || 0)) : 0;
+      this.repCount = curTotal;
+      if (typeof document !== "undefined") {
+        const countEl = document.getElementById("hud-rep-count");
+        if (countEl) countEl.textContent = totalRepsDone;
+        const circleLabel = document.querySelector(".rep-label");
+        const targetTotal = exercises.reduce((sum, ex) => {
+          const d = this.getManualExerciseDefaults(ex);
+          return sum + d.sets * d.reps;
+        }, 0);
+        if (circleLabel) circleLabel.textContent = `/ ${Math.max(1, targetTotal)} REPS`;
+        const circle = document.getElementById("rep-progress-circle");
+        if (circle) {
+          const pct = Math.min(1, totalRepsDone / Math.max(1, targetTotal));
+          circle.style.strokeDashoffset = `${440 - 440 * pct}`;
+        }
+      }
+    }
+  },
+
+  validateManualBulkInputs() {
+    const listEl = typeof document !== "undefined" ? document.getElementById("manual-bulk-list") : null;
+    if (!listEl) return true;
+
+    listEl.querySelectorAll(".is-invalid").forEach((el) => el.classList.remove("is-invalid"));
+
+    const exercises = this.getManualExercisesForBulk();
+    const rows = Array.from(listEl.querySelectorAll(".manual-bulk-row"));
+    let totalRepsAll = 0;
+
+    for (const row of rows) {
+      const idx = Number(row.getAttribute("data-ex-idx"));
+      const exName = exercises[idx]?.name || "Bài tập";
+      const setsInput = row.querySelector(".manual-bulk-sets");
+      const repsInput = row.querySelector(".manual-bulk-reps");
+      const setsRaw = String(setsInput?.value ?? "").trim();
+      const repsRaw = String(repsInput?.value ?? "").trim();
+
+      if (!/^\d+$/.test(setsRaw) || Number(setsRaw) > 10) {
+        setsInput?.classList.add("is-invalid");
+        setsInput?.focus();
+        setsInput?.scrollIntoView({ block: "nearest" });
+        Toast.error(`Bài "${exName}": Số hiệp phải là số nguyên từ 0 đến 10.`);
+        return false;
+      }
+      if (!/^\d+$/.test(repsRaw) || Number(repsRaw) > 300) {
+        repsInput?.classList.add("is-invalid");
+        repsInput?.focus();
+        repsInput?.scrollIntoView({ block: "nearest" });
+        Toast.error(`Bài "${exName}": Số reps mỗi hiệp phải là số nguyên từ 0 đến 300.`);
+        return false;
+      }
+
+      const sets = Number(setsRaw);
+      const reps = Number(repsRaw);
+      this.manualBulkEntries.set(idx, { sets, reps });
+      totalRepsAll += sets * reps;
+    }
+
+    if (totalRepsAll <= 0) {
+      const firstSets = listEl.querySelector(".manual-bulk-sets");
+      firstSets?.classList.add("is-invalid");
+      firstSets?.focus();
+      Toast.error("Vui lòng nhập ít nhất 1 hiệp và 1 rep trước khi hoàn thành buổi tập.");
+      return false;
+    }
+
+    this.syncManualBulkToSetReps();
     return true;
   },
 
@@ -1286,6 +1458,7 @@ export const WorkoutView = {
 
     this.updateSetsDisplay();
     this.renderUpNextListUI();
+    this.renderManualBulkList();
 
     Toast.success(`🎯 Chuyển sang bài: ${this.exerciseName}!`);
     this.speak(`Bắt đầu bài tập ${this.exerciseName}. Mục tiêu ${this.targetReps} lần.`);
@@ -1312,6 +1485,7 @@ export const WorkoutView = {
 
     this.updateSetsDisplay();
     this.renderUpNextListUI();
+    this.renderManualBulkList();
 
     Toast.success(`🔄 Đã đổi sang bài tập: ${substituteName}!`);
     this.speak(`Đã đổi sang bài ${substituteName}.`);
@@ -1329,23 +1503,15 @@ export const WorkoutView = {
     const setBadge = document.getElementById("hud-set-badge");
     if (setBadge) setBadge.textContent = `Hiệp ${this.currentSet}/${this.totalSets}`;
 
-    const manualSetBadge = document.getElementById("manual-set-badge");
-    if (manualSetBadge) manualSetBadge.textContent = `Hiệp ${this.currentSet}/${this.totalSets}`;
-
-    const manualExName = document.getElementById("manual-ex-name-label");
-    if (manualExName) manualExName.textContent = this.exerciseName;
-
-    const manualTarget = document.getElementById("manual-target-label");
-    if (manualTarget) manualTarget.textContent = `Mục tiêu: ${this.targetReps} reps`;
-
-    const manualCounter = document.getElementById("manual-rep-counter");
-    if (manualCounter) manualCounter.textContent = this.repCount;
-
     const circleLabel = document.querySelector(".rep-label");
-    if (circleLabel) circleLabel.textContent = `/ ${this.targetReps} REPS`;
+    if (circleLabel && this.workoutMode !== "manual") circleLabel.textContent = `/ ${this.targetReps} REPS`;
 
     const countEl = document.getElementById("hud-rep-count");
-    if (countEl) countEl.textContent = this.repCount;
+    if (countEl && this.workoutMode !== "manual") countEl.textContent = this.repCount;
+
+    if (this.workoutMode === "manual") {
+      this.syncManualBulkToSetReps();
+    }
 
     this.updateHUDDisplay(this.currentAngle, this.currentState, this.currentDepthPct, null);
   },
@@ -1607,7 +1773,17 @@ export const WorkoutView = {
 
   async loadVideoFile(file) {
     if (!await this.selectWorkoutMode("ai")) return;
-    document.getElementById("btn-mode-camera")?.click();
+
+    const btnCameraMode = document.getElementById("btn-mode-camera");
+    const btnManualMode = document.getElementById("btn-mode-manual");
+    const manualPanel = document.getElementById("manual-panel");
+    const techMetrics = document.getElementById("hud-tech-metrics");
+    btnCameraMode?.classList.add("active");
+    btnManualMode?.classList.remove("active");
+    document.querySelector(".hud-viewport-grid")?.classList.remove("is-manual-mode");
+    if (manualPanel) manualPanel.style.display = "none";
+    if (techMetrics) techMetrics.style.display = "";
+
     this.stopVideoSource();
 
     const stage = document.getElementById("hud-stage");
@@ -1617,29 +1793,13 @@ export const WorkoutView = {
     const liveText = document.getElementById("hud-live-text");
     const statusText = document.getElementById("tech-ai-status");
 
-    this.activeVideoUrl = URL.createObjectURL(file);
+    const videoUrl = URL.createObjectURL(file);
+    this.activeVideoUrl = videoUrl;
     this.videoFileName = file.name;
     this.videoSourceType = "file";
 
     // Do NOT mirror uploaded video file
     if (this.canvasEl) this.canvasEl.style.transform = "scaleX(1)";
-
-    if (this.videoEl) {
-      this.videoEl.srcObject = null;
-      this.videoEl.src = this.activeVideoUrl;
-      this.videoEl.loop = false;
-
-      this.videoEl.onended = () => {
-        Toast.info(`Video "${this.videoFileName}" đã phát xong! Bạn đã hoàn thành ${this.repCount} reps.`);
-        this.speak(`Đã phát xong video. Bạn đã hoàn thành ${this.repCount} lần lặp!`);
-      };
-
-      try {
-        await this.videoEl.play();
-      } catch (err) {
-        console.warn("Video autoplay blocked:", err);
-      }
-    }
 
     if (standby) {
       standby.classList.add("hidden");
@@ -1653,13 +1813,74 @@ export const WorkoutView = {
     if (btnCam) btnCam.textContent = "⏹️ Dừng Video";
     if (btnSidebarUpload) btnSidebarUpload.textContent = "📁 Đổi Video";
     if (liveText) liveText.textContent = `VIDEO: ${this.videoFileName.slice(0, 18)}`;
-    if (statusText) statusText.textContent = `Đang phân tích khung xương video: ${this.videoFileName}`;
+    if (statusText) statusText.textContent = "⏳ Đang tải video và khởi tạo AI Pose...";
+
+    if (this.videoEl) {
+      const v = this.videoEl;
+      v.srcObject = null;
+      v.loop = false;
+      v.muted = true;
+      v.playsInline = true;
+      v.onended = () => {
+        Toast.info(`Video "${this.videoFileName}" đã phát xong! Bạn đã hoàn thành ${this.repCount} reps.`);
+        this.speak(`Đã phát xong video. Bạn đã hoàn thành ${this.repCount} lần lặp!`);
+      };
+
+      const loaded = await new Promise((resolve) => {
+        const onReady = () => { cleanup(); resolve(true); };
+        const onError = () => { cleanup(); resolve(false); };
+        const cleanup = () => {
+          v.removeEventListener("loadeddata", onReady);
+          v.removeEventListener("error", onError);
+        };
+        v.addEventListener("loadeddata", onReady, { once: true });
+        v.addEventListener("error", onError, { once: true });
+        v.src = videoUrl;
+        v.load();
+      });
+
+      if (this.activeVideoUrl !== videoUrl || this.videoSourceType !== "file") return;
+      if (!loaded) {
+        Toast.error("Không thể phát định dạng video này. Hãy thử file MP4/WebM khác.");
+        this.stopVideoSource();
+        return;
+      }
+
+      if (this.canvasEl && this.ctx) {
+        const sourceWidth = v.videoWidth || 640;
+        const sourceHeight = v.videoHeight || 480;
+        const scale = Math.min(1, 640 / sourceWidth, 480 / sourceHeight);
+        const w = Math.round(sourceWidth * scale);
+        const h = Math.round(sourceHeight * scale);
+        this.canvasEl.width = w;
+        this.canvasEl.height = h;
+        this.ctx.drawImage(v, 0, 0, w, h);
+      }
+    }
+
+    const detector = await getPoseDetector();
+    if (this.activeVideoUrl !== videoUrl || this.videoSourceType !== "file") return;
+    if (!detector) {
+      Toast.error("Không khởi tạo được AI Pose để phân tích video.");
+    }
 
     if (!this.isWorkingOut && !await this.startWorkout()) {
-      this.stopVideoSource();
+      if (this.activeVideoUrl === videoUrl) this.stopVideoSource();
       return;
     }
-    this.startFrameAnalysisLoop(500);
+    if (this.activeVideoUrl !== videoUrl || this.videoSourceType !== "file") return;
+
+    if (this.videoEl) {
+      try {
+        this.videoEl.currentTime = 0;
+        await this.videoEl.play();
+      } catch (err) {
+        console.warn("Video autoplay blocked:", err);
+      }
+    }
+
+    if (statusText) statusText.textContent = `Đang phân tích khung xương video: ${this.videoFileName}`;
+    this.startFrameAnalysisLoop(0);
     Toast.success(`Đã tải video: ${file.name}. AI bắt đầu phân tích từng khung hình!`);
     this.speak(`Đã tải video bài tập. AI đang theo dõi chuyển động.`);
   },
@@ -2369,13 +2590,13 @@ export const WorkoutView = {
     if (barPct) barPct.textContent = `${Math.round(depthPct)}%`;
 
     const circle = document.getElementById("rep-progress-circle");
-    if (circle) {
+    if (circle && this.workoutMode !== "manual") {
       const pct = Math.min(1, this.repCount / this.targetReps);
       circle.style.strokeDashoffset = `${440 - 440 * pct}`;
     }
 
     const countEl = document.getElementById("hud-rep-count");
-    if (countEl) countEl.textContent = this.repCount;
+    if (countEl && this.workoutMode !== "manual") countEl.textContent = this.repCount;
 
     const banner = document.getElementById("hud-coach-banner");
     if (banner) {
@@ -2482,7 +2703,10 @@ export const WorkoutView = {
       button.setAttribute("aria-pressed", String(enabled));
     }
     const tag = document.getElementById("voice-commands-tag");
-    if (tag) tag.textContent = enabled ? "BẬT" : "TẮT";
+    if (tag) {
+      tag.textContent = enabled ? "BẬT" : "TẮT";
+      tag.classList.toggle("badge-beginner", enabled);
+    }
     const status = document.getElementById("voice-commands-status");
     if (status) {
       status.textContent = supported
@@ -2586,6 +2810,10 @@ export const WorkoutView = {
 
   async finishWorkout(outcome = "completed") {
     if (this.sessionClosing || this.sessionClosed || !this.sessionId) return;
+    if (this.workoutMode === "manual" && outcome !== "abandoned" &&
+        typeof document !== "undefined" && document.getElementById("manual-bulk-list")) {
+      if (!this.validateManualBulkInputs()) return;
+    }
     const sessionId = this.sessionId;
     this.sessionClosing = true;
     try {
