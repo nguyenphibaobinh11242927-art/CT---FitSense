@@ -160,12 +160,19 @@ def test_qwen_can_request_clarification_but_cannot_supply_a_schedule_action(monk
     assert "Bạn muốn" in result.reply
 
 
-def test_complete_local_requests_do_not_send_injury_or_schedule_to_qwen(monkeypatch):
+def test_qwen_is_called_for_clear_requests_without_overriding_local_actions(monkeypatch):
     monkeypatch.setenv("FITAI_API_KEY", "test")
-    monkeypatch.setattr(capybara_agent, "complete_with_school_ai", lambda *_a, **_kw: pytest.fail("Called online"))
+    calls = []
+
+    def complete(message, **kwargs):
+        calls.append(message)
+        return '{"intent":"QA_FITNESS_APP","reply":"Đã hiểu."}'
+
+    monkeypatch.setattr(capybara_agent, "complete_with_school_ai", complete)
     assert capybara_agent.respond_to_message("Đau đầu gối").params.joint == "knee"
     assert capybara_agent.respond_to_message("Giảm tải 30%").params.percentage == 0.3
     assert capybara_agent.respond_to_message("Đừng giảm tải 30%").action is None
+    assert calls == ["Đau đầu gối", "Giảm tải 30%", "Đừng giảm tải 30%"]
 
 
 def test_chat_endpoint_preserves_dispatcher_contract_offline(monkeypatch):
@@ -179,9 +186,11 @@ def test_chat_endpoint_preserves_dispatcher_contract_offline(monkeypatch):
     assert response.json() == {
         "persisted": False, "persistence_error": None,
         "action_required": True, "mood": "thinking",
-        "applied": False, "diff": None, "action_result": None,
+        "applied": False, "diff": None, "action_result": None, "preview": None,
+        "skill": None, "response_mode": "offline",
         "intent": "RESCHEDULE_DELOAD", "action": "move_workout_day",
-        "params": {"joint": None, "from_day": "Thứ 4", "to_day": "Thứ 5", "percentage": None},
+        "params": {"joint": None, "from_day": "Thứ 4", "to_day": "Thứ 5", "percentage": None,
+                   "rest_days": None, "week": None, "rest_day": None},
         "reply": "Bạn đăng nhập để Capy cập nhật lịch tập nhé. 🦫✨",
     }
     assert client.post("/api/capybara/chat", json={"message": "  "}).status_code == 422

@@ -140,6 +140,11 @@ class SessionPauseRequest(BaseModel):
     paused: bool
 
 
+class SessionActivityRequest(BaseModel):
+    session_id: str
+    resting: Optional[bool] = None
+
+
 class SessionFinishRequest(BaseModel):
     session_id: str
     exercise_id: str

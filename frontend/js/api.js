@@ -258,6 +258,12 @@ export const API = {
       method: "POST",
       body: JSON.stringify({ session_id: sessionId, paused }),
     }),
+    recordActivity: (sessionId, resting = undefined) => request("/api/session/activity", {
+      method: "POST",
+      body: JSON.stringify(
+        resting === undefined ? { session_id: sessionId } : { session_id: sessionId, resting }
+      ),
+    }),
     finish: ({ sessionId, exerciseId, completedReps, durationSeconds, activeSeconds = undefined, rpe = 7, notes = "", day = null, outcome = "completed", exercises = undefined }) => request("/api/session/finish", {
       method: "POST",
       body: JSON.stringify({
@@ -293,6 +299,13 @@ export const API = {
     chat: (message, { sessionToken, expectedUser, signal } = {}) => request("/api/capybara/chat", {
       method: "POST",
       body: JSON.stringify({ message }),
+      sessionToken,
+      expectedUser,
+      signal,
+    }),
+    confirmPlan: (draftId, apply, { sessionToken, expectedUser, signal } = {}) => request("/api/capybara/chat/confirm", {
+      method: "POST",
+      body: JSON.stringify({ draft_id: draftId, apply }),
       sessionToken,
       expectedUser,
       signal,

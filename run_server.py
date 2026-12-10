@@ -18,15 +18,15 @@ def ensure_dependencies():
         missing.append("uvicorn")
 
     if missing:
-        print("⚠️ Phát hiện thiếu thư viện:", ", ".join(missing))
-        print("🔄 Đang tự động cài đặt các thư viện cần thiết vào môi trường Python...")
+        print("Canh bao: Phat hien thieu thu vien:", ", ".join(missing))
+        print("Dang tu dong cai dat cac thu vien can thiet...")
         try:
             subprocess.check_call([sys.executable, "-m", "pip", "install"] + missing)
-            print("✅ Đã cài đặt thành công:", ", ".join(missing))
+            print("Da cai dat thanh cong:", ", ".join(missing))
         except Exception as exc:
-            print("❌ Không thể tự động cài đặt. Vui lòng chạy lệnh sau trên PowerShell/CMD:")
+            print("Khong the tu dong cai dat. Vui long chay lenh sau tren PowerShell/CMD:")
             print(f"   pip install -r requirements.txt")
-            print(f"   (hoặc: {sys.executable} -m pip install fastapi uvicorn)")
+            print(f"   (hoac: {sys.executable} -m pip install fastapi uvicorn)")
             sys.exit(1)
 
 if __name__ == "__main__":
@@ -34,8 +34,8 @@ if __name__ == "__main__":
     import uvicorn
 
     print("=" * 60)
-    print("⚡ Starting FitSense Platform (FastAPI + Modern HTML/CSS/JS)")
-    print("🌐 Web Application:  http://localhost:8000")
-    print("📚 API Documentation: http://localhost:8000/docs")
+    print("Starting FitSense Platform (FastAPI + Modern HTML/CSS/JS)")
+    print("Web Application:  http://localhost:8000")
+    print("API Documentation: http://localhost:8000/docs")
     print("=" * 60)
     uvicorn.run("backend.main:app", host="0.0.0.0", port=8000, reload=True)

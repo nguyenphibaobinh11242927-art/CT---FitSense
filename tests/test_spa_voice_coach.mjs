@@ -71,6 +71,7 @@ test("SPA starts each set with the new set number and ignores feedback from the 
   assert.equal(cues.length, 0);
 
   view.finishRestPeriod();
+  await view.poseRequest;
   view.dispatchAngleToFSM(170, 100);
   assert.equal(requests[1].args[4], 2);
   requests[1].resolve({rep_count: 0});

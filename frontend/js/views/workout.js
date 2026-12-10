@@ -49,6 +49,9 @@ const POSE_BONES = [
   [0, 1], [1, 2], [2, 3], [3, 7], [0, 4], [4, 5], [5, 6], [6, 8], [9, 10]
 ];
 
+const ACTIVE_IDLE_TIMEOUT_MS = 120_000;
+const ACTIVE_TIMER_MAX_TICK_GAP_MS = 5_000;
+
 // SCRUM-19: Standard Default Session Exercises for Up Next List & Rest Timer
 const DEFAULT_SESSION_EXERCISES = [
   {
@@ -235,32 +238,67 @@ async function createWorkerDetector(modelBytes) {
   });
 }
 
+async function createMainThreadDetector(modelBytes) {
+  const { FilesetResolver, PoseLandmarker } = await import(
+    "/assets/webcam/vendor/mediapipe/vision_bundle.mjs"
+  );
+  const wasmFiles = await FilesetResolver.forVisionTasks(
+    new URL("/assets/webcam/vendor/mediapipe/wasm", window.location.origin).href
+  );
+  const baseOptions = { modelAssetBuffer: modelBytes.slice() };
+  let landmarker;
+  try {
+    landmarker = await PoseLandmarker.createFromOptions(wasmFiles, {
+      baseOptions: { ...baseOptions, delegate: "GPU" },
+      runningMode: "VIDEO",
+      numPoses: 1,
+    });
+  } catch (gpuError) {
+    console.warn("Pose GPU delegate unavailable; using CPU in the main thread:", gpuError);
+    landmarker = await PoseLandmarker.createFromOptions(wasmFiles, {
+      baseOptions,
+      runningMode: "VIDEO",
+      numPoses: 1,
+    });
+  }
+
+  return {
+    kind: "main",
+    landmarker,
+    detectForVideo(source, timestamp) {
+      return landmarker.detectForVideo(source, timestamp);
+    },
+  };
+}
+
 async function getPoseDetector() {
   if (poseDetectorInstance) return poseDetectorInstance;
   if (poseDetectorPromise) return poseDetectorPromise;
 
   poseDetectorPromise = (async () => {
-    if (typeof Worker !== "function" ||
-        typeof createImageBitmap !== "function" ||
-        typeof OffscreenCanvas !== "function") {
-      const status = document.getElementById("tech-ai-status");
-      const message = "Trình duyệt chưa hỗ trợ AI Pose trong Worker. Camera vẫn hoạt động; hãy dùng chế độ tập thủ công.";
-      if (status && status.textContent !== message) status.textContent = message;
-      console.warn("Worker pose inference is unsupported; main-thread inference is disabled to avoid blocking the UI.");
-      return null;
-    }
-
     const modelBytes = await loadModelBuffer();
     if (!modelBytes) throw new Error("Could not load pose landmarker model.");
 
+    if (typeof Worker === "function" &&
+        typeof createImageBitmap === "function" &&
+        typeof OffscreenCanvas === "function") {
+      try {
+        poseDetectorInstance = await createWorkerDetector(modelBytes);
+        console.log("⚡ MediaPipe PoseLandmarker initialized in a Worker.");
+        return poseDetectorInstance;
+      } catch (workerError) {
+        console.warn("Pose worker unavailable; falling back to main-thread MediaPipe:", workerError);
+      }
+    }
+
     try {
-      poseDetectorInstance = await createWorkerDetector(modelBytes);
-      console.log("⚡ MediaPipe PoseLandmarker initialized in a Worker.");
+      poseDetectorInstance = await createMainThreadDetector(modelBytes);
+      console.log("⚡ MediaPipe PoseLandmarker initialized on the main thread.");
       return poseDetectorInstance;
-    } catch (workerError) {
-      console.error("Pose worker initialization failed; AI inference disabled to keep the UI responsive:", workerError);
+    } catch (mainThreadError) {
+      console.error("Pose inference initialization failed:", mainThreadError);
       const status = document.getElementById("tech-ai-status");
-      const message = "Không khởi tạo được AI Pose Worker. Camera vẫn hoạt động; hãy dùng chế độ tập thủ công.";
+      const message = "Không khởi tạo được AI Pose. Camera vẫn hoạt động; hãy dùng chế độ tập thủ công.";
       if (status && status.textContent !== message) status.textContent = message;
       return null;
     }
@@ -357,6 +395,11 @@ export const WorkoutView = {
   sessionStartTime: 0,
   activeDurationMs: 0,
   activeSpanStartTime: null,
+  lastWorkoutActivityAt: null,
+  lastActiveTickAt: null,
+  lastActivityAngle: null,
+  manualActivityRequest: Promise.resolve(),
+  manualActivitySyncWarned: false,
   activeTimeVisibilityHandler: null,
   sessionTimerInterval: null,
   restCountdownTimer: null,
@@ -863,11 +906,16 @@ export const WorkoutView = {
     exerciseList = [],
     prescription = {}
   ) {
-    this.leave();
+    await this.leave();
     this.bindActiveTimeVisibilityListener();
     this.sessionStartTime = 0;
     this.activeDurationMs = 0;
     this.activeSpanStartTime = null;
+    this.lastWorkoutActivityAt = null;
+    this.lastActiveTickAt = null;
+    this.lastActivityAngle = null;
+    this.manualActivityRequest = Promise.resolve();
+    this.manualActivitySyncWarned = false;
     this.poseTrackingLost = false;
     this.sessionId = null;
     this.poseRequest = null;
@@ -994,6 +1042,7 @@ export const WorkoutView = {
       "totalSets", "targetReps", "holdSeconds", "restSeconds", "restDurationSec", "restRemainingSec",
       "isResting", "restNextInfo", "restSoundPlayed", "onRestFinishCallback", "repCount", "manualSetReps", "manualBulkEntries", "frameId",
       "sessionStartTime", "activeDurationMs", "activeSpanStartTime", "sessionClosed",
+      "lastWorkoutActivityAt", "lastActiveTickAt", "lastActivityAngle",
     ];
     const previous = Object.fromEntries(fields.map(field => [field, this[field]]));
     const saved = this.modeSessions.get(mode);
@@ -1017,6 +1066,9 @@ export const WorkoutView = {
       this.sessionStartTime = 0;
       this.activeDurationMs = 0;
       this.activeSpanStartTime = null;
+      this.lastWorkoutActivityAt = null;
+      this.lastActiveTickAt = null;
+      this.lastActivityAngle = null;
       this.sessionClosed = false;
       this.manualSetReps = new Map();
       this.manualBulkEntries = new Map();
@@ -1038,7 +1090,10 @@ export const WorkoutView = {
     if (this.workoutMode !== "manual" || !this.isWorkingOut || this.isResting || this.sessionClosing) return false;
     this.repCount = delta === null ? 0 : Math.max(0, this.repCount + delta);
     this.manualSetReps.set(this.manualSetKey(), this.repCount);
-    if (delta > 0) this.playVoiceEvent({kind: "rep", count: this.repCount});
+    if (delta > 0) {
+      this.playVoiceEvent({kind: "rep", count: this.repCount});
+      this.recordManualActivity();
+    }
     return true;
   },
 
@@ -1110,6 +1165,7 @@ export const WorkoutView = {
         this.manualBulkEntries.set(idx, { sets: sVal, reps: rVal });
         if (totalEl) totalEl.textContent = `= ${sVal * rVal} reps`;
         this.syncManualBulkToSetReps();
+        if (sVal > 0 && rVal > 0) this.recordManualActivity();
       };
 
       setsInput?.addEventListener("input", () => onInputChange(setsInput));
@@ -1220,13 +1276,41 @@ export const WorkoutView = {
     }
 
     this.syncManualBulkToSetReps();
+    this.recordManualActivity();
     return true;
+  },
+
+  recordManualActivity(resting = undefined) {
+    if (resting === undefined) {
+      this.lastWorkoutActivityAt = Date.now();
+      this.syncActiveTimer(this.lastWorkoutActivityAt);
+    }
+    const sessionId = this.sessionId;
+    if (!sessionId || typeof API.session?.recordActivity !== "function") return;
+    this.manualActivityRequest = this.manualActivityRequest
+      .catch(() => false)
+      .then(() => API.session.recordActivity(sessionId, resting))
+      .catch((error) => {
+        console.error("Could not sync manual workout activity:", error);
+        if (!this.manualActivitySyncWarned) {
+          Toast.warning?.("Không đồng bộ được hoạt động tập thủ công; thời gian thực tế có thể không được tính streak.");
+          this.manualActivitySyncWarned = true;
+        }
+        return false;
+      });
   },
 
   startRestTimer(seconds = null, nextInfo = "", onFinishCallback = null, resumeExisting = false) {
     this.isResting = true;
     this.syncActiveTimer();
     if (!resumeExisting) {
+      if (this.sessionId && typeof API.session?.recordActivity === "function") {
+        if (this.workoutMode === "manual") {
+          this.recordManualActivity(true);
+        } else {
+          void Promise.resolve(API.session.recordActivity(this.sessionId, true)).catch(() => false);
+        }
+      }
       this.restDurationSec = seconds ?? this.restDurationSec ?? 60;
       this.restSeconds = this.restDurationSec;
       this.restRemainingSec = this.restDurationSec;
@@ -1331,7 +1415,11 @@ export const WorkoutView = {
     clearInterval(this.restTimerInterval);
     this.restTimerInterval = null;
     this.isResting = false;
-    this.syncActiveTimer();
+    this.lastWorkoutActivityAt = Date.now();
+    this.syncActiveTimer(this.lastWorkoutActivityAt);
+    if (this.workoutMode === "manual" && this.isWorkingOut) {
+      this.recordManualActivity();
+    }
 
     const overlay = document.getElementById("hud-rest-overlay");
     if (overlay) {
@@ -1384,6 +1472,11 @@ export const WorkoutView = {
     if (this.isResting) {
       this.skipRestTimer();
       return;
+    }
+    if (this.workoutMode === "manual") {
+      this.recordManualActivity();
+    } else {
+      this.lastWorkoutActivityAt = Date.now();
     }
 
     if (this.currentSet < this.totalSets) {
@@ -1620,18 +1713,57 @@ export const WorkoutView = {
 
   syncActiveTimer(now = Date.now()) {
     const visible = typeof document === "undefined" || !document.hidden;
-    const trackingPaused = this.workoutMode === "ai" && this.videoSourceType !== "none" && this.poseTrackingLost;
-    const shouldRun = Boolean(this.isWorkingOut && !this.isResting && !this.sessionClosed && !trackingPaused && visible);
+    const lastTickAt = this.lastActiveTickAt;
+    const sleepDetected = Boolean(
+      this.isWorkingOut &&
+      this.activeSpanStartTime !== null &&
+      lastTickAt !== null &&
+      now - lastTickAt > ACTIVE_TIMER_MAX_TICK_GAP_MS
+    );
+    const idleDeadline = this.lastWorkoutActivityAt === null
+      ? null
+      : this.lastWorkoutActivityAt + ACTIVE_IDLE_TIMEOUT_MS;
+    const idleExpired = Boolean(
+      this.isWorkingOut && !this.isResting && idleDeadline !== null && now >= idleDeadline
+    );
+    const trackingPaused = this.workoutMode === "ai" &&
+      (this.videoSourceType === "none" || this.poseTrackingLost);
+    const shouldRun = Boolean(
+      this.isWorkingOut && !this.isResting && !this.sessionClosed &&
+      !trackingPaused && !idleExpired && !sleepDetected && visible
+    );
     if (shouldRun) {
       if (this.activeSpanStartTime === null) this.activeSpanStartTime = now;
     } else if (this.activeSpanStartTime !== null) {
-      this.activeDurationMs += Math.max(0, now - this.activeSpanStartTime);
+      const endTime = sleepDetected
+        ? lastTickAt
+        : idleExpired
+          ? Math.min(now, idleDeadline)
+          : now;
+      this.activeDurationMs += Math.max(0, endTime - this.activeSpanStartTime);
       this.activeSpanStartTime = null;
+    }
+    this.lastActiveTickAt = now;
+    if (sleepDetected || idleExpired) {
+      void this.pauseWorkout({
+        toastMessage: sleepDetected
+          ? "Buổi tập đã tự tạm dừng sau khi thiết bị ngủ hoặc tab bị treo."
+          : "Buổi tập đã tự tạm dừng do không có hoạt động trong 2 phút.",
+      });
     }
   },
 
   getActiveElapsedSeconds(now = Date.now()) {
-    const runningMs = this.activeSpanStartTime !== null ? Math.max(0, now - this.activeSpanStartTime) : 0;
+    if (this.activeSpanStartTime === null) {
+      return Math.floor(this.activeDurationMs / 1000);
+    }
+    const idleDeadline = this.lastWorkoutActivityAt === null
+      ? null
+      : this.lastWorkoutActivityAt + ACTIVE_IDLE_TIMEOUT_MS;
+    const effectiveEnd = idleDeadline !== null && !this.isResting
+      ? Math.min(now, idleDeadline)
+      : now;
+    const runningMs = Math.max(0, effectiveEnd - this.activeSpanStartTime);
     return Math.floor((this.activeDurationMs + runningMs) / 1000);
   },
 
@@ -1671,6 +1803,8 @@ export const WorkoutView = {
     if (!this.sessionStartTime) {
       this.sessionStartTime = Date.now();
     }
+    this.lastWorkoutActivityAt = Date.now();
+    this.lastActiveTickAt = this.lastWorkoutActivityAt;
     this.syncActiveTimer();
     this.updateSessionTimerDisplay();
 
@@ -1685,7 +1819,7 @@ export const WorkoutView = {
     return true;
   },
 
-  pauseWorkout() {
+  pauseWorkout({ toastMessage = "Đã tạm dừng buổi tập." } = {}) {
     this.isWorkingOut = false;
     this.syncActiveTimer();
     this.updateSessionTimerDisplay();
@@ -1704,7 +1838,7 @@ export const WorkoutView = {
       btn.innerHTML = "▶️ Tiếp tục tập";
       btn.className = "btn btn-emerald";
     }
-    Toast.info("Đã tạm dừng buổi tập.");
+    Toast.info(toastMessage);
     return this.queueSessionPause(true);
   },
 
@@ -2106,6 +2240,21 @@ export const WorkoutView = {
               void detector.fallback(error);
             });
           }
+        } else if (detector?.kind === "main") {
+          if (now - lastInferenceAt >= INFERENCE_INTERVAL_MS) {
+            lastInferenceAt = now;
+            try {
+              const result = detector.detectForVideo(v, now);
+              poseResult = result?.landmarks?.[0] || null;
+              hasPoseResult = true;
+            } catch (error) {
+              console.error("Main-thread pose inference failed:", error);
+              poseDetectorInstance = null;
+              poseDetectorPromise = null;
+              const status = document.getElementById("tech-ai-status");
+              if (status) status.textContent = "Không khởi tạo được AI Pose. Camera vẫn hoạt động; hãy dùng chế độ tập thủ công.";
+            }
+          }
         }
 
         if (hasPoseResult) {
@@ -2496,6 +2645,18 @@ export const WorkoutView = {
       const trackingLost = data.status === "paused" || data.tracking_lost === true;
       if (trackingLost && !this.poseTrackingLost) this.stopVoice();
       this.poseTrackingLost = trackingLost;
+      if (Number.isFinite(data.angle)) {
+        if (this.lastActivityAngle === null) {
+          this.lastActivityAngle = data.angle;
+        }
+        const moved = Math.abs(data.angle - this.lastActivityAngle) >= 8;
+        if (data.rep_incremented || moved) {
+          this.lastWorkoutActivityAt = Date.now();
+          this.lastActivityAngle = data.angle;
+        }
+      } else {
+        this.lastActivityAngle = null;
+      }
       this.syncActiveTimer();
       if (data.voice_event) this.playVoiceEvent({...data.voice_event, captured_at: capturedAt});
       if (data.rep_incremented) this.onRepCounted();
@@ -2554,7 +2715,10 @@ export const WorkoutView = {
   queueSessionPause(paused) {
     const sessionId = this.sessionId;
     if (!sessionId || this.sessionClosed) return Promise.resolve(false);
-    const request = Promise.resolve(this.poseRequest).then(async () => {
+    const pendingPoseRequest = this.poseRequest;
+    const request = Promise.resolve(this.manualActivityRequest)
+      .then(() => Promise.resolve(pendingPoseRequest))
+      .then(async () => {
       const data = await API.session.setPaused(sessionId, paused);
       if (sessionId !== this.sessionId) return false;
       if (this.workoutMode === "ai" && data.current_set === this.currentSet &&
@@ -2758,7 +2922,7 @@ export const WorkoutView = {
     this.stopStatusSpeech();
   },
 
-  leave({keepVoiceCommands = false} = {}) {
+  async leave({keepVoiceCommands = false} = {}) {
     if (!keepVoiceCommands) {
       this.voiceCommandFeedback = "";
       this.voiceCommands?.stop();
@@ -2781,6 +2945,7 @@ export const WorkoutView = {
       button.innerHTML = "▶️ Tiếp tục tập";
       button.className = "btn btn-emerald";
     }
+    await this.manualActivityRequest;
     return this.queueSessionPause(true);
   },
 

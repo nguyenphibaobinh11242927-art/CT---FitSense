@@ -5,11 +5,13 @@ import re
 import uuid
 from pathlib import Path
 from threading import Lock
+from time import monotonic
 from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 
 from backend.schemas import (
     FSMRepRequest,
+    SessionActivityRequest,
     SessionFinishRequest,
     SessionPauseRequest,
     SessionStartRequest,
@@ -24,6 +26,7 @@ from src.squat_correction import SquatCorrection
 router = APIRouter(prefix="/api/session", tags=["Workout Session"])
 
 ACTIVE_SESSIONS: dict[str, dict[str, Any]] = {}
+ACTIVE_IDLE_TIMEOUT_SECONDS = 120.0
 
 MODEL_PATH = Path(__file__).resolve().parents[2] / "models" / "pose_landmarker_lite.task"
 _CACHED_MODEL_B64 = None
@@ -91,6 +94,9 @@ def start_session(payload: SessionStartRequest):
         "status": "active",
         "user_paused": False,
         "last_frame_id": 0,
+        "active_seconds": 0.0,
+        "last_activity_at": None,
+        "activity_angle": None,
         "set_reps": {},
         "lock": Lock(),
         "fsm": RepCounterFSM(),
@@ -152,6 +158,40 @@ def _reset_tracking(session: dict) -> None:
         session["correction"].interrupt_tracking()
 
 
+def _record_active_signal(session: dict, now: float | None = None) -> None:
+    now = monotonic() if now is None else now
+    last_activity_at = session["last_activity_at"]
+    if last_activity_at is not None:
+        session["active_seconds"] += min(
+            max(0.0, now - last_activity_at),
+            ACTIVE_IDLE_TIMEOUT_SECONDS,
+        )
+    session["last_activity_at"] = now
+
+
+def _close_active_window(session: dict, now: float | None = None) -> None:
+    last_activity_at = session["last_activity_at"]
+    if last_activity_at is not None:
+        now = monotonic() if now is None else now
+        session["active_seconds"] += min(
+            max(0.0, now - last_activity_at),
+            ACTIVE_IDLE_TIMEOUT_SECONDS,
+        )
+        session["last_activity_at"] = None
+
+
+def _get_active_seconds(session: dict, now: float | None = None) -> float:
+    active_seconds = float(session["active_seconds"])
+    last_activity_at = session["last_activity_at"]
+    if last_activity_at is not None and not session["user_paused"]:
+        now = monotonic() if now is None else now
+        active_seconds += min(
+            max(0.0, now - last_activity_at),
+            ACTIVE_IDLE_TIMEOUT_SECONDS,
+        )
+    return active_seconds
+
+
 def _open_set(session: dict) -> None:
     session["fsm"] = RepCounterFSM()
     session["fsm"].rep_count = session["set_reps"].get(_set_key(session), 0)
@@ -172,10 +212,26 @@ def set_session_pause(payload: SessionPauseRequest):
     with session["lock"]:
         _require_open(session)
         if session["user_paused"] != payload.paused:
+            if payload.paused:
+                _close_active_window(session)
             _reset_tracking(session)
             session["user_paused"] = payload.paused
         session["status"] = "paused" if payload.paused or session["mode"] == "ai" else "active"
         return _summary(session)
+
+
+@router.post("/activity")
+def record_manual_activity(payload: SessionActivityRequest):
+    session = _session(payload.session_id)
+    with session["lock"]:
+        _require_open(session)
+        if payload.resting is True:
+            _close_active_window(session)
+            return {"success": True}
+        if session["mode"] != "manual" or session["user_paused"]:
+            raise HTTPException(status_code=409, detail="Phiên hiện không nhận thao tác tập thủ công.")
+        _record_active_signal(session)
+        return {"success": True}
 
 
 @router.post("/switch-exercise")
@@ -234,6 +290,7 @@ def _process_frame(session: dict, payload: FSMRepRequest):
     angle = None if payload.tracking_interrupted else payload.angle
     
     if angle is None:
+        session["activity_angle"] = None
         if correction is not None:
             if payload.tracking_interrupted:
                 correction.interrupt_tracking()
@@ -256,6 +313,15 @@ def _process_frame(session: dict, payload: FSMRepRequest):
     result = fsm.update(clamped_angle)
     shallow = correction is not None and correction.update(clamped_angle, fsm)
     session["status"] = "paused" if fsm.state == fsm.WAITING_FOR_UP else "active"
+    previous_activity_angle = session["activity_angle"]
+    if previous_activity_angle is None:
+        session["activity_angle"] = clamped_angle
+    if result["rep_incremented"] or (
+        previous_activity_angle is not None
+        and abs(clamped_angle - previous_activity_angle) >= 8.0
+    ):
+        session["activity_angle"] = clamped_angle
+        _record_active_signal(session)
     
     # Calculate depth percentage (180deg = 0% depth; 90deg = 100% depth)
     depth_pct = max(0.0, min(100.0, (180.0 - clamped_angle) / (180.0 - 90.0) * 100.0))
@@ -395,10 +461,11 @@ def finish_session(payload: SessionFinishRequest, request: Request = None):
 
         summary = _summary(session)
         reps = summary["total_reps"] if session["mode"] == "ai" else payload.completed_reps
+        server_active_seconds = _get_active_seconds(session)
         effective_active_seconds = (
-            payload.active_seconds
+            min(payload.active_seconds, server_active_seconds)
             if payload.active_seconds is not None
-            else payload.duration_seconds
+            else server_active_seconds
         )
         est_calories = round(reps * 0.4 + (effective_active_seconds / 60) * 4, 1)
         completion_rate = min(100.0, reps / summary["total_target_reps"] * 100)
@@ -417,7 +484,7 @@ def finish_session(payload: SessionFinishRequest, request: Request = None):
             mode=session["mode"],
             sets=summary["sets"],
             exercises=session_exercises,
-            active_seconds=payload.active_seconds,
+            active_seconds=effective_active_seconds,
             email=email,
         )
         session["status"] = payload.outcome

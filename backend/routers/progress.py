@@ -158,21 +158,28 @@ def load_user_progress_state(email: str) -> None:
 
     reset_progress_state()
     _CURRENT_PROGRESS_EMAIL = norm
-    path = _progress_path(norm)
-    if not path.exists():
-        return
+    workouts, evaluations = read_progress_snapshot(norm)
+    WORKOUT_HISTORY[:] = workouts
+    EVALUATION_HISTORY[:] = evaluations
+    HAS_WORKED_OUT_TODAY = compute_streak(workouts)["has_worked_out_today"]
+
+
+def read_progress_snapshot(email: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Read one account's persisted progress without switching the shared router state."""
+    if email == DEMO_EMAIL:
+        return _demo_progress_records()
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return
-    if isinstance(payload, dict):
-        workouts = payload.get("workout_history")
-        evals = payload.get("evaluation_history")
-        if isinstance(workouts, list):
-            WORKOUT_HISTORY[:] = workouts
-        if isinstance(evals, list):
-            EVALUATION_HISTORY[:] = evals
-        HAS_WORKED_OUT_TODAY = compute_streak(WORKOUT_HISTORY)["has_worked_out_today"]
+        payload = json.loads(_progress_path(email).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], []
+    if not isinstance(payload, dict):
+        return [], []
+    workouts = payload.get("workout_history")
+    evaluations = payload.get("evaluation_history")
+    return (
+        [row for row in workouts if isinstance(row, dict)] if isinstance(workouts, list) else [],
+        [row for row in evaluations if isinstance(row, dict)] if isinstance(evaluations, list) else [],
+    )
 
 
 def ensure_user_progress_loaded(email: Optional[str]) -> Optional[str]:
@@ -205,11 +212,6 @@ def seed_demo_progress_data(force: bool = False) -> None:
     _CURRENT_PROGRESS_EMAIL = DEMO_EMAIL
     if IS_DEMO_PROGRESS_LOADED and not force:
         return
-    now_dt = datetime.now()
-    today_date = date.today()
-    now_ts = now_dt.strftime("%d/%m/%Y %H:%M")
-    prev2_ts = (now_dt - timedelta(days=2)).strftime("%d/%m/%Y 18:20")
-
     AUTO_APPLIED_BASELINES.clear()
     PERSONAL_RECORDS.clear()
     PERSONAL_RECORDS.update({
@@ -226,7 +228,20 @@ def seed_demo_progress_data(force: bool = False) -> None:
         {"week": "Tuần này", "reps": 171, "minutes": 68},
     ]
 
-    EVALUATION_HISTORY[:] = [
+    workouts, evaluations = _demo_progress_records()
+    WORKOUT_HISTORY[:] = workouts
+    EVALUATION_HISTORY[:] = evaluations
+    HAS_WORKED_OUT_TODAY = True
+    IS_DEMO_PROGRESS_LOADED = True
+
+
+def _demo_progress_records():
+    now_dt = datetime.now()
+    today_date = date.today()
+    now_ts = now_dt.strftime("%d/%m/%Y %H:%M")
+    prev2_ts = (now_dt - timedelta(days=2)).strftime("%d/%m/%Y 18:20")
+
+    evaluations = [
         {
             "id": "eval-02",
             "session_id": "w-04",
@@ -307,7 +322,7 @@ def seed_demo_progress_data(force: bool = False) -> None:
         },
     ]
 
-    WORKOUT_HISTORY[:] = [
+    workouts = [
         {
             "id": "w-04",
             "session_name": "Chủ Nhật: Giãn cơ & Khớp dẻo dai (2 bài)",
@@ -496,8 +511,7 @@ def seed_demo_progress_data(force: bool = False) -> None:
         },
     ]
 
-    HAS_WORKED_OUT_TODAY = True
-    IS_DEMO_PROGRESS_LOADED = True
+    return workouts, evaluations
 
 
 def record_workout(
@@ -747,10 +761,7 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
         or _is_valid_completion_rate(session_completion_rate)
     )
 
-    duration_sec = payload.duration_sec
-    if payload.active_seconds is not None:
-        duration_sec = payload.active_seconds
-    elif target_w:
+    if target_w:
         recorded_duration = next(
             (
                 target_w.get(field)
@@ -759,8 +770,13 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
             ),
             None,
         )
-        if recorded_duration is not None:
-            duration_sec = recorded_duration
+        duration_sec = recorded_duration if recorded_duration is not None else payload.duration_sec
+    else:
+        duration_sec = (
+            payload.active_seconds
+            if payload.active_seconds is not None
+            else payload.duration_sec
+        )
     duration_sec = duration_sec or 0
 
     if payload.scope == "exercise":
@@ -961,9 +977,9 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
     hydration_advice = f"Uống từng ngụm nhỏ khoảng {hydration_ml}ml nước lọc hoặc bù điện giải trong 30 phút sau khi tập."
 
     resolved_active_seconds = (
-        payload.active_seconds
-        if payload.active_seconds is not None
-        else (target_w.get("active_seconds") if target_w else None)
+        target_w.get("active_seconds")
+        if target_w
+        else payload.active_seconds
     )
     eval_record = {
         "id": f"eval-{len(EVALUATION_HISTORY) + 1:02d}",

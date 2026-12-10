@@ -49,7 +49,6 @@ class TestHudFixesUI(unittest.TestCase):
 
         self.assertIn("../workers/pose_landmarker.worker.js?v=3.0.3", js)
         self.assertIn('{ type: "module", name: "fitsense-pose-landmarker" }', js)
-        self.assertNotRegex(js, r"createMainThreadDetector|\.detectForVideo\s*\(")
         self.assertIn('if (this.videoSourceType !== "none")', js)
 
         upload_match = re.search(r"async loadVideoFile\(file\)\s*\{(.*?)\n  \},", js, re.DOTALL)
