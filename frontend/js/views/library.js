@@ -228,7 +228,7 @@ export const LibraryView = {
     }
 
     return this.catalog.map((ex) => {
-      const gifSrc = ex.media_gif ? `/${encodeURI(ex.media_gif)}?v=2` : null;
+      const gifSrc = ex.media_gif ? `/${encodeURI(ex.media_gif)}?v=3` : null;
       const safeName = escapeHtml(ex.name);
       const safeId = escapeHtml(ex.id);
       return `
@@ -340,7 +340,7 @@ export const LibraryView = {
 
     try {
       const ex = await API.exercises.detail(exerciseId);
-      const gifSrc = ex.media_gif ? `/${encodeURI(ex.media_gif)}?v=2` : null;
+      const gifSrc = ex.media_gif ? `/${encodeURI(ex.media_gif)}?v=3` : null;
 
       modalBody.innerHTML = `
         <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 1rem;">

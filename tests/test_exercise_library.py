@@ -98,5 +98,48 @@ class TestExerciseLibrary(unittest.TestCase):
             header = gif_path.read_bytes()[:6]
             self.assertIn(header, (b'GIF89a', b'GIF87a'), f"Invalid GIF header for {gif_rel}")
 
+    def test_fixed_exercise_gif_limb_lengths_remain_constant(self):
+        import math
+        import sys
+        from PIL import Image, ImageDraw
+
+        scripts_dir = str(CATALOG_PATH.parents[1] / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import generate_exercise_gifs as gen
+
+        orig_draw_side = gen.draw_side_figure
+        recorded = {}
+        try:
+            def capture_side(draw, **kw):
+                def d(a, b):
+                    return math.hypot(a[0] - b[0], a[1] - b[1])
+                recorded.setdefault(current_id, []).append({
+                    "torso": d(kw["hip"], kw["shoulder"]),
+                    "near_thigh": d(kw["hip"], kw["near_knee"]),
+                    "near_shin": d(kw["near_knee"], kw["near_ankle"]),
+                    "near_uarm": d(kw["shoulder"], kw["near_elbow"]),
+                    "near_farm": d(kw["near_elbow"], kw["near_wrist"]),
+                })
+
+            gen.draw_side_figure = capture_side
+            img = Image.new("RGB", (gen.W2, gen.H2))
+            dr = ImageDraw.Draw(img)
+            for current_id in ("knee_push_up", "wall_push_up", "hamstring_walkout"):
+                for frame_idx in range(gen.N_FRAMES):
+                    gen.POSE_DISPATCH[current_id](dr, frame_idx, set())
+        finally:
+            gen.draw_side_figure = orig_draw_side
+
+        for ex_id in ("knee_push_up", "wall_push_up", "hamstring_walkout"):
+            gif_path = CATALOG_PATH.parents[1] / "assets" / "exercises" / f"{ex_id}.gif"
+            with Image.open(gif_path) as im:
+                self.assertEqual(im.n_frames, gen.N_FRAMES)
+            samples = recorded[ex_id]
+            self.assertEqual(len(samples), gen.N_FRAMES)
+            for seg in ("torso", "near_thigh", "near_shin", "near_uarm", "near_farm"):
+                vals = [s[seg] for s in samples]
+                self.assertLess(max(vals) - min(vals), 1.0, f"{ex_id} {seg} drifted: {vals}")
+
 
 if __name__ == '__main__': unittest.main()

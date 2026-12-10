@@ -109,7 +109,7 @@ class TestHudFixesUI(unittest.TestCase):
             app_js = f.read()
 
         self.assertIn("/css/workout.css?v=3.0.2", html)
-        self.assertIn("/js/app.js?v=3.1.5", html)
+        self.assertIn("/js/app.js?v=3.1.6", html)
         self.assertIn("./views/workout.js?v=3.0.12", app_js)
 
 

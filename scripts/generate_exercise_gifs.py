@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
+import sys
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
@@ -494,26 +495,27 @@ def _pose_push_up_family(
 ) -> tuple[str, float]:
     p = ease_cycle(i)
     if variant == "wall":
-        ankle = (335, FLOOR_Y - 12)
-        hip = (lerp(395, 438, p), lerp(312, 315, p))
-        shoulder = (lerp(452, 535, p), lerp(206, 214, p))
-        head = (shoulder[0] + 26, shoulder[1] - 28)
-        wrist = (688, 224)
-        far_wrist = (688, 214)
-        near_knee = lerp_pt(hip, ankle, 0.50)
-        far_knee = (near_knee[0] - 6, near_knee[1] - 3)
-        near_elbow, _ = solve_2bone_ik(shoulder, wrist, 64, 62, bend_sign=1)
-        far_elbow, _ = solve_2bone_ik((shoulder[0] + 4, shoulder[1] - 6), far_wrist, 64, 62, bend_sign=1)
+        ankle = (465.0, FLOOR_Y - 12.0)
+        body_ang = lerp(-75.5, -60.5, p)
+        near_knee = fk(ankle, 86.0, body_ang)
+        hip = fk(near_knee, 86.0, body_ang)
+        shoulder = fk(hip, 118.0, body_ang)
+        head = fk(shoulder, 36.0, body_ang - 6.0)
+        wrist = (648.0, 194.0)
+        far_wrist = (648.0, 186.0)
+        far_knee = (near_knee[0] - 6.0, near_knee[1] - 3.0)
+        near_elbow, wrist = solve_2bone_ik(shoulder, wrist, 64, 62, bend_sign=1)
+        far_elbow, far_wrist = solve_2bone_ik((shoulder[0] + 4.0, shoulder[1] - 6.0), far_wrist, 64, 62, bend_sign=1)
 
         def behind(d: ImageDraw.ImageDraw) -> None:
-            draw_shadow(d, 385, 95)
-            draw_wall(d, x=695, y1=90, y2=FLOOR_Y)
+            draw_shadow(d, 515, 115)
+            draw_wall(d, x=655, y1=90, y2=FLOOR_Y)
 
         draw_side_figure(
             draw,
             hip=hip, shoulder=shoulder, head=head,
-            far_knee=far_knee, far_ankle=(ankle[0] - 12, ankle[1] - 2), far_toe=(ankle[0] + 8, FLOOR_Y - 6),
-            near_knee=near_knee, near_ankle=ankle, near_toe=(ankle[0] + 22, FLOOR_Y - 4),
+            far_knee=far_knee, far_ankle=(ankle[0] - 12.0, ankle[1] - 2.0), far_toe=(ankle[0] + 8.0, FLOOR_Y - 6.0),
+            near_knee=near_knee, near_ankle=ankle, near_toe=(ankle[0] + 22.0, FLOOR_Y - 4.0),
             far_elbow=far_elbow, far_wrist=far_wrist,
             near_elbow=near_elbow, near_wrist=wrist,
             highlights=hl, draw_behind_props=behind,
@@ -552,26 +554,26 @@ def _pose_push_up_family(
         return ("Hạ ngực xuống" if i < N_FRAMES // 2 else "Đẩy thân lên"), p
 
     if variant == "knee":
-        knee = (325, FLOOR_Y - 18)
-        ankle = (232, FLOOR_Y - 52)
-        wrist = (594, FLOOR_Y - 14)
-        far_wrist = (604, FLOOR_Y - 18)
-        hip = (lerp(428, 434, p), lerp(346, 392, p))
-        body_ang = math.atan2(hip[1] - knee[1], hip[0] - knee[0])
-        shoulder = (hip[0] + 130 * math.cos(body_ang), hip[1] + 130 * math.sin(body_ang))
-        head = (shoulder[0] + 34 * math.cos(body_ang), shoulder[1] + 34 * math.sin(body_ang) - 6)
-        near_elbow, _ = solve_2bone_ik(shoulder, wrist, 62, 60, bend_sign=1)
-        far_elbow, _ = solve_2bone_ik((shoulder[0] + 4, shoulder[1] - 5), far_wrist, 62, 60, bend_sign=1)
+        knee = (336.0, FLOOR_Y - 18.0)
+        ankle = fk(knee, 84.0, -158.0)
+        wrist = (534.0, FLOOR_Y - 14.0)
+        far_wrist = (542.0, FLOOR_Y - 18.0)
+        body_ang = lerp(-31.0, -12.0, p)
+        hip = fk(knee, 90.0, body_ang)
+        shoulder = fk(hip, 120.0, body_ang)
+        head = fk(shoulder, 36.0, body_ang - 5.0)
+        near_elbow, wrist = solve_2bone_ik(shoulder, wrist, 62, 60, bend_sign=1)
+        far_elbow, far_wrist = solve_2bone_ik((shoulder[0] + 4.0, shoulder[1] - 5.0), far_wrist, 62, 60, bend_sign=1)
 
         def behind(d: ImageDraw.ImageDraw) -> None:
-            draw_shadow(d, 435, 195)
-            draw_mat(d, 200, 645)
+            draw_shadow(d, 415, 185)
+            draw_mat(d, 210, 610)
 
         draw_side_figure(
             draw,
             hip=hip, shoulder=shoulder, head=head,
-            far_knee=(knee[0] - 8, knee[1] - 4), far_ankle=(ankle[0] - 6, ankle[1] - 4), far_toe=None,
-            near_knee=knee, near_ankle=ankle, near_toe=(ankle[0] - 10, ankle[1] + 12),
+            far_knee=(knee[0] - 8.0, knee[1] - 4.0), far_ankle=(ankle[0] - 6.0, ankle[1] - 4.0), far_toe=None,
+            near_knee=knee, near_ankle=ankle, near_toe=(ankle[0] - 10.0, ankle[1] + 12.0),
             far_elbow=far_elbow, far_wrist=far_wrist,
             near_elbow=near_elbow, near_wrist=wrist,
             highlights=hl, draw_behind_props=behind,
@@ -757,17 +759,18 @@ def _pose_bridge_family(
     far_ankle = (544, FLOOR_Y - 14)
 
     if mode == "walkout":
-        # Hold high bridge while heels walk outward then back in
-        hip = (428, 344 + math.sin(p * math.pi) * 6)
-        near_ankle = (lerp(520, 650, p), FLOOR_Y - 14)
-        far_ankle = (lerp(530, 636, p), FLOOR_Y - 16)
+        # Hold glute bridge with constant torso length while heels walk out within real leg reach
+        bridge_ang = lerp(-28.0, -21.0, p)
+        hip = fk(shoulder, 118.0, bridge_ang)
+        near_ankle = (lerp(498.0, 582.0, p), FLOOR_Y - 14.0)
+        far_ankle = (lerp(508.0, 572.0, p), FLOOR_Y - 16.0)
         label = "Bước gót ra xa" if i < N_FRAMES // 2 else "Thu gót về cầu mông"
     else:
         hip = (426, lerp(FLOOR_Y - 24, 342, p))
         near_ankle = (534, FLOOR_Y - 12)
         label = "Siết mông trên đỉnh" if p > 0.7 else ("Đẩy hông lên cao" if i < N_FRAMES // 2 else "Hạ hông chậm rãi")
 
-    near_knee, _ = solve_2bone_ik(hip, near_ankle, 88, 86, bend_sign=-1)
+    near_knee, near_ankle = solve_2bone_ik(hip, near_ankle, 88, 86, bend_sign=-1)
     if mode == "single_leg":
         # Extended left/near or far leg raised along torso-hip line
         ext_ang = lerp(-24, -40, p)
@@ -776,12 +779,15 @@ def _pose_bridge_family(
         far_toe = fk(far_ankle_pt, 20, ext_ang - 75)
         label = "Đẩy hông 1 chân trụ"
     else:
-        far_knee, _ = solve_2bone_ik((hip[0] - 6, hip[1] - 4), far_ankle, 88, 86, bend_sign=-1)
-        far_ankle_pt = far_ankle
-        far_toe = (far_ankle[0] + 20, FLOOR_Y - 8)
+        far_knee, far_ankle_pt = solve_2bone_ik((hip[0] - 6, hip[1] - 4), far_ankle, 88, 86, bend_sign=-1)
+        far_toe = (far_ankle_pt[0] + 20, FLOOR_Y - 8)
 
-    near_elbow = (lerp_pt(shoulder, hip, 0.35)[0], FLOOR_Y - 14)
-    near_wrist = (hip[0] + 24, FLOOR_Y - 12)
+    if mode == "walkout":
+        near_elbow = (shoulder[0] + 56.0, FLOOR_Y - 14.0)
+        near_wrist = (near_elbow[0] + 56.0, FLOOR_Y - 12.0)
+    else:
+        near_elbow = (lerp_pt(shoulder, hip, 0.35)[0], FLOOR_Y - 14)
+        near_wrist = (hip[0] + 24, FLOOR_Y - 12)
 
     def behind(d: ImageDraw.ImageDraw) -> None:
         draw_shadow(d, 435, 225)
@@ -1331,21 +1337,27 @@ def render_exercise_gif(ex: dict) -> Path:
 
 
 def main() -> None:
+    only_ids = set(sys.argv[1:])
     data = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
     exercises = data["exercises"]
     total_bytes = 0
+    rendered_count = 0
     for ex in exercises:
+        if only_ids and ex["id"] not in only_ids:
+            continue
         out = render_exercise_gif(ex)
         size = out.stat().st_size
         total_bytes += size
+        rendered_count += 1
         ex["media_gif"] = f"assets/exercises/{ex['id']}.gif"
         print(f"Generated {ex['media_gif']:38s} ({size / 1024:.1f} KB)")
 
-    CATALOG_PATH.write_text(
-        json.dumps(data, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    print(f"\nDone: {len(exercises)} GIFs, total {total_bytes / 1024:.1f} KB")
+    if not only_ids:
+        CATALOG_PATH.write_text(
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+    print(f"\nDone: {rendered_count} GIFs, total {total_bytes / 1024:.1f} KB")
 
 
 if __name__ == "__main__":
