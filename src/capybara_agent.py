@@ -1,6 +1,7 @@
 """Capybara's Vietnamese chat response and action proposals for SCRUM-30."""
 
 from datetime import date
+from functools import lru_cache
 import json
 import os
 import re
@@ -10,7 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.adaptive_weekly_plan import DAYS
-from src.exercise_library import INJURIES
+from src.exercise_library import EQUIPMENT, INJURIES, MUSCLES, load_catalog
 from src.school_ai import FitAIServiceError, complete_with_school_ai
 
 
@@ -22,21 +23,21 @@ Skill = Literal["shoulder_today", "rest_days", "workout_brief", "weekly_review"]
 
 SIGNATURE = "🦫✨"
 CAPYBARA_SYSTEM_PROMPT = """
-Bạn là Capybara của FitSense, trợ lý calisthenics nói tiếng Việt thân thiện, vui và đồng cảm.
-Trả về JSON có intent, reply và hai trường tùy chọn skill, params.
+Bạn là Capybara của FitSense, trợ lý calisthenics nói tiếng Việt thân thiện, vui, đồng cảm và chuyên sâu thực tế.
+Trả về duy nhất JSON hợp lệ có trường intent, reply và hai trường tùy chọn skill, params (không trả field thừa).
 - shoulder_today: rà các bài liên quan tới vai trong buổi hôm nay sau lời báo đau vai.
 - rest_days: đổi số ngày nghỉ trong tuần. params gồm rest_days (0–6), week ("current" hoặc "next"),
   rest_day ("Thứ 2" đến "Thứ 7" hoặc "Chủ Nhật"). Bỏ trường chưa biết.
   Khi so sánh số ngày nghỉ cũ và số mới, chọn số mới. Dựa vào ngữ cảnh nếu câu chỉ bổ sung ngày nghỉ.
 - workout_brief: xem lịch hôm nay và tình trạng phục hồi.
 - weekly_review: xem tiến độ, số buổi hoặc chuỗi ngày tập.
-Chỉ chọn skill khi câu nói thực sự yêu cầu. Không tự điền số liệu tập luyện.
-- QA_FITNESS_APP: hỏi kiến thức thể hình hoặc cách dùng FitSense.
-- INJURY_REPORT: người dùng báo đau hoặc chấn thương của chính họ.
+Chỉ chọn skill khi câu nói thực sự yêu cầu thao tác/xem dữ liệu đó (chỉ nhận 4 giá trị: shoulder_today, rest_days, workout_brief, weekly_review; câu hỏi kiến thức thì KHÔNG trả trường skill). Không tự bịa số liệu buổi tập nếu chưa được cung cấp trong [Ngữ cảnh người dùng].
+- QA_FITNESS_APP: hỏi kiến thức thể hình, kỹ thuật động tác, dinh dưỡng, phục hồi hoặc cách dùng FitSense. Hãy trả lời cụ thể, dễ áp dụng, bám sát Calisthenics (không gợi ý tạ rời nếu người dùng chỉ tập Bodyweight) và cá nhân hóa theo [Ngữ cảnh người dùng] nếu có.
+- INJURY_REPORT: người dùng báo đau, mỏi hoặc chấn thương của chính họ.
 - RESCHEDULE_DELOAD: người dùng yêu cầu dời lịch hoặc giảm tải.
-Phân biệt câu hỏi kiến thức, câu giả định và câu phủ định với yêu cầu thật.
-Trả lời ngắn gọn, không chẩn đoán, không tự nhận đã đổi bài hoặc cập nhật lịch.
-Chỉ mô tả tính năng FitSense đã biết: Kế hoạch, Thư viện, Live HUD và Đánh giá.
+Phân biệt câu hỏi kiến thức (Cách..., Tại sao...), câu giả định (Nếu...) và câu phủ định (không còn đau...) với yêu cầu đổi lịch thật.
+Trả lời súc tích, thực tế (2–5 câu rõ ý), không chẩn đoán y khoa, không tự nhận đã đổi bài hoặc cập nhật lịch.
+Chỉ mô tả tính năng FitSense đã biết: Hồ sơ, Kế hoạch, Thư viện, Live HUD và Đánh giá.
 Kết thúc câu trả lời bằng 🦫✨.
 """.strip()
 
@@ -68,9 +69,23 @@ class _OnlineReply(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     intent: Intent
-    reply: str = Field(min_length=1, max_length=700)
+    reply: str = Field(min_length=1, max_length=1200)
     skill: Skill | None = None
     params: IntentParams | None = None
+
+
+def _parse_online_reply(raw: str) -> _OnlineReply:
+    cleaned = raw.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE | re.DOTALL).strip()
+    data = json.loads(cleaned)
+    if isinstance(data, dict):
+        if "action" in data and data["action"] is None:
+            data = {k: v for k, v in data.items() if k != "action"}
+        valid_skills = {"shoulder_today", "rest_days", "workout_brief", "weekly_review"}
+        if "skill" in data and data["skill"] not in valid_skills:
+            data = {k: v for k, v in data.items() if k != "skill"}
+    return _OnlineReply.model_validate(data)
 
 
 _JOINT_TERMS: dict[Joint, str] = {
@@ -79,7 +94,7 @@ _JOINT_TERMS: dict[Joint, str] = {
     "shoulder": r"(?:khop )?vai",
     "lower_back": r"lung duoi|that lung",
 }
-_SYMPTOM = r"(?:dau|nhuc|sung|e|chan thuong)"
+_SYMPTOM = r"(?:dau|nhuc|sung|e|moi|cang|chan thuong)"
 _MOVE = re.compile(r"\b(?:doi|doi lai|chuyen|hoan doi|chuyen doi|lui|hoan|sap xep lai) (?:lich|buoi|ngay|thu|t[2-7]|hom nay|chu nhat|cn|tu|sang|qua)\b")
 _DELOAD = re.compile(r"\b(?:deload|giam (?:tai|khoi luong|cuong do|volume|so rep|so hiep)|tap nhe (?:hon|lai))\b")
 _HYPOTHETICAL = re.compile(r"\b(?:gia su|neu|co (?:the )?(?:gay|lam))\b|^(?:cach|tai sao)\b")
@@ -145,9 +160,9 @@ def _resolve_day(token: str, today: date) -> str | None:
     return DAYS[index if index is not None else int(token[-1]) - 2]
 
 
-def _reschedule(text: str, today: date) -> CapybaraReply:
+def _reschedule(text: str, today: date, previous: IntentParams | None = None) -> CapybaraReply:
     matches = list(_DAY.finditer(text))
-    from_day, to_day = None, None
+    from_day, to_day = (previous.from_day, previous.to_day) if previous else (None, None)
     if 1 <= len(matches) <= 2:
         first = matches[0]
         first_day = _resolve_day(first[0], today)
@@ -164,8 +179,14 @@ def _reschedule(text: str, today: date) -> CapybaraReply:
                     from_day = second_day
             elif re.search(r"\bhoan doi\b", text) and re.search(r"\b(?:voi|va)\b", between):
                 from_day, to_day = first_day, second_day
+            else:
+                from_day, to_day = None, None
         elif first_is_destination:
             to_day = first_day
+        elif previous and previous.from_day and not previous.to_day:
+            to_day = first_day
+        elif previous and previous.to_day and not previous.from_day:
+            from_day = first_day
         else:
             from_day = first_day
 
@@ -241,8 +262,33 @@ def _injury(text: str, mentions_schedule_change: bool) -> CapybaraReply | None:
     )
 
 
+@lru_cache(maxsize=1)
+def _get_offline_catalog() -> tuple[dict, ...]:
+    try:
+        return tuple(load_catalog())
+    except Exception:
+        return ()
+
+
+def _match_catalog_exercise(text: str) -> dict | None:
+    best_score = 0
+    best_item = None
+    for item in _get_offline_catalog():
+        candidates = (
+            _normalize(item.get("name", "")),
+            _normalize(item.get("name_en", "")),
+            _normalize(str(item.get("id", "")).replace("_", " ")),
+        )
+        for cand in candidates:
+            if len(cand) >= 4 and re.search(rf"\b{re.escape(cand)}\b", text):
+                if len(cand) > best_score:
+                    best_score = len(cand)
+                    best_item = item
+    return best_item
+
+
 def _offline_qa(text: str) -> CapybaraReply:
-    if re.search(r"\b(?:chong day|hit dat|push[ -]?ups?)\b", text) and not re.search(r"\b(?:dau|nhuc)\b", text):
+    if re.search(r"\b(?:chong day|hit dat|push[ -]?ups?)\b", text) and not re.search(r"\b(?:dau|nhuc|moi)\b", text):
         answer = "Khi chống đẩy, thử giữ thân người thẳng và hạ xuống có kiểm soát. Bạn muốn hỏi thêm về tư thế hay số rep?"
     elif re.search(r"\b(?:thu vien|tim bai tap)\b", text):
         answer = "Mở mục Thư viện để tìm bài tập theo tên, nhóm cơ hoặc dụng cụ bạn có."
@@ -255,7 +301,26 @@ def _offline_qa(text: str) -> CapybaraReply:
     elif re.search(r"\b(?:deload|giam tai)\b", text):
         answer = "Giảm tải là giảm khối lượng hoặc độ khó của buổi tập. Bạn muốn hỏi cách giảm tải hay đề nghị điều chỉnh lịch?"
     else:
-        answer = "Capy có thể giúp bạn tìm hiểu bài tập Calisthenics hoặc cách dùng Kế hoạch, Thư viện và Live HUD. Bạn muốn hỏi phần nào?"
+        matched_ex = _match_catalog_exercise(text)
+        if matched_ex:
+            steps = matched_ex.get("steps") or []
+            mistakes = matched_ex.get("common_mistakes") or []
+            step_text = ". ".join(s.rstrip(".") for s in steps[:2]) + "." if steps else matched_ex.get("description", "")
+            mistake_text = f" Tránh lỗi: {mistakes[0]}" if mistakes else ""
+            safety = f" Lưu ý an toàn: {matched_ex['safety_notes']}" if matched_ex.get("safety_notes") else ""
+            answer = f"{matched_ex['name']}: {step_text}{mistake_text}{safety}".strip()
+        elif re.search(r"\b(?:khoi dong|warm up)\b", text):
+            answer = "Trước buổi tập nên khởi động 5–7 phút bằng xoay khớp cổ tay, vai, hông, gối và vài hiệp bài nhẹ để tăng lưu thông máu."
+        elif re.search(r"\b(?:gian co|stretch)\b", text):
+            answer = "Sau buổi tập hãy giãn các nhóm cơ vừa tập 20–30 giây mỗi động tác, kết hợp hít thở chậm để giảm căng cơ."
+        elif re.search(r"\b(?:dinh duong|protein|an gi|calo|uong nuoc)\b", text):
+            answer = "Sau buổi tập 1–2 giờ nên bổ sung đủ đạm (trứng, ức gà, cá, đậu) kèm tinh bột vừa phải và uống đủ nước để cơ phục hồi tốt."
+        elif re.search(r"\b(?:hit tho|tho khi tap)\b", text):
+            answer = "Nguyên tắc chung là hít vào khi hạ người hoặc chuẩn bị, và thở ra đều khi dùng lực đẩy hoặc kéo lên."
+        elif re.search(r"\b(?:doms|nhuc moi co|phuc hoi)\b", text):
+            answer = "Đau mỏi cơ nhẹ sau tập là phản ứng bình thường khi cơ hồi phục. Bạn nên ngủ đủ, uống nước và xem đồng hồ phục hồi ở mục Đánh giá."
+        else:
+            answer = "Capy có thể giúp bạn tìm hiểu bài tập Calisthenics, dinh dưỡng phục hồi hoặc cách dùng Kế hoạch, Thư viện và Live HUD. Bạn muốn hỏi phần nào?"
     return _reply("QA_FITNESS_APP", answer)
 
 
@@ -281,7 +346,8 @@ def _rest_preferences(text: str, today: date, previous: IntentParams | None) -> 
 
 
 def classify_intent(message: str, *, today: date | None = None,
-                    rest_context: IntentParams | None = None) -> CapybaraReply:
+                    rest_context: IntentParams | None = None,
+                    move_context: IntentParams | None = None) -> CapybaraReply:
     """Classify and respond locally, without calling FIT-AI or modifying a plan."""
     text = _normalize(message)
     if _NON_ACTION.search(text) or _HYPOTHETICAL.search(text):
@@ -303,17 +369,27 @@ def classify_intent(message: str, *, today: date | None = None,
                       params=rest, skill="rest_days")
     if move and deload:
         return _reply("RESCHEDULE_DELOAD", "Bạn muốn dời lịch hay giảm tải buổi tập trước?")
-    if move:
-        return _reschedule(text, today or date.today())
+    if move or (move_context is not None and _DAY.search(text) and not deload):
+        return _reschedule(text, today or date.today(), previous=move_context)
     if deload:
         return _deload(text)
     return _offline_qa(text)
 
 
-def respond_to_message(message: str, *, today: date | None = None,
-                       rest_context: IntentParams | None = None) -> CapybaraReply:
+def respond_to_message(
+    message: str,
+    *,
+    today: date | None = None,
+    rest_context: IntentParams | None = None,
+    move_context: IntentParams | None = None,
+    user_context: str | None = None,
+    timeout: tuple[float, float] = (2.0, 5.0),
+    max_tokens: int = 320,
+) -> CapybaraReply:
     """Consult FIT-AI for each chat turn and keep schedule operations validated locally."""
-    offline = classify_intent(message, today=today, rest_context=rest_context)
+    offline = classify_intent(
+        message, today=today, rest_context=rest_context, move_context=move_context,
+    )
     if not os.getenv("FITAI_API_KEY", "").strip():
         return offline
 
@@ -321,20 +397,36 @@ def respond_to_message(message: str, *, today: date | None = None,
     if rest_context is not None:
         context = rest_context.model_dump(include={"rest_days", "week", "rest_day"}, exclude_none=True)
         prompt = json.dumps({"message": message, "pending_rest_preferences": context}, ensure_ascii=False)
+    elif move_context is not None:
+        context = move_context.model_dump(include={"from_day", "to_day"}, exclude_none=True)
+        prompt = json.dumps({"message": message, "pending_move_preferences": context}, ensure_ascii=False)
+
+    system_prompt = (
+        f"{CAPYBARA_SYSTEM_PROMPT}\n\n[Ngữ cảnh người dùng]\n{user_context}"
+        if user_context
+        else CAPYBARA_SYSTEM_PROMPT
+    )
     try:
         raw = complete_with_school_ai(
-            prompt, system_prompt=CAPYBARA_SYSTEM_PROMPT, max_tokens=320, timeout=(2.0, 5.0),
+            prompt, system_prompt=system_prompt, max_tokens=max_tokens, timeout=timeout,
         )
-        online = _OnlineReply.model_validate_json(raw)
-    except (FitAIServiceError, ValidationError):
+        online = _parse_online_reply(raw)
+    except (FitAIServiceError, ValidationError, ValueError):
         return offline
 
     if not online.reply.strip().removesuffix(SIGNATURE).strip():
         return offline
-    offline.response_mode = "fit_ai"
-    text = _normalize(message)
-    if _NON_ACTION.search(text) or _HYPOTHETICAL.search(text) or offline.action or offline.skill or offline.intent != "QA_FITNESS_APP":
+    if offline.action or offline.skill or offline.intent != "QA_FITNESS_APP":
         return offline
+
+    text = _normalize(message)
+    if _NON_ACTION.search(text) or _HYPOTHETICAL.search(text):
+        if online.intent == "QA_FITNESS_APP":
+            result = _reply("QA_FITNESS_APP", online.reply)
+            result.response_mode = "fit_ai"
+            return result
+        return offline
+
     educational = _EDUCATIONAL.search(text)
     if online.skill and (not educational or online.skill in {"workout_brief", "weekly_review"}):
         params = online.params or IntentParams()

@@ -1,6 +1,6 @@
 """Build Capybara's schedule proposals and factual answers from FitSense data."""
 from copy import deepcopy
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from itertools import combinations
 
 from src.adaptive_weekly_plan import DAYS, muscle_tags, recovery_warnings
@@ -162,7 +162,9 @@ def workout_brief(schedule, workouts, evaluations, catalog, today):
         opening = f"Hôm nay ({day['day']}) trong lịch có: {', '.join(names) or 'chưa có bài tập'}."
     if not (workouts or evaluations):
         return f"{opening} Chưa có dữ liệu buổi tập để tính hồi phục."
-    recovery = compute_muscle_recovery(workouts, evaluations, catalog=catalog)
+    recovery = compute_muscle_recovery(
+        workouts, evaluations, catalog=catalog, now=datetime.combine(today, datetime.now().time()),
+    )
     unfinished = [f"{row['short_name']} ({row['countdown_text'].lower()})" for row in recovery if row["remaining_seconds"] > 0]
     return (
         f"{opening} Heatmap đang ghi nhận còn hồi phục: {', '.join(unfinished)}."

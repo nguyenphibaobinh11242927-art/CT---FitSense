@@ -15,6 +15,19 @@ export const RECOVERY_COLORS = Object.freeze({
   ready: "#22C55E",
 });
 
+export const STRETCH_TIPS = Object.freeze({
+  chest: "Giãn ngực khung cửa (Doorway Chest Stretch): giữ cẳng tay vuông góc mép cửa, xoay thân 30s mỗi bên.",
+  back: "Giãn lưng tư thế em bé (Child's Pose): vươn dài hai tay về trước, hít thở sâu 30–45s.",
+  quads: "Giãn đùi trước đứng (Standing Quad Stretch): gập gót về mông, giữ cổ chân 30s mỗi bên.",
+  hamstrings: "Giãn đùi sau ngồi gập người (Seated Hamstring Stretch): giữ lưng thẳng, gập từ hông 30s.",
+  glutes: "Giãn mông chữ 4 (Figure-4 Stretch): nằm ngửa bắt chéo cổ chân lên đùi, kéo nhẹ 30–45s mỗi bên.",
+  shoulders: "Giãn vai chéo ngực (Cross-Body Shoulder Stretch): kéo nhẹ khuỷu tay qua ngực 25–30s mỗi bên.",
+  biceps: "Giãn tay trước tựa tường (Wall Biceps Stretch): áp lòng bàn tay lên tường phía sau, xoay vai nhẹ 30s.",
+  triceps: "Giãn tay sau qua đầu (Overhead Triceps Stretch): gập cẳng tay sau gáy, tay kia ấn nhẹ khuỷu 30s.",
+  core: "Giãn bụng tư thế rắn hổ mang (Cobra Stretch): chống tay nâng ngực, giữ hông áp sàn 25–30s.",
+  calves: "Giãn bắp chân tựa tường (Wall Calf Stretch): bước lùi một chân giữ gót chạm sàn 30s mỗi bên.",
+});
+
 export const ANATOMICAL_SHAPES = Object.freeze({
   front: [
     {
@@ -510,6 +523,15 @@ export function mountMuscleHeatmapSection(rootEl, heatmapData, options = {}) {
       inspector.appendChild(inspTop);
       inspector.appendChild(inspMeta);
       inspector.appendChild(inspFoot);
+
+      const stretchTip = STRETCH_TIPS[selectedMuscle.muscle_key];
+      if (stretchTip) {
+        const stretchEl = doc.createElement("div");
+        stretchEl.className = "mh-inspector-stretch";
+        stretchEl.style.cssText = "margin-top: 0.45rem; font-size: 0.8rem; color: var(--accent-cyan); line-height: 1.45;";
+        stretchEl.textContent = `🧘 Gợi ý giãn cơ: ${stretchTip}`;
+        inspector.appendChild(stretchEl);
+      }
       anatomyCard.appendChild(inspector);
     }
 

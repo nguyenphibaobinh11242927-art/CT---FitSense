@@ -47,7 +47,7 @@ class TestHudFixesUI(unittest.TestCase):
         with open(self.workout_js_path, "r", encoding="utf-8") as f:
             js = f.read()
 
-        self.assertIn("../workers/pose_landmarker.worker.js?v=3.0.4", js)
+        self.assertIn("../workers/pose_landmarker.worker.js?v=3.0.5", js)
         self.assertIn('{ type: "module", name: "fitsense-pose-landmarker" }', js)
         self.assertIn('if (this.videoSourceType !== "none")', js)
 
@@ -108,9 +108,90 @@ class TestHudFixesUI(unittest.TestCase):
         with open(self.app_js_path, "r", encoding="utf-8") as f:
             app_js = f.read()
 
-        self.assertIn("/css/workout.css?v=3.0.2", html)
-        self.assertIn("/js/app.js?v=3.1.6", html)
-        self.assertIn("./views/workout.js?v=3.0.12", app_js)
+        self.assertIn("/css/workout.css?v=3.0.3", html)
+        self.assertIn("/js/app.js?v=3.1.12", html)
+        self.assertIn("./views/workout.js?v=3.0.17", app_js)
+        self.assertIn("./views/library.js?v=3.0.8", app_js)
+        self.assertIn("./views/progress.js?v=3.0.10", app_js)
+        self.assertIn("./components/space-bg.js?v=3.1.1", app_js)
+
+    def test_pose_worker_optimizations_and_space_bg_pause(self):
+        with open(self.worker_js_path, "r", encoding="utf-8") as f:
+            worker_js = f.read()
+        with open(self.workout_js_path, "r", encoding="utf-8") as f:
+            workout_js = f.read()
+        space_bg_path = os.path.join(self.base_dir, "frontend", "js", "components", "space-bg.js")
+        with open(space_bg_path, "r", encoding="utf-8") as f:
+            space_bg_js = f.read()
+
+        for token in (
+            "probeHardwareWebGL",
+            "failIfMajorPerformanceCaveat: true",
+            'powerPreference: "high-performance"',
+            "prepareInferenceInput",
+            "SLOW_GPU_THRESHOLD_MS",
+            "delegate-change",
+        ):
+            self.assertIn(token, worker_js)
+
+        self.assertIn("setPaused(", space_bg_js)
+        self.assertIn("globalThis.__FitSenseSpaceBg = this;", space_bg_js)
+        self.assertIn("globalThis.__FitSenseSpaceBg?.setPaused?.(true);", workout_js)
+        self.assertIn("globalThis.__FitSenseSpaceBg?.setPaused?.(false);", workout_js)
+        self.assertIn("if (!data.skipped)", workout_js)
+
+    def test_hud_canvas_preserves_video_aspect_ratio(self):
+        with open(self.workout_css_path, "r", encoding="utf-8") as f:
+            css = f.read()
+
+        canvas_match = re.search(r"\.hud-canvas-el\s*\{(.*?)\}", css, re.DOTALL)
+        self.assertIsNotNone(canvas_match)
+        canvas_body = canvas_match.group(1)
+        self.assertIn("object-fit: contain;", canvas_body)
+        self.assertIn("object-position: center;", canvas_body)
+
+        light_active_match = re.search(
+            r'\[data-theme="light"\]\s*\.hud-stage\.active\s*\{(.*?)\}', css, re.DOTALL
+        )
+        self.assertIsNotNone(light_active_match)
+        self.assertIn("background: #060b17;", light_active_match.group(1))
+
+    def test_library_single_exercise_handoff_timed_manual_and_plotly_fallback(self):
+        library_js = os.path.join(self.base_dir, "frontend", "js", "views", "library.js")
+        progress_js = os.path.join(self.base_dir, "frontend", "js", "views", "progress.js")
+        with open(library_js, "r", encoding="utf-8") as f:
+            lib_src = f.read()
+        with open(progress_js, "r", encoding="utf-8") as f:
+            prog_src = f.read()
+        with open(self.workout_js_path, "r", encoding="utf-8") as f:
+            workout_src = f.read()
+
+        self.assertIn("buildSingleWorkoutList(", lib_src)
+        self.assertIn('window.startWorkoutSession(id, ex?.name || name, numericTarget, "Tập tự chọn", exercises);', lib_src)
+        self.assertIn('window.startWorkoutSession(ex.id, ex.name, numericTarget, "Tập tự chọn", exercises);', lib_src)
+        self.assertIn("isTimedExercise(", workout_src)
+        self.assertIn('id="up-next-sets-hint"', workout_src)
+        self.assertIn("formatTargetRepsDisplay(", workout_src)
+        self.assertIn("renderFallbackSvgCharts(", prog_src)
+        self.assertIn("const timeoutMs = 6000;", prog_src)
+
+    def test_workout_hud_respects_rest_days_without_default_exercises(self):
+        with open(self.workout_js_path, "r", encoding="utf-8") as f:
+            workout_src = f.read()
+
+        for token in (
+            "isRestDayToday",
+            "applyRestDayState(",
+            "renderRestDayView(",
+            'id="workout-rest-day-card"',
+            'id="btn-rest-open-planner"',
+            'id="btn-rest-open-library"',
+            "todayDay.is_rest",
+            "const wasClosed = this.sessionClosed && !this._pendingExplicitStart;",
+        ):
+            self.assertIn(token, workout_src)
+
+        self.assertIn('this.switchGateAuthTab("login");', open(self.app_js_path, "r", encoding="utf-8").read())
 
 
 if __name__ == "__main__":

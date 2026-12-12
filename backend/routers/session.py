@@ -405,6 +405,13 @@ def _localize_primary_muscle(cat_ex: dict | None, fallback: str = "") -> str:
     return MUSCLES.get(pm, str(pm))
 
 
+def _is_timed_exercise(exercise_id: str = "", exercise_name: str = "", raw_reps: Any = "") -> bool:
+    if isinstance(raw_reps, str) and re.match(r"^\s*\d+\s*(s|giây|sec)\b", raw_reps, re.IGNORECASE):
+        return True
+    combined = f"{exercise_id} {exercise_name}".lower()
+    return bool(re.search(r"\b(?:plank|side_plank|wall_sit|hold|tĩnh)\b", combined))
+
+
 def _build_session_exercises(
     session: dict,
     payload: SessionFinishRequest,
@@ -427,20 +434,37 @@ def _build_session_exercises(
             cat_ex = _lookup_catalog(ex_id, str(item.get("name") or ""))
             ex_name = str(item.get("name") or (cat_ex["name"] if cat_ex else ex_id))
             ex_reps = max(0, _positive_int(item.get("reps"), 0) if item.get("reps") not in (None, "", 0, "0") else 0)
-            target_reps = max(1, _positive_int(item.get("target_reps"), session["target_reps"]))
-            comp = round(min(100.0, ex_reps / target_reps * 100.0), 1)
-            entry: dict[str, Any] = {
-                "id": ex_id,
-                "name": ex_name,
-                "reps": ex_reps,
-                "target_reps": target_reps,
-                "completion_rate": comp,
-                "primary_muscle": str(item.get("primary_muscle") or _localize_primary_muscle(cat_ex)),
-            }
+            ex_dur = max(0, _positive_int(item.get("duration_sec"), 0) if item.get("duration_sec") not in (None, "", 0, "0") else 0)
+            is_timed = bool(item.get("is_timed")) or (ex_dur > 0 and ex_reps == 0 and _is_timed_exercise(ex_id, ex_name))
+            if is_timed:
+                target_dur = max(1, _positive_int(item.get("target_duration_sec"), 30))
+                comp = round(min(100.0, ex_dur / target_dur * 100.0), 1)
+                entry: dict[str, Any] = {
+                    "id": ex_id,
+                    "name": ex_name,
+                    "reps": 0,
+                    "target_reps": 0,
+                    "duration_sec": ex_dur,
+                    "target_duration_sec": target_dur,
+                    "is_timed": True,
+                    "completion_rate": comp,
+                    "primary_muscle": str(item.get("primary_muscle") or _localize_primary_muscle(cat_ex)),
+                }
+            else:
+                target_reps = max(1, _positive_int(item.get("target_reps"), session["target_reps"]))
+                comp = round(min(100.0, ex_reps / target_reps * 100.0), 1)
+                entry = {
+                    "id": ex_id,
+                    "name": ex_name,
+                    "reps": ex_reps,
+                    "target_reps": target_reps,
+                    "completion_rate": comp,
+                    "primary_muscle": str(item.get("primary_muscle") or _localize_primary_muscle(cat_ex)),
+                }
             if item.get("substitute"):
                 entry["substitute"] = str(item["substitute"])
             normalized_all.append(entry)
-        non_zero = [entry for entry in normalized_all if entry["reps"] > 0]
+        non_zero = [entry for entry in normalized_all if entry["reps"] > 0 or entry.get("duration_sec", 0) > 0]
         if non_zero:
             return non_zero
         if payload.duration_seconds > 0:
@@ -512,14 +536,17 @@ def finish_session(payload: SessionFinishRequest, request: Request = None):
             if payload.active_seconds is not None
             else server_active_seconds
         )
-        est_calories = round(reps * 0.4 + (effective_active_seconds / 60) * 4, 1)
-        completion_rate = min(100.0, reps / summary["total_target_reps"] * 100)
         catalog = get_catalog()
+        completion_rate = min(100.0, reps / summary["total_target_reps"] * 100)
         session_exercises = _build_session_exercises(session, payload, summary, reps, completion_rate, catalog)
+        timed_sec_done = sum(int(item.get("duration_sec") or 0) for item in session_exercises if item.get("is_timed"))
+        if session["mode"] == "manual" and timed_sec_done > 0:
+            completion_rate = min(100.0, (reps + timed_sec_done) / summary["total_target_reps"] * 100)
+        est_calories = round(reps * 0.4 + (max(effective_active_seconds, timed_sec_done) / 60) * 4, 1)
         record = record_workout(
             exercise_id=session["exercise_id"],
             reps=reps,
-            duration_sec=payload.duration_seconds,
+            duration_sec=max(payload.duration_seconds, timed_sec_done),
             rpe=payload.rpe if payload.outcome == "completed" else None,
             notes=payload.feedback_notes or "",
             calories=est_calories,

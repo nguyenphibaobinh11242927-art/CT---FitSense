@@ -78,7 +78,7 @@ test("camera startup delays AI initialization and requests CPU inference on iPho
   assert.equal(initMessage.forceCPU, true);
 });
 
-test("unsupported workers attempt main-thread MediaPipe fallback instead of disabling camera", async () => {
+test("unsupported browsers disable pose AI instead of falling back to main-thread inference", async () => {
   const status = {textContent: ""};
   let modelRequested = false;
   const source = readFileSync(new URL("../frontend/js/views/workout.js", import.meta.url), "utf8")
@@ -104,9 +104,9 @@ test("unsupported workers attempt main-thread MediaPipe fallback instead of disa
   await new Promise((resolve) => setTimeout(resolve, 0));
   await new Promise((resolve) => setTimeout(resolve, 0));
 
-  assert.equal(modelRequested, true);
-  assert.match(source, /createMainThreadDetector/);
-  assert.match(source, /\.detectForVideo\s*\(/);
+  assert.equal(modelRequested, false);
+  assert.match(status.textContent, /chế độ tập thủ công/);
+  assert.doesNotMatch(source, /createMainThreadDetector|\.detectForVideo\s*\(/);
 });
 
 test("technical HUD values are only written when their displayed value changes", () => {

@@ -195,3 +195,43 @@ def test_chat_endpoint_preserves_dispatcher_contract_offline(monkeypatch):
     }
     assert client.post("/api/capybara/chat", json={"message": "  "}).status_code == 422
     assert client.post("/api/capybara/chat", json={"message": "a" * 1001}).status_code == 422
+
+
+def test_fit_ai_answers_hypothetical_and_non_action_questions_safely(monkeypatch):
+    monkeypatch.setenv("FITAI_API_KEY", "test")
+    for msg, expected in [
+        ("Cách tập squat đúng kỹ thuật?", "Giữ lưng trung lập và hạ hông sâu vừa sức."),
+        ("Tại sao tập squat lại đau lưng?", "Có thể do võng lưng hoặc thiếu gồng core."),
+        ("Nếu bị đau cổ tay khi chống đẩy thì sao?", "Nên đổi sang nắm tay hoặc tựa tường."),
+        ("Hôm nay tôi không còn đau gối nữa", "Tuyệt vời! Bạn có thể quay lại tập nhẹ nhàng."),
+    ]:
+        monkeypatch.setattr(
+            capybara_agent,
+            "complete_with_school_ai",
+            lambda *_a, text=expected, **_kw: json.dumps({"intent": "QA_FITNESS_APP", "reply": text, "action": None}),
+        )
+        res = capybara_agent.respond_to_message(msg)
+        assert res.response_mode == "fit_ai"
+        assert res.action is None
+        assert res.skill is None
+        assert expected in res.reply
+
+
+def test_offline_catalog_qa_symptom_expansion_and_multiturn_move(monkeypatch):
+    monkeypatch.delenv("FITAI_API_KEY", raising=False)
+    squat_qa = capybara_agent.respond_to_message("Cách tập squat đúng?")
+    assert squat_qa.response_mode == "offline"
+    assert squat_qa.intent == "QA_FITNESS_APP"
+    assert "Squat" in squat_qa.reply
+
+    wrist_tired = capybara_agent.classify_intent("Mỏi cổ tay quá", today=date(2026, 11, 18))
+    assert wrist_tired.intent == "INJURY_REPORT"
+    assert wrist_tired.action == "swap_exercise_for_injury"
+    assert wrist_tired.params.joint == "wrist"
+
+    turn1 = capybara_agent.classify_intent("Đổi lịch tập giúp mình", today=date(2026, 11, 18))
+    assert turn1.action is None
+    turn2 = capybara_agent.classify_intent("Thứ 6 sang Thứ 7", today=date(2026, 11, 18), move_context=turn1.params)
+    assert turn2.action == "move_workout_day"
+    assert turn2.params.from_day == "Thứ 6"
+    assert turn2.params.to_day == "Thứ 7"

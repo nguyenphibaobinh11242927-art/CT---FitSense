@@ -600,6 +600,38 @@ def get_analytics(timeframe: str = "week", request: Request = None):
         sync_user_progress_for_request(request)
         return build_progress_analytics(list(WORKOUT_HISTORY), timeframe=timeframe)
 
+def _compute_weekly_volume(
+    history_snap: list[dict[str, Any]],
+    reference_date: date | None = None,
+) -> list[dict[str, Any]]:
+    """Aggregate completed reps and active minutes across the last 5 calendar weeks."""
+    today = reference_date or date.today()
+    current_monday = today - timedelta(days=today.weekday())
+    buckets = [
+        {"week": "Tuần 1", "reps": 0, "minutes": 0},
+        {"week": "Tuần 2", "reps": 0, "minutes": 0},
+        {"week": "Tuần 3", "reps": 0, "minutes": 0},
+        {"week": "Tuần 4", "reps": 0, "minutes": 0},
+        {"week": "Tuần này", "reps": 0, "minutes": 0},
+    ]
+    earliest = current_monday - timedelta(days=28)
+    for w in history_snap:
+        if not isinstance(w, dict) or w.get("status") == "abandoned":
+            continue
+        try:
+            d = date.fromisoformat(str(w.get("actual_date") or ""))
+        except ValueError:
+            continue
+        if not (earliest <= d <= today):
+            continue
+        weeks_ago = (current_monday - (d - timedelta(days=d.weekday()))).days // 7
+        bucket_idx = 4 - weeks_ago
+        if 0 <= bucket_idx <= 4:
+            buckets[bucket_idx]["reps"] += int(w.get("reps") or 0)
+            buckets[bucket_idx]["minutes"] += round(float(w.get("duration_sec") or 0) / 60.0)
+    return buckets
+
+
 @router.get("/stats")
 def get_stats(request: Request = None):
     schedule = None
@@ -613,11 +645,13 @@ def get_stats(request: Request = None):
     with _PROGRESS_LOCK:
         sync_user_progress_for_request(request)
         history_snap = list(WORKOUT_HISTORY)
-        total_workouts = len(history_snap)
-        total_reps = sum(w.get("reps", 0) for w in history_snap)
-        total_calories = round(sum(w.get("calories", 0) for w in history_snap), 1)
-        total_duration_min = round(sum(w.get("duration_sec", 0) for w in history_snap) / 60, 1)
-        rpe_scores = [w.get("rpe", 7) for w in history_snap if w.get("rpe", 7) is not None]
+        completed_snap = [w for w in history_snap if w.get("status", "completed") != "abandoned"]
+        total_workouts = len(completed_snap)
+        abandoned_workouts = len(history_snap) - total_workouts
+        total_reps = sum(w.get("reps", 0) for w in completed_snap)
+        total_calories = round(sum(w.get("calories", 0) for w in completed_snap), 1)
+        total_duration_min = round(sum(w.get("duration_sec", 0) for w in completed_snap) / 60, 1)
+        rpe_scores = [w.get("rpe", 7) for w in completed_snap if w.get("rpe", 7) is not None]
         avg_rpe = round(sum(rpe_scores) / len(rpe_scores), 1) if rpe_scores else 0.0
 
         streak = compute_streak(history_snap, weekly_schedule=schedule)
@@ -628,18 +662,20 @@ def get_stats(request: Request = None):
             if _is_valid_completion_rate(workout.get("completion_rate"))
         ]
         avg_completion_rate = round(sum(rates) / len(rates), 1) if rates else 0.0
+        weekly_vol = list(WEEKLY_VOLUME) if IS_DEMO_PROGRESS_LOADED else _compute_weekly_volume(completed_snap)
 
         return {
             "total_workouts": total_workouts,
+            "abandoned_workouts": abandoned_workouts,
             "total_reps": total_reps,
             "total_calories": total_calories,
             "total_duration_min": total_duration_min,
             "average_rpe": avg_rpe,
             "average_completion_rate": avg_completion_rate,
-            "invalid_completion_rate_records": total_workouts - len(rates),
+            "invalid_completion_rate_records": len(history_snap) - len(rates),
             **streak,
             "personal_records": compute_personal_records(history_snap),
-            "weekly_volume": list(WEEKLY_VOLUME),
+            "weekly_volume": weekly_vol,
         }
 
 

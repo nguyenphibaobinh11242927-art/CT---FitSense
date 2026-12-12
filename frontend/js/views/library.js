@@ -295,6 +295,37 @@ export const LibraryView = {
     }
   },
 
+  buildSingleWorkoutList(ex, fallbackId = "", fallbackName = "") {
+    const id = ex?.id || fallbackId || "squat";
+    const name = ex?.name || fallbackName || "Bài tập";
+    const text = `${id} ${name} ${ex?.name_en || ""}`.toLowerCase();
+    const isTimed = /\b(plank|side_plank|wall_sit|hold|tĩnh)\b/i.test(text);
+    const reps = isTimed ? "30s" : 12;
+    const numericTarget = isTimed ? 30 : 12;
+    const musclesMap = this.meta?.muscles || {};
+    const equipMap = this.meta?.equipment || {};
+    const primaryMuscle = Array.isArray(ex?.primary_muscles) && ex.primary_muscles.length
+      ? ex.primary_muscles.map((m) => musclesMap[m] || m).join(", ")
+      : "Toàn thân";
+    const equipment = Array.isArray(ex?.equipment) && ex.equipment.length
+      ? ex.equipment.map((eq) => equipMap[eq] || eq).join(", ")
+      : "Bodyweight";
+    return {
+      numericTarget,
+      exercises: [{
+        id,
+        name,
+        sets: 3,
+        reps,
+        rest_sec: 60,
+        primary_muscle: primaryMuscle,
+        equipment,
+        difficulty: ex?.difficulty || "Beginner",
+        form_tip: ex?.steps?.[0] || ex?.safety_notes || "",
+      }],
+    };
+  },
+
   bindCardEvents() {
     const container = document.getElementById("view-library");
     if (!container) return;
@@ -325,7 +356,9 @@ export const LibraryView = {
       btn.addEventListener("click", () => {
         const id = btn.getAttribute("data-id");
         const name = btn.getAttribute("data-name");
-        window.startWorkoutSession(id, name, 12);
+        const ex = (this.catalog || []).find((item) => item.id === id);
+        const { numericTarget, exercises } = this.buildSingleWorkoutList(ex, id, name);
+        window.startWorkoutSession(id, ex?.name || name, numericTarget, "Tập tự chọn", exercises);
       });
     });
   },
@@ -427,7 +460,8 @@ export const LibraryView = {
 
       modalBody.querySelector("#btn-modal-start-workout")?.addEventListener("click", () => {
         modalBackdrop.classList.remove("active");
-        window.startWorkoutSession(ex.id, ex.name, 12);
+        const { numericTarget, exercises } = this.buildSingleWorkoutList(ex, ex.id, ex.name);
+        window.startWorkoutSession(ex.id, ex.name, numericTarget, "Tập tự chọn", exercises);
       });
     } catch (e) {
       modalBody.innerHTML = `<div style="color: var(--accent-crimson); padding: 1.5rem;">Lỗi tải bài tập: ${e.message}</div>`;

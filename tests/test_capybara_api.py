@@ -274,3 +274,27 @@ def test_fit_ai_can_route_an_unrecognized_request_to_a_draft(env, monkeypatch):
     assert reply["preview"]
     assert reply["applied"] is False
     assert weekly_action_storage.read_plan(EMAIL_A, date.today() + timedelta(days=7)) is None
+
+
+def test_multiturn_move_and_contextual_no_change_replies(env):
+    client, plan, _history = env
+    monkeypatch_move = client.post(CHAT, headers=TOKEN_A, json={"message": "Đổi lịch tập giúp mình"}).json()
+    assert monkeypatch_move["preview"] is None
+    follow = client.post(CHAT, headers=TOKEN_A, json={"message": "Thứ 4 sang Thứ 5"}).json()
+    assert follow["action"] == "move_workout_day"
+    assert follow["preview"] is not None
+    assert confirm(client, follow).json()["applied"] is True
+
+    # Completed day deload gives specific reason instead of generic message
+    planner.USER_SCHEDULES[EMAIL_A][2]["is_rest"] = False
+    planner.USER_SCHEDULES[EMAIL_A][2]["exercises"] = [{"id": "squat", "name": "Squat", "sets": 3, "reps": 10}]
+    planner.USER_SCHEDULES[EMAIL_A][2]["workout_status"] = "completed"
+    deload_done = client.post(CHAT, headers=TOKEN_A, json={"message": "giảm tải 30%"}).json()
+    assert deload_done["applied"] is False
+    assert "hoàn thành" in deload_done["reply"].lower()
+
+    # Wrist pain when schedule has no wrist-heavy exercise suggests safe alternatives
+    wrist_safe = client.post(CHAT, headers=TOKEN_A, json={"message": "mỏi cổ tay"}).json()
+    assert wrist_safe["applied"] is False
+    assert "cổ tay" in wrist_safe["reply"].lower()
+    assert "Lịch hiện tại đã phù hợp" not in wrist_safe["reply"]

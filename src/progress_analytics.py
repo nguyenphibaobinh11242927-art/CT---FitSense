@@ -60,11 +60,39 @@ def _count_unique_sessions(df: pd.DataFrame) -> int:
     return len(set(effective_keys))
 
 
+def _expand_pr_records(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Expand multi-exercise workout records into per-exercise PR candidates, excluding abandoned workouts."""
+    rows: list[dict[str, Any]] = []
+    for record in history:
+        if not isinstance(record, dict) or record.get("status") == "abandoned":
+            continue
+        actual_date = record.get("actual_date")
+        exercises = record.get("exercises")
+        if isinstance(exercises, list) and len(exercises) > 0:
+            single_sub = len(exercises) == 1
+            for sub in exercises:
+                if not isinstance(sub, dict):
+                    continue
+                sub_dur = sub.get("duration_sec")
+                if sub_dur is None and single_sub:
+                    sub_dur = record.get("duration_sec", 0)
+                rows.append({
+                    "actual_date": actual_date,
+                    "exercise_id": sub.get("id") or sub.get("exercise_id") or record.get("exercise_id", ""),
+                    "exercise_name": sub.get("name") or sub.get("exercise_name") or record.get("exercise_name", ""),
+                    "reps": sub.get("reps", 0),
+                    "duration_sec": sub_dur or 0,
+                })
+        else:
+            rows.append(record)
+    return rows
+
+
 def compute_personal_records(
     history: list[dict[str, Any]],
     reference_date: date | None = None,
 ) -> dict[str, str]:
-    """Compute genuine Personal Records (PRs) from valid, non-future workout history."""
+    """Compute genuine Personal Records (PRs) from valid, non-future completed workout history."""
     default_prs = {
         "Squat Thể dục": "Chưa ghi nhận",
         "Standard Push-up": "Chưa ghi nhận",
@@ -74,8 +102,12 @@ def compute_personal_records(
     if not history:
         return default_prs
 
+    expanded = _expand_pr_records(history)
+    if not expanded:
+        return default_prs
+
     today = reference_date or date.today()
-    df = pd.DataFrame(history)
+    df = pd.DataFrame(expanded)
     if df.empty:
         return default_prs
 
@@ -173,13 +205,14 @@ def build_progress_analytics(
     df["rpe"] = pd.to_numeric(_get_series(df, "rpe", 7), errors="coerce").fillna(7).astype(float)
     df["exercise_id"] = _get_series(df, "exercise_id", "").fillna("").astype(str)
     df["exercise_name"] = _get_series(df, "exercise_name", "").fillna("").astype(str)
+    df["status"] = _get_series(df, "status", "completed").fillna("completed").astype(str)
 
-    # Exclude invalid dates and future dates (> today) from completed workout statistics
+    # Exclude invalid dates, future dates (> today), and abandoned sessions from completed statistics
     valid_df = df[parsed_ts.notna()].copy()
     if valid_df.empty:
         return _empty_result(invalid_date_count)
 
-    valid_df = valid_df[valid_df["parsed_date"] <= today].copy()
+    valid_df = valid_df[(valid_df["parsed_date"] <= today) & (valid_df["status"] != "abandoned")].copy()
     if valid_df.empty:
         return _empty_result(invalid_date_count)
 
@@ -196,12 +229,27 @@ def build_progress_analytics(
     if filtered_df.empty:
         return _empty_result(invalid_date_count)
 
-    filtered_df["is_plank"] = filtered_df.apply(
-        lambda r: _is_plank_exercise(r["exercise_id"], r["exercise_name"]), axis=1
-    )
-    filtered_df["plank_sec"] = filtered_df.apply(
-        lambda r: int(r["duration_sec"]) if r["is_plank"] else 0, axis=1
-    )
+    def _record_plank_sec(row) -> int:
+        if _is_plank_exercise(row["exercise_id"], row["exercise_name"]):
+            return int(row["duration_sec"])
+        orig = history[row.name] if isinstance(row.name, int) and 0 <= row.name < len(history) else {}
+        subs = orig.get("exercises") if isinstance(orig, dict) else None
+        if isinstance(subs, list):
+            plank_durs = [
+                int(sub.get("duration_sec") or 0)
+                for sub in subs
+                if isinstance(sub, dict)
+                and _is_plank_exercise(
+                    str(sub.get("id") or sub.get("exercise_id") or ""),
+                    str(sub.get("name") or sub.get("exercise_name") or ""),
+                )
+            ]
+            if plank_durs:
+                return max(plank_durs)
+        return 0
+
+    filtered_df["plank_sec"] = filtered_df.apply(_record_plank_sec, axis=1)
+    filtered_df["is_plank"] = filtered_df["plank_sec"] > 0
 
     # Group by date (sorted chronologically for Plotly line/bar progression)
     grouped = (

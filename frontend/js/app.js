@@ -8,14 +8,14 @@ import { Store } from "./state.js?v=3.0.0";
 import { Toast } from "./components/toast.js?v=3.0.1";
 import { Capybara } from "./components/capybara.js?v=3.0.4";
 import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.4";
-import { SpaceBg } from "./components/space-bg.js?v=3.1.0";
+import { SpaceBg } from "./components/space-bg.js?v=3.1.1";
 
 import { DashboardView } from "./views/dashboard.js?v=3.0.4";
-import { PlannerView } from "./views/planner.js?v=3.0.8";
-import { LibraryView } from "./views/library.js?v=3.0.7";
-import { WorkoutView } from "./views/workout.js?v=3.0.12";
-import { ProgressView } from "./views/progress.js?v=3.0.6";
-import { ProfileView } from "./views/profile.js?v=3.0.6";
+import { PlannerView } from "./views/planner.js?v=3.0.11";
+import { LibraryView } from "./views/library.js?v=3.0.8";
+import { WorkoutView } from "./views/workout.js?v=3.0.17";
+import { ProgressView } from "./views/progress.js?v=3.0.10";
+import { ProfileView } from "./views/profile.js?v=3.0.7";
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -84,6 +84,7 @@ class FitSenseApp {
     DashboardView.resetState();
     PlannerView.resetState();
     LibraryView.resetState();
+    WorkoutView.resetState();
     ProgressView.resetState();
     ProfileView.resetState();
   }
@@ -107,14 +108,24 @@ class FitSenseApp {
 
     // Initialize Capybara AI Chat Component (SCRUM-31)
     CapybaraChat.init();
-    document.addEventListener("capy:plan-updated", () => {
-      PlannerView.scheduleData = null;
+    const handleAppDataSync = (event) => {
+      const detail = event?.detail || {};
+      const source = detail.source || null;
+      if (source !== "planner") PlannerView.scheduleData = null;
       DashboardView.lastRenderTime = 0;
+      ProgressView.lastRenderTime = 0;
       LibraryView.catalog = [];
-      if (this.currentView === "planner") void PlannerView.render(true);
+      if (source !== "profile") ProfileView.profileData = null;
+      WorkoutView.markScheduleDirty();
+
+      if (this.currentView === "planner" && source !== "planner") void PlannerView.render(true);
       else if (this.currentView === "dashboard") void DashboardView.render(true);
       else if (this.currentView === "library") void LibraryView.render(true);
-    });
+      else if (this.currentView === "progress" && source !== "progress") void ProgressView.render(true);
+      else if (this.currentView === "profile" && source !== "profile") void ProfileView.render(true);
+    };
+    document.addEventListener("capy:plan-updated", handleAppDataSync);
+    document.addEventListener("capy:schedule-changed", handleAppDataSync);
 
     // Global helper methods for cross-view navigation
     window.navigateTo = (viewName, forceRefresh = false) => this.switchView(viewName, true, forceRefresh);
@@ -135,9 +146,13 @@ class FitSenseApp {
       const selectedPrescription = Array.isArray(exerciseListOrPrescription)
         ? prescription
         : exerciseListOrPrescription || prescription;
+      WorkoutView._pendingExplicitStart = true;
       void this.switchView("workout")
         .then(() => WorkoutView.startSession(exId, exName, reps, day, exerciseList, selectedPrescription))
-        .catch((error) => console.error("Could not start workout session:", error));
+        .catch((error) => {
+          WorkoutView._pendingExplicitStart = false;
+          console.error("Could not start workout session:", error);
+        });
     };
 
     // Check Authentication Status:
@@ -168,6 +183,15 @@ class FitSenseApp {
     this.resetUserViewCaches();
     Store.set("user", null);
     CapybaraChat.setActiveUser(null);
+    this.switchGateAuthTab("login");
+    this.switchAuthTab("login");
+    [
+      "gate-login-password", "gate-reg-name", "gate-reg-email", "gate-reg-password", "gate-reg-password-confirm",
+      "login-password", "reg-name", "reg-email", "reg-password", "reg-password-confirm",
+    ].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.value = "";
+    });
     const gate = document.getElementById("auth-gate-screen");
     const appWrapper = document.getElementById("app-wrapper");
     if (gate) gate.style.display = "flex";
@@ -301,7 +325,14 @@ class FitSenseApp {
         modal.classList.remove("active");
         const firstEx = todayDay.exercises?.[0];
         if (firstEx) {
-          window.startWorkoutSession(firstEx.id || "squat", firstEx.name, parseInt(firstEx.reps) || 12, todayDay.day);
+          window.startWorkoutSession(
+            firstEx.id || "squat",
+            firstEx.name,
+            parseInt(firstEx.reps, 10) || 12,
+            todayDay.day,
+            todayDay.exercises || [firstEx],
+            firstEx
+          );
         }
       });
     } catch (e) {

@@ -1789,5 +1789,101 @@ def test_audit_regression_catalog_persistence_auth_security_and_dom_safety(tmp_p
         assert progress._CURRENT_PROGRESS_EMAIL == "saver@fitsense.vn"
 
 
+def test_equipment_realignment_mixed_timed_manual_finish_and_dynamic_weekly_volume(tmp_path):
+    from backend.routers import auth, planner, progress
+    from backend import weekly_action_storage
+    from src import profile as profile_mod
+
+    with (
+        patch.object(auth, "USERS_FILE", tmp_path / "users.json"),
+        patch.object(profile_mod, "PROFILE_DIR", tmp_path / "profiles"),
+        patch.object(progress, "PROGRESS_STORE", tmp_path / "progress"),
+        patch.object(weekly_action_storage, "STORE", tmp_path / "plans"),
+    ):
+        auth.SESSION_TOKENS.clear()
+        auth.CURRENT_SESSION.clear()
+        planner.USER_SCHEDULES.clear()
+        progress.WORKOUT_HISTORY.clear()
+        progress.EVALUATION_HISTORY.clear()
+        progress.IS_DEMO_PROGRESS_LOADED = False
+        progress._CURRENT_PROGRESS_EMAIL = None
+
+        client = TestClient(app)
+        reg = client.post("/api/auth/register", json={
+            "name": "Equip Tester",
+            "email": "equip@fitsense.vn",
+            "password": "Password123",
+            "restrictions": ["Không có hạn chế nào (Thể trạng hoàn toàn khỏe mạnh)"],
+            "equipment": ["Thảm yoga/thể dục", "Ghế tựa / Điểm tựa cao"],
+        })
+        assert reg.status_code == 200
+        headers = {"X-FitSense-Session": reg.json()["session_token"]}
+
+        # Inject a chair-requiring exercise (tricep_dip) into schedule, then switch to Bodyweight only
+        client.post("/api/planner/update-day", headers=headers, json={
+            "day": "Thứ 2",
+            "focus": "Thân trên",
+            "is_rest": False,
+            "exercises": [{"id": "tricep_dip", "name": "Dips trên ghế", "sets": 3, "reps": "10", "equipment": "Ghế tựa / Điểm tựa cao"}],
+        })
+        prof_res = client.put("/api/profile", headers=headers, json={
+            "name": "Equip Tester",
+            "email": "equip@fitsense.vn",
+            "restrictions": ["Không có hạn chế nào (Thể trạng hoàn toàn khỏe mạnh)"],
+            "equipment": ["Không có dụng cụ (Chỉ tập Bodyweight)"],
+        })
+        assert prof_res.status_code == 200
+        assert prof_res.json()["schedule_updated"] is True
+        updated_sched = client.get("/api/planner/week", headers=headers).json()["schedule"]
+        mon_ids = [ex["id"] for ex in updated_sched[0]["exercises"]]
+        assert "tricep_dip" not in mon_ids
+
+        # Mixed rep + timed manual finish preserves reps=16 and completion_rate=100.0
+        s_start = client.post("/api/session/start", headers=headers, json={
+            "exercise_id": "push_up",
+            "target_reps": 8,
+            "total_sets": 2,
+            "mode": "manual",
+            "exercise_list": [
+                {"id": "push_up", "name": "Hít đất chuẩn", "sets": 2, "reps": 8},
+                {"id": "plank", "name": "Plank khuỷu tay", "sets": 2, "reps": "30s"},
+            ],
+        })
+        sid = s_start.json()["session_id"]
+        fin = client.post("/api/session/finish", headers=headers, json={
+            "session_id": sid,
+            "exercise_id": "push_up",
+            "completed_reps": 16,
+            "duration_seconds": 65,
+            "rpe": 6,
+            "outcome": "completed",
+            "exercises": [
+                {"id": "push_up", "name": "Hít đất chuẩn", "reps": 16, "target_reps": 16},
+                {"id": "plank", "name": "Plank khuỷu tay", "reps": 0, "duration_sec": 60, "target_duration_sec": 60, "is_timed": True},
+            ],
+        })
+        assert fin.status_code == 200
+        rec = fin.json()["record"]
+        assert rec["reps"] == 16
+        assert rec["completion_rate"] == 100.0
+
+        # Add an abandoned session and verify stats exclude it from completed totals/PRs while weekly_volume is dynamic
+        ab_start = client.post("/api/session/start", headers=headers, json={
+            "exercise_id": "squat", "target_reps": 10, "mode": "manual",
+        }).json()["session_id"]
+        client.post("/api/session/finish", headers=headers, json={
+            "session_id": ab_start, "exercise_id": "squat", "completed_reps": 99,
+            "duration_seconds": 60, "outcome": "abandoned",
+        })
+        stats = client.get("/api/progress/stats", headers=headers).json()
+        assert stats["total_workouts"] == 1
+        assert stats["abandoned_workouts"] == 1
+        assert stats["total_reps"] == 16
+        assert stats["personal_records"]["Standard Push-up"] == "16 reps"
+        assert stats["personal_records"]["Plank Tĩnh"] == "1p 0s"
+        assert stats["personal_records"]["Squat Thể dục"] == "Chưa ghi nhận"
+        assert stats["weekly_volume"][-1]["reps"] == 16
+
+
 if __name__ == "__main__":
     unittest.main()

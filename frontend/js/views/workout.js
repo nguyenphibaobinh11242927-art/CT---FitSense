@@ -157,7 +157,7 @@ async function loadModelBuffer() {
 
 async function createWorkerDetector(modelBytes) {
   const worker = new Worker(
-    new URL("../workers/pose_landmarker.worker.js?v=3.0.4", import.meta.url),
+    new URL("../workers/pose_landmarker.worker.js?v=3.0.5", import.meta.url),
     { type: "module", name: "fitsense-pose-landmarker" }
   );
   const modelBuffer = modelBytes.slice().buffer;
@@ -175,6 +175,7 @@ async function createWorkerDetector(modelBytes) {
     const detector = {
       kind: "worker",
       worker,
+      delegate: null,
       pending: false,
       latestResult: null,
       nextFrameId: 0,
@@ -198,6 +199,7 @@ async function createWorkerDetector(modelBytes) {
     worker.onmessage = ({ data }) => {
       if (data?.type === "ready" && !settled) {
         settled = true;
+        detector.delegate = data.delegate || null;
         clearTimeout(initTimer);
         resolve(detector);
       } else if (data?.type === "error" && !settled) {
@@ -205,12 +207,17 @@ async function createWorkerDetector(modelBytes) {
         clearTimeout(initTimer);
         worker.terminate();
         reject(new Error(data.message || "Pose worker initialization failed."));
+      } else if (data?.type === "delegate-change") {
+        detector.delegate = data.delegate || detector.delegate;
       } else if (data?.type === "result") {
         detector.pending = false;
-        detector.latestResult = {
-          id: data.id,
-          landmarks: data.landmarks,
-        };
+        if (data.delegate) detector.delegate = data.delegate;
+        if (!data.skipped) {
+          detector.latestResult = {
+            id: data.id,
+            landmarks: data.landmarks,
+          };
+        }
       } else if (data?.type === "frame-error") {
         void detector.fallback(new Error(data.message || "Pose worker inference failed."));
       }
@@ -281,6 +288,12 @@ export const WorkoutView = {
   sessionId: null,
   workoutMode: "ai",
   modeSessions: new Map(),
+  scheduleDirty: true,
+  hasExplicitSession: false,
+  isRestDayToday: false,
+  restDayInfo: null,
+  _pendingExplicitStart: false,
+  _scheduleSyncPromise: null,
   modeRequest: null,
   sessionStartRequest: null,
   sessionClosed: false,
@@ -467,7 +480,33 @@ export const WorkoutView = {
       },
     });
 
-    if (!forceRefresh && container.children.length > 0) {
+    const wasClosed = this.sessionClosed && !this._pendingExplicitStart;
+    if (wasClosed) {
+      this.sessionClosed = false;
+      this.hasExplicitSession = false;
+      this.scheduleDirty = true;
+      this.workoutMode = "ai";
+      this.sessionId = null;
+      this.exerciseList = [];
+    }
+
+    if (!forceRefresh && !wasClosed && container.children.length > 0) {
+      if (!this._pendingExplicitStart && this.isIdleWorkout() && (this.scheduleDirty || !this.hasExplicitSession)) {
+        await this.syncTodayScheduleIfIdle();
+      }
+      if (this.isRestDayToday && !this.hasExplicitSession) {
+        this.renderRestDayView(container);
+        return;
+      }
+      if (!container.querySelector?.("#workout-rest-day-card")) {
+        return;
+      }
+    }
+    if (!this._pendingExplicitStart && this.isIdleWorkout() && (this.scheduleDirty || this.exerciseList.length === 0 || this.isRestDayToday)) {
+      await this.syncTodayScheduleIfIdle();
+    }
+    if (this.isRestDayToday && !this.hasExplicitSession) {
+      this.renderRestDayView(container);
       return;
     }
     if (this.exerciseList.length === 0) {
@@ -521,7 +560,7 @@ export const WorkoutView = {
                   </h4>
                   <span class="badge badge-info" id="up-next-progress-badge">Bài 1/3</span>
                 </div>
-                <div style="font-size: 0.82rem; color: var(--text-muted);">
+                <div id="up-next-sets-hint" style="font-size: 0.82rem; color: var(--text-muted);">
                   Tự động chuyển bài khi xong đủ ${this.totalSets} hiệp
                 </div>
               </div>
@@ -864,6 +903,192 @@ export const WorkoutView = {
     this.updateSessionTimerDisplay();
   },
 
+  isIdleWorkout() {
+    if (this.sessionClosed) return true;
+    if (this.isWorkingOut || this.isResting || this.videoSourceType !== "none") return false;
+    if (this.sessionStartTime > 0 || this.activeDurationMs > 0 || this.repCount > 0) return false;
+    if (this.workoutMode === "manual" && this.lastWorkoutActivityAt && this.manualSetReps?.size > 0) return false;
+    return true;
+  },
+
+  markScheduleDirty() {
+    this.scheduleDirty = true;
+    if (this.isIdleWorkout()) {
+      this.hasExplicitSession = false;
+      this.sessionId = null;
+      this.modeSessions = new Map();
+      this.sessionClosed = false;
+      const sec = typeof document !== "undefined" ? document.getElementById("view-workout") : null;
+      if (sec?.classList.contains("active")) {
+        void this.syncTodayScheduleIfIdle();
+      }
+    }
+  },
+
+  applyRestDayState(dayData = null) {
+    this.isRestDayToday = true;
+    this.restDayInfo = {
+      day: dayData?.day || "Hôm nay",
+      focus: dayData?.focus || "Nghỉ ngơi phục hồi (Rest Day)",
+      ai_reason: dayData?.ai_reason || "Hãy để cơ bắp phục hồi và nạp năng lượng cho các buổi rèn luyện tiếp theo nhé!",
+    };
+    this.exerciseList = [];
+    this.currentExerciseIdx = 0;
+    this.sessionId = null;
+    this.modeSessions = new Map();
+    this.sessionClosed = false;
+    this.manualSetReps = new Map();
+    this.manualBulkEntries = new Map();
+  },
+
+  renderRestDayView(container) {
+    if (!container || typeof document === "undefined") return;
+    const info = this.restDayInfo || {};
+    const dayLabel = escapeHtml(info.day || "Hôm nay");
+    const focusLabel = escapeHtml(info.focus || "Nghỉ ngơi phục hồi (Rest Day)");
+    const reasonText = escapeHtml(info.ai_reason || "Hãy để cơ bắp phục hồi và nạp năng lượng cho các buổi rèn luyện tiếp theo nhé!");
+    container.innerHTML = `
+      <div class="fitsense-card" id="workout-rest-day-card" style="max-width: 780px; margin: 1.5rem auto; padding: 2rem;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.25rem;">
+          <div>
+            <span style="font-size: 0.78rem; text-transform: uppercase; font-weight: 700; color: var(--accent-cyan); letter-spacing: 0.5px;">
+              LIVE HUD • ${dayLabel}
+            </span>
+            <h2 style="font-size: 1.45rem; font-weight: 800; margin-top: 0.25rem; color: var(--text-primary);">
+              ${focusLabel}
+            </h2>
+          </div>
+          <span class="badge badge-beginner" style="font-size: 0.85rem; padding: 0.4rem 0.85rem;">
+            🛌 Ngày nghỉ hồi phục
+          </span>
+        </div>
+
+        <div class="ai-reason-box" style="margin-bottom: 1.5rem;">
+          💡 <b>Ghi chú từ AI:</b> ${reasonText}
+        </div>
+
+        <div style="text-align: center; padding: 1.75rem 1rem; border-radius: var(--radius-md); background: var(--surface-card); border: 1px solid var(--border-subtle); margin-bottom: 1.5rem;">
+          <div style="font-size: 2.6rem; margin-bottom: 0.5rem;">🧘</div>
+          <h3 style="font-size: 1.15rem; font-weight: 800; color: var(--text-primary); margin-bottom: 0.4rem;">
+            Hôm nay (${dayLabel}) là Ngày Nghỉ Ngơi (Rest Day)
+          </h3>
+          <p style="font-size: 0.9rem; color: var(--text-secondary); max-width: 520px; margin: 0 auto;">
+            Giáo án tuần không xếp bài tập cho hôm nay để cơ bắp phục hồi tối ưu. Bạn vẫn có thể xem Kế hoạch tuần hoặc tự chọn một bài từ Thư viện nếu muốn tập bổ sung.
+          </p>
+        </div>
+
+        <div style="display: flex; justify-content: center; gap: 0.85rem; flex-wrap: wrap;">
+          <button class="btn btn-outline" id="btn-rest-open-planner">
+            📅 Xem Kế hoạch tuần
+          </button>
+          <button class="btn btn-primary" id="btn-rest-open-library">
+            📚 Chọn bài tập tự do từ Thư viện
+          </button>
+        </div>
+      </div>
+    `;
+    container.querySelector?.("#btn-rest-open-planner")?.addEventListener("click", () => {
+      window.navigateTo?.("planner");
+    });
+    container.querySelector?.("#btn-rest-open-library")?.addEventListener("click", () => {
+      window.navigateTo?.("library");
+    });
+  },
+
+  applyExerciseListState(exercises, dayName = null) {
+    if (!Array.isArray(exercises) || exercises.length === 0) return;
+    this.isRestDayToday = false;
+    this.restDayInfo = null;
+    this.exerciseList = JSON.parse(JSON.stringify(exercises));
+    this.currentExerciseIdx = 0;
+    const first = this.exerciseList[0];
+    this.exerciseId = first?.id || "squat";
+    this.exerciseName = first?.name || "Bodyweight Squat";
+    this.totalSets = parseInt(first?.sets, 10) || 3;
+    this.targetReps = parseInt(first?.reps, 10) || 12;
+    this.holdSeconds = first?.hold_seconds ?? 0;
+    this.restSeconds = first?.rest_sec ?? 60;
+    this.restDurationSec = this.restSeconds;
+    this.day = dayName;
+    this.currentSet = 1;
+    this.repCount = 0;
+    this.sessionId = null;
+    this.modeSessions = new Map();
+    this.sessionClosed = false;
+    this.manualSetReps = new Map();
+    this.manualBulkEntries = new Map();
+    this.renderUpNextListUI();
+    this.updateSetsDisplay();
+    this.renderManualBulkList();
+  },
+
+  async syncTodayScheduleIfIdle() {
+    if (!this.isIdleWorkout() || this._pendingExplicitStart) return false;
+    if (typeof API?.planner?.getWeek !== "function") return false;
+    if (this._scheduleSyncPromise) return this._scheduleSyncPromise;
+
+    this._scheduleSyncPromise = (async () => {
+      try {
+        const weekData = await API.planner.getWeek();
+        if (!this.isIdleWorkout() || this._pendingExplicitStart) return false;
+        const todayName = weekData?.today_name || "";
+        const schedule = weekData?.schedule || [];
+        const todayDay = schedule.find(
+          (d) => d.day && todayName && d.day.toLowerCase() === todayName.toLowerCase()
+        ) || schedule[0];
+        if (todayDay && !todayDay.is_rest && Array.isArray(todayDay.exercises) && todayDay.exercises.length > 0) {
+          this.applyExerciseListState(todayDay.exercises, todayDay.day);
+          const container = typeof document !== "undefined" ? document.getElementById("view-workout") : null;
+          if (container?.querySelector?.("#workout-rest-day-card")) {
+            await this.render(true);
+          }
+        } else if (todayDay && (todayDay.is_rest || !Array.isArray(todayDay.exercises) || todayDay.exercises.length === 0)) {
+          this.applyRestDayState(todayDay);
+          const container = typeof document !== "undefined" ? document.getElementById("view-workout") : null;
+          if (container && container.children.length > 0) {
+            this.renderRestDayView(container);
+          }
+        } else if (this.exerciseList.length === 0) {
+          this.applyExerciseListState(DEFAULT_SESSION_EXERCISES, todayDay?.day || null);
+        }
+        this.scheduleDirty = false;
+        return true;
+      } catch (e) {
+        console.warn("Could not sync today's schedule in WorkoutView:", e);
+        return false;
+      } finally {
+        this._scheduleSyncPromise = null;
+      }
+    })();
+    return this._scheduleSyncPromise;
+  },
+
+  resetState() {
+    void this.leave();
+    this.exerciseList = [];
+    this.currentExerciseIdx = 0;
+    this.sessionId = null;
+    this.modeSessions = new Map();
+    this.scheduleDirty = true;
+    this.hasExplicitSession = false;
+    this.isRestDayToday = false;
+    this.restDayInfo = null;
+    this._pendingExplicitStart = false;
+    this._scheduleSyncPromise = null;
+    this.sessionClosed = false;
+    this.isWorkingOut = false;
+    this.isResting = false;
+    this.repCount = 0;
+    this.sessionStartTime = 0;
+    this.activeDurationMs = 0;
+    this.manualSetReps = new Map();
+    this.manualBulkEntries = new Map();
+    if (typeof document !== "undefined") {
+      const container = document.getElementById("view-workout");
+      if (container) container.innerHTML = "";
+    }
+  },
+
   async startSession(
     exerciseId,
     exerciseName,
@@ -872,6 +1097,8 @@ export const WorkoutView = {
     exerciseList = [],
     prescription = {}
   ) {
+    this._pendingExplicitStart = true;
+    try {
     await this.leave();
     this.bindActiveTimeVisibilityListener();
     this.sessionStartTime = 0;
@@ -888,6 +1115,10 @@ export const WorkoutView = {
     this.sessionStartRequest = null;
     this.modeSessions = new Map();
     this.workoutMode = "ai";
+    this.hasExplicitSession = true;
+    this.isRestDayToday = false;
+    this.restDayInfo = null;
+    this.scheduleDirty = false;
     this.sessionClosed = this.sessionClosing = false;
     this.frameId = 0;
     this.manualSetReps = new Map();
@@ -937,6 +1168,7 @@ export const WorkoutView = {
     await this.render();
     this.renderUpNextListUI();
     this.updateSetsDisplay();
+    this.renderManualBulkList();
 
     try {
       if (this.exerciseId === "custom" || (this.exerciseId || "").startsWith("custom")) {
@@ -952,6 +1184,9 @@ export const WorkoutView = {
       }
     } catch (e) {
       console.warn("Could not create backend session:", e);
+    }
+    } finally {
+      this._pendingExplicitStart = false;
     }
   },
 
@@ -1063,10 +1298,27 @@ export const WorkoutView = {
     return true;
   },
 
+  isTimedExercise(ex) {
+    const rawReps = String(ex?.reps ?? "").trim();
+    if (/^\d+\s*(s|giây|sec)\b/i.test(rawReps)) return true;
+    const text = `${ex?.id || ""} ${ex?.name || ""}`.toLowerCase();
+    return /\b(plank|side_plank|wall_sit|hold|tĩnh)\b/i.test(text);
+  },
+
+  formatTargetRepsDisplay(ex, repsValue) {
+    const raw = String(repsValue ?? ex?.reps ?? 12).trim();
+    if (/^\d+\s*(s|giây|sec)\b/i.test(raw)) {
+      return raw.replace(/\s*(giây|sec)\b/i, "s");
+    }
+    return this.isTimedExercise(ex) ? `${parseInt(raw, 10) || 30}s` : `${raw} reps`;
+  },
+
   getManualExerciseDefaults(ex) {
+    const isTimed = this.isTimedExercise(ex);
     return {
       sets: Math.max(1, Math.min(10, parseInt(ex?.sets, 10) || 3)),
-      reps: Math.max(1, Math.min(300, parseInt(ex?.reps, 10) || this.targetReps || 12)),
+      reps: Math.max(1, Math.min(300, parseInt(ex?.reps, 10) || (isTimed ? 30 : (this.targetReps || 12)))),
+      isTimed,
     };
   },
 
@@ -1095,12 +1347,15 @@ export const WorkoutView = {
         this.manualBulkEntries.set(idx, { ...defaults });
       }
       const entry = this.manualBulkEntries.get(idx);
+      const isTimed = Boolean(entry.isTimed ?? defaults.isTimed);
+      const unitLabel = isTimed ? "Giây" : "Reps";
+      const totalUnit = isTimed ? "s" : " reps";
       const rowTotal = (Number(entry.sets) || 0) * (Number(entry.reps) || 0);
       return `
-        <div class="manual-bulk-row" data-ex-idx="${idx}">
+        <div class="manual-bulk-row" data-ex-idx="${idx}" data-is-timed="${isTimed ? "1" : "0"}">
           <div class="manual-bulk-info">
             <div class="manual-bulk-name">${idx + 1}. ${escapeHtml(ex.name || "Bài tập")}</div>
-            <div class="manual-bulk-target">Mục tiêu: ${defaults.sets} hiệp × ${defaults.reps}</div>
+            <div class="manual-bulk-target">Mục tiêu: ${defaults.sets} hiệp × ${defaults.reps}${isTimed ? "s" : ""}</div>
           </div>
           <div class="manual-bulk-inputs">
             <label class="manual-bulk-field">
@@ -1109,10 +1364,10 @@ export const WorkoutView = {
             </label>
             <span class="manual-bulk-sep">×</span>
             <label class="manual-bulk-field">
-              <span>Reps</span>
+              <span>${unitLabel}</span>
               <input type="number" inputmode="numeric" class="manual-bulk-input manual-bulk-reps" data-ex-idx="${idx}" min="0" max="300" value="${escapeHtml(entry.reps)}" />
             </label>
-            <span class="manual-bulk-row-total" data-total-idx="${idx}">= ${rowTotal} reps</span>
+            <span class="manual-bulk-row-total" data-total-idx="${idx}">= ${rowTotal}${totalUnit}</span>
           </div>
         </div>
       `;
@@ -1120,6 +1375,7 @@ export const WorkoutView = {
 
     listEl.querySelectorAll(".manual-bulk-row").forEach((row) => {
       const idx = Number(row.getAttribute("data-ex-idx"));
+      const isTimed = row.getAttribute("data-is-timed") === "1";
       const setsInput = row.querySelector(".manual-bulk-sets");
       const repsInput = row.querySelector(".manual-bulk-reps");
       const totalEl = row.querySelector(".manual-bulk-row-total");
@@ -1133,8 +1389,8 @@ export const WorkoutView = {
         const sVal = Math.max(0, parseInt(setsInput?.value, 10) || 0);
         const rVal = Math.max(0, parseInt(repsInput?.value, 10) || 0);
         const nextTotal = sVal * rVal;
-        this.manualBulkEntries.set(idx, { sets: sVal, reps: rVal });
-        if (totalEl) totalEl.textContent = `= ${nextTotal} reps`;
+        this.manualBulkEntries.set(idx, { sets: sVal, reps: rVal, isTimed });
+        if (totalEl) totalEl.textContent = `= ${nextTotal}${isTimed ? "s" : " reps"}`;
         this.syncManualBulkToSetReps();
         if (this.workoutMode === "manual" && this.isWorkingOut && !this.isResting && nextTotal > prevTotal) {
           this.recordManualActivity();
@@ -1154,18 +1410,25 @@ export const WorkoutView = {
     let activeExCount = 0;
     let totalSetsDone = 0;
     let totalRepsDone = 0;
+    let totalTimedSecDone = 0;
 
     exercises.forEach((ex, idx) => {
-      const entry = this.manualBulkEntries.get(idx) || this.getManualExerciseDefaults(ex);
+      const defaults = this.getManualExerciseDefaults(ex);
+      const entry = this.manualBulkEntries.get(idx) || defaults;
+      const isTimed = Boolean(entry.isTimed ?? defaults.isTimed);
       const sets = Math.max(0, parseInt(entry.sets, 10) || 0);
-      const reps = Math.max(0, parseInt(entry.reps, 10) || 0);
-      if (sets > 0 && reps > 0) {
+      const val = Math.max(0, parseInt(entry.reps, 10) || 0);
+      if (sets > 0 && val > 0) {
         activeExCount++;
         totalSetsDone += sets;
-        totalRepsDone += sets * reps;
-        const exId = ex?.id || this.exerciseId;
-        for (let s = 1; s <= sets; s++) {
-          nextMap.set(JSON.stringify([idx, exId, s]), reps);
+        if (isTimed) {
+          totalTimedSecDone += sets * val;
+        } else {
+          totalRepsDone += sets * val;
+          const exId = ex?.id || this.exerciseId;
+          for (let s = 1; s <= sets; s++) {
+            nextMap.set(JSON.stringify([idx, exId, s]), val);
+          }
         }
       }
     });
@@ -1175,27 +1438,47 @@ export const WorkoutView = {
     if (typeof document !== "undefined") {
       const summaryEl = document.getElementById("manual-bulk-summary");
       if (summaryEl) {
-        summaryEl.innerHTML = `Tổng buổi tập: <b>${activeExCount} bài</b> · <b>${totalSetsDone} hiệp</b> · <b>${totalRepsDone} reps</b>`;
+        const parts = [`<b>${activeExCount} bài</b>`, `<b>${totalSetsDone} hiệp</b>`];
+        if (totalRepsDone > 0 || totalTimedSecDone === 0) parts.push(`<b>${totalRepsDone} reps</b>`);
+        if (totalTimedSecDone > 0) parts.push(`<b>${totalTimedSecDone}s giữ tĩnh</b>`);
+        summaryEl.innerHTML = `Tổng buổi tập: ${parts.join(" · ")}`;
       }
     }
 
     if (this.workoutMode === "manual") {
       const curEntry = this.manualBulkEntries.get(this.currentExerciseIdx);
-      const curTotal = curEntry ? Math.max(0, (parseInt(curEntry.sets, 10) || 0) * (parseInt(curEntry.reps, 10) || 0)) : 0;
+      const curTimed = Boolean(curEntry?.isTimed ?? this.isTimedExercise(exercises[this.currentExerciseIdx]));
+      const curTotal = !curTimed && curEntry
+        ? Math.max(0, (parseInt(curEntry.sets, 10) || 0) * (parseInt(curEntry.reps, 10) || 0))
+        : 0;
       this.repCount = curTotal;
       if (typeof document !== "undefined") {
         const countEl = document.getElementById("hud-rep-count");
-        if (countEl) countEl.textContent = totalRepsDone;
-        const circleLabel = document.querySelector(".rep-label");
-        const targetTotal = exercises.reduce((sum, ex) => {
+        const repTargetTotal = exercises.reduce((sum, ex) => {
           const d = this.getManualExerciseDefaults(ex);
-          return sum + d.sets * d.reps;
+          return d.isTimed ? sum : sum + d.sets * d.reps;
         }, 0);
-        if (circleLabel) circleLabel.textContent = `/ ${Math.max(1, targetTotal)} REPS`;
-        const circle = document.getElementById("rep-progress-circle");
-        if (circle) {
-          const pct = Math.min(1, totalRepsDone / Math.max(1, targetTotal));
-          circle.style.strokeDashoffset = `${440 - 440 * pct}`;
+        const timedTargetTotal = exercises.reduce((sum, ex) => {
+          const d = this.getManualExerciseDefaults(ex);
+          return d.isTimed ? sum + d.sets * d.reps : sum;
+        }, 0);
+        const circleLabel = document.querySelector(".rep-label");
+        if (repTargetTotal > 0 || totalRepsDone > 0) {
+          if (countEl) countEl.textContent = totalRepsDone;
+          if (circleLabel) circleLabel.textContent = `/ ${Math.max(1, repTargetTotal)} REPS`;
+          const circle = document.getElementById("rep-progress-circle");
+          if (circle) {
+            const pct = Math.min(1, totalRepsDone / Math.max(1, repTargetTotal));
+            circle.style.strokeDashoffset = `${440 - 440 * pct}`;
+          }
+        } else {
+          if (countEl) countEl.textContent = totalTimedSecDone;
+          if (circleLabel) circleLabel.textContent = `/ ${Math.max(1, timedTargetTotal)} GIÂY`;
+          const circle = document.getElementById("rep-progress-circle");
+          if (circle) {
+            const pct = Math.min(1, totalTimedSecDone / Math.max(1, timedTargetTotal));
+            circle.style.strokeDashoffset = `${440 - 440 * pct}`;
+          }
         }
       }
     }
@@ -1209,10 +1492,11 @@ export const WorkoutView = {
 
     const exercises = this.getManualExercisesForBulk();
     const rows = Array.from(listEl.querySelectorAll(".manual-bulk-row"));
-    let totalRepsAll = 0;
+    let totalVolumeAll = 0;
 
     for (const row of rows) {
       const idx = Number(row.getAttribute("data-ex-idx"));
+      const isTimed = row.getAttribute("data-is-timed") === "1";
       const exName = exercises[idx]?.name || "Bài tập";
       const setsInput = row.querySelector(".manual-bulk-sets");
       const repsInput = row.querySelector(".manual-bulk-reps");
@@ -1230,21 +1514,21 @@ export const WorkoutView = {
         repsInput?.classList.add("is-invalid");
         repsInput?.focus();
         repsInput?.scrollIntoView({ block: "nearest" });
-        Toast.error(`Bài "${exName}": Số reps mỗi hiệp phải là số nguyên từ 0 đến 300.`);
+        Toast.error(`Bài "${exName}": ${isTimed ? "Số giây mỗi hiệp" : "Số reps mỗi hiệp"} phải là số nguyên từ 0 đến 300.`);
         return false;
       }
 
       const sets = Number(setsRaw);
       const reps = Number(repsRaw);
-      this.manualBulkEntries.set(idx, { sets, reps });
-      totalRepsAll += sets * reps;
+      this.manualBulkEntries.set(idx, { sets, reps, isTimed });
+      totalVolumeAll += sets * reps;
     }
 
-    if (totalRepsAll <= 0) {
+    if (totalVolumeAll <= 0) {
       const firstSets = listEl.querySelector(".manual-bulk-sets");
       firstSets?.classList.add("is-invalid");
       firstSets?.focus();
-      Toast.error("Vui lòng nhập ít nhất 1 hiệp và 1 rep trước khi hoàn thành buổi tập.");
+      Toast.error("Vui lòng nhập ít nhất 1 hiệp và 1 rep hoặc 1 giây giữ trước khi hoàn thành buổi tập.");
       return false;
     }
 
@@ -1585,6 +1869,10 @@ export const WorkoutView = {
   renderUpNextListUI() {
     const container = document.getElementById("up-next-cards-container");
     const progressBadge = document.getElementById("up-next-progress-badge");
+    const setsHint = document.getElementById("up-next-sets-hint");
+    if (setsHint) {
+      setsHint.textContent = `Tự động chuyển bài khi xong đủ ${this.totalSets} hiệp`;
+    }
     if (!container) return;
 
     if (progressBadge) {
@@ -1603,6 +1891,7 @@ export const WorkoutView = {
 
       const totalSets = ex.sets || 3;
       const reps = ex.reps || 12;
+      const repsDisplay = this.formatTargetRepsDisplay(ex, reps);
       const restSec = ex.rest_sec || 60;
       const muscle = ex.primary_muscle || "Toàn thân";
       const substitute = ex.substitute || "Biến thể tương đương";
@@ -1617,7 +1906,7 @@ export const WorkoutView = {
                 <span class="badge badge-success" style="font-size: 0.72rem; padding: 0.15rem 0.5rem;">ĐÃ HOÀN THÀNH</span>
               </div>
               <div class="up-next-sub">
-                ${escapeHtml(totalSets)}/${escapeHtml(totalSets)} sets • ${escapeHtml(reps)} reps • ${escapeHtml(muscle)}
+                ${escapeHtml(totalSets)}/${escapeHtml(totalSets)} sets • ${escapeHtml(repsDisplay)} • ${escapeHtml(muscle)}
               </div>
             </div>
           </div>
@@ -1631,7 +1920,7 @@ export const WorkoutView = {
                 <span class="badge badge-primary" style="font-size: 0.72rem; padding: 0.15rem 0.5rem;">ĐANG TẬP</span>
               </div>
               <div class="up-next-sub">
-                <b>Tiến độ:</b> Hiệp ${this.currentSet}/${escapeHtml(totalSets)} • <b>Mục tiêu:</b> ${escapeHtml(reps)} reps • Nghỉ: ${escapeHtml(restSec)}s • ${escapeHtml(muscle)}
+                <b>Tiến độ:</b> Hiệp ${this.currentSet}/${escapeHtml(totalSets)} • <b>Mục tiêu:</b> ${escapeHtml(repsDisplay)} • Nghỉ: ${escapeHtml(restSec)}s • ${escapeHtml(muscle)}
               </div>
               ${ex.form_tip ? `<div class="up-next-tip">💡 ${escapeHtml(ex.form_tip)}</div>` : ""}
             </div>
@@ -1646,7 +1935,7 @@ export const WorkoutView = {
                 <span class="badge badge-outline" style="font-size: 0.72rem; padding: 0.15rem 0.5rem;">SẮP TỚI</span>
               </div>
               <div class="up-next-sub">
-                ${escapeHtml(totalSets)} sets × ${escapeHtml(reps)} reps • Nghỉ: ${escapeHtml(restSec)}s • ${escapeHtml(muscle)}
+                ${escapeHtml(totalSets)} sets × ${escapeHtml(repsDisplay)} • Nghỉ: ${escapeHtml(restSec)}s • ${escapeHtml(muscle)}
               </div>
             </div>
             <div class="up-next-actions">
@@ -1851,6 +2140,7 @@ export const WorkoutView = {
 
       this.videoSourceType = "camera";
       this.isCameraRunning = true;
+      globalThis.__FitSenseSpaceBg?.setPaused?.(true);
 
       // Mirror canvas for webcam mode
       if (this.canvasEl) this.canvasEl.style.transform = "scaleX(-1)";
@@ -1908,6 +2198,7 @@ export const WorkoutView = {
     this.activeVideoUrl = videoUrl;
     this.videoFileName = file.name;
     this.videoSourceType = "file";
+    globalThis.__FitSenseSpaceBg?.setPaused?.(true);
 
     // Do NOT mirror uploaded video file
     if (this.canvasEl) this.canvasEl.style.transform = "scaleX(1)";
@@ -2025,6 +2316,7 @@ export const WorkoutView = {
     }
 
     cancelAnimationFrame(this.animationLoopId);
+    globalThis.__FitSenseSpaceBg?.setPaused?.(false);
     this.videoSourceType = "none";
     this.isCameraRunning = false;
     this.poseTrackingLost = false;
@@ -2344,7 +2636,8 @@ export const WorkoutView = {
       if (fpsElapsed >= 1000) {
         const videoFps = (this.frameCount * 1000 / fpsElapsed).toFixed(1);
         const inferenceFps = (inferenceFrameCount * 1000 / fpsElapsed).toFixed(1);
-        setTextIfChanged(fpsBadge, `Video: ${videoFps} FPS · AI: ${inferenceFps} FPS`);
+        const delegateTag = poseDetectorInstance?.delegate ? ` (${poseDetectorInstance.delegate})` : "";
+        setTextIfChanged(fpsBadge, `Video: ${videoFps} FPS · AI: ${inferenceFps} FPS${delegateTag}`);
         this.frameCount = 0;
         inferenceFrameCount = 0;
         this.lastFpsTime = now;
@@ -2977,15 +3270,36 @@ export const WorkoutView = {
 
     const completed = [];
     (this.exerciseList || []).forEach((ex, idx) => {
+      const defaults = this.getManualExerciseDefaults(ex);
+      const entry = this.manualBulkEntries.get(idx);
+      const isTimed = Boolean(entry?.isTimed ?? defaults.isTimed);
+      if (isTimed) {
+        const setsDone = entry ? Math.max(0, parseInt(entry.sets, 10) || 0) : defaults.sets;
+        const secPerSet = entry ? Math.max(0, parseInt(entry.reps, 10) || 0) : defaults.reps;
+        const totalTimedSec = setsDone * secPerSet;
+        if (totalTimedSec <= 0) return;
+        const item = {
+          id: ex?.id || this.exerciseId,
+          name: ex?.name || this.exerciseName,
+          reps: 0,
+          target_reps: 0,
+          duration_sec: totalTimedSec,
+          target_duration_sec: defaults.sets * defaults.reps,
+          is_timed: true,
+          primary_muscle: ex?.primary_muscle || "",
+        };
+        if (ex?.substitute) item.substitute = ex.substitute;
+        completed.push(item);
+        return;
+      }
+
       const doneReps = repsByIdx.get(idx) || 0;
       if (doneReps <= 0) return;
-      const sets = Math.max(1, parseInt(ex?.sets, 10) || 3);
-      const repsPerSet = Math.max(1, parseInt(ex?.reps, 10) || this.targetReps || 10);
       const item = {
         id: ex?.id || this.exerciseId,
         name: ex?.name || this.exerciseName,
         reps: doneReps,
-        target_reps: sets * repsPerSet,
+        target_reps: defaults.sets * defaults.reps,
         primary_muscle: ex?.primary_muscle || "",
       };
       if (ex?.substitute) item.substitute = ex.substitute;
@@ -2994,15 +3308,27 @@ export const WorkoutView = {
 
     if (completed.length === 0 && (totalReps > 0 || durationSeconds > 0)) {
       const curEx = this.exerciseList?.[this.currentExerciseIdx];
+      const isTimed = this.isTimedExercise(curEx || { id: this.exerciseId, name: this.exerciseName, reps: this.targetReps });
       const sets = Math.max(1, parseInt(curEx?.sets, 10) || this.totalSets || 3);
-      const repsPerSet = Math.max(1, parseInt(curEx?.reps, 10) || this.targetReps || 10);
-      const item = {
-        id: curEx?.id || this.exerciseId,
-        name: curEx?.name || this.exerciseName,
-        reps: totalReps,
-        target_reps: sets * repsPerSet,
-        primary_muscle: curEx?.primary_muscle || "",
-      };
+      const targetPerSet = Math.max(1, parseInt(curEx?.reps, 10) || this.targetReps || (isTimed ? 30 : 10));
+      const item = isTimed
+        ? {
+            id: curEx?.id || this.exerciseId,
+            name: curEx?.name || this.exerciseName,
+            reps: 0,
+            target_reps: 0,
+            duration_sec: Math.max(1, durationSeconds || sets * targetPerSet),
+            target_duration_sec: sets * targetPerSet,
+            is_timed: true,
+            primary_muscle: curEx?.primary_muscle || "",
+          }
+        : {
+            id: curEx?.id || this.exerciseId,
+            name: curEx?.name || this.exerciseName,
+            reps: totalReps,
+            target_reps: sets * targetPerSet,
+            primary_muscle: curEx?.primary_muscle || "",
+          };
       if (curEx?.substitute) item.substitute = curEx.substitute;
       completed.push(item);
     }
@@ -3024,6 +3350,11 @@ export const WorkoutView = {
     });
     if (sessionId !== this.sessionId) return result;
     this.sessionClosed = true;
+    this.hasExplicitSession = false;
+    this.scheduleDirty = true;
+    this.workoutMode = "ai";
+    this.sessionId = null;
+    this.exerciseList = [];
     this.isResting = false;
     this.syncActiveTimer();
     const overlay = document.getElementById("hud-rest-overlay");
@@ -3049,7 +3380,9 @@ export const WorkoutView = {
           ${abandoned ? "Bỏ dở buổi tập?" : "Hoàn thành buổi tập"}
         </h3>
         <p style="font-size: 0.9rem; color: var(--text-secondary); margin-top: 0.2rem;">
-          Bạn đã ghi nhận <b>${reps} reps</b> trong <b>${Math.floor(durationSec / 60)}p ${durationSec % 60}s</b>.
+          ${reps > 0
+            ? `Bạn đã ghi nhận <b>${reps} reps</b> trong <b>${Math.floor(durationSec / 60)}p ${durationSec % 60}s</b>.`
+            : `Bạn đã hoàn thành bài giữ tĩnh trong <b>${Math.floor(durationSec / 60)}p ${durationSec % 60}s</b>.`}
         </p>
       </div>
 

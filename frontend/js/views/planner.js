@@ -20,6 +20,14 @@ const MUSCLE_LABELS_VI = {
   hip_flexors: "Cơ gập hông",
 };
 
+const EQUIPMENT_LABELS_VI = {
+  mat: "Thảm",
+  chair: "Ghế / Điểm tựa",
+  band: "Dây kháng lực",
+  wall: "Tường",
+  pullup_bar: "Xà đơn",
+};
+
 function escapeHtml(value) {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
@@ -212,8 +220,10 @@ export const PlannerView = {
         input.value = item.name;
         tr.setAttribute("data-ex-id", item.id);
         if (muscleInput) {
-          const key = item.primary_muscles?.[0];
-          muscleInput.value = MUSCLE_LABELS_VI[key] || key || "Toàn thân";
+          const muscleText = this.getPrimaryMuscleLabel(null, item);
+          muscleInput.value = muscleText;
+          tr.dataset.lastAutoMuscle = muscleText;
+          tr.dataset.muscleCustomized = "0";
         }
       }
       updateMatch();
@@ -510,7 +520,7 @@ export const PlannerView = {
 
                 <div class="ex-card-metrics">
                   <span class="ex-metric">🔢 <strong>${ex.sets}</strong> hiệp</span>
-                  <span class="ex-metric">🎯 <strong>${ex.reps}</strong> reps</span>
+                  <span class="ex-metric">🎯 <strong>${escapeHtml(ex.reps)}</strong>${/^\d+\s*(s|giây|sec)\b/i.test(String(ex.reps || "")) ? "" : " reps"}</span>
                   ${ex.hold_seconds > 0 ? `<span class="ex-metric">Giữ <strong>${ex.hold_seconds}s</strong> mỗi rep</span>` : ""}
                   <span class="ex-metric">⏱️ Nghỉ <strong>${ex.rest_sec ?? 60}s</strong></span>
                 </div>
@@ -616,7 +626,7 @@ export const PlannerView = {
         const result = await API.planner.generate(this.generationGoal || undefined);
         Toast.success(result.message || "Tạo lịch tập thành công!");
         document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
-          detail: {message: result.message || "Đã tạo lịch tập mới."},
+          detail: {source: "planner", message: result.message || "Đã tạo lịch tập mới."},
         }));
         this.scheduleData = await API.planner.getWeek();
         this.renderContent();
@@ -644,7 +654,7 @@ export const PlannerView = {
           await API.planner.reset();
           Toast.info("Đã đặt lại lịch tập tuần.");
           document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
-            detail: {message: "Đã đặt lại lịch tập tuần."},
+            detail: {source: "planner", message: "Đã đặt lại lịch tập tuần."},
           }));
           this.scheduleData = await API.planner.getWeek();
           this.renderContent();
@@ -671,6 +681,9 @@ export const PlannerView = {
         try {
           const res = await API.planner.nextWeek();
           Toast.success(res.message || `🎉 Đã chuyển sang Tuần ${nextWeek} thành công!`);
+          document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+            detail: {source: "planner", message: res.message || `Đã chuyển sang Tuần ${nextWeek}.`},
+          }));
           this.scheduleData = await API.planner.getWeek();
           this.activeDayIndex = 0;
           this.renderContent();
@@ -739,7 +752,7 @@ export const PlannerView = {
           const res = await API.planner.upload(content, file.name);
           Toast.success(res.message);
           document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
-            detail: {message: res.message || "Đã nạp giáo án mới."},
+            detail: {source: "planner", message: res.message || "Đã nạp giáo án mới."},
           }));
           this.scheduleData = await API.planner.getWeek();
           this.renderContent();
@@ -771,6 +784,14 @@ export const PlannerView = {
       const muscleInput = tr.querySelector(".ex-row-muscle");
       const delBtn = tr.querySelector(".btn-del-ex-row");
 
+      tr.dataset.lastAutoMuscle = muscleInput?.value.trim() || "";
+      tr.dataset.muscleCustomized = "0";
+
+      muscleInput?.addEventListener("input", () => {
+        const cur = muscleInput.value.trim();
+        tr.dataset.muscleCustomized = (cur && cur !== tr.dataset.lastAutoMuscle) ? "1" : "0";
+      });
+
       const updateMatch = () => {
         const val = nameInput?.value.trim() || "";
         const matched = this.findCatalogMatch(val);
@@ -781,8 +802,16 @@ export const PlannerView = {
             statusDiv.innerHTML = `<span>✅</span> <span>AI Camera: <b>${escapeHtml(matched.id)}</b> · ${escapeHtml(muscleText)}</span>`;
             statusDiv.style.color = "var(--accent-emerald)";
           }
-          if (muscleInput && (!muscleInput.value || muscleInput.value === "Toàn thân")) {
+          const currentMuscle = muscleInput?.value.trim() || "";
+          const canAutoUpdate =
+            tr.dataset.muscleCustomized !== "1" ||
+            !currentMuscle ||
+            currentMuscle === "Toàn thân" ||
+            currentMuscle === tr.dataset.lastAutoMuscle;
+          if (muscleInput && canAutoUpdate) {
             muscleInput.value = muscleText;
+            tr.dataset.lastAutoMuscle = muscleText;
+            tr.dataset.muscleCustomized = "0";
           }
         } else {
           tr.setAttribute("data-ex-id", "custom");
@@ -940,7 +969,15 @@ export const PlannerView = {
           const matched = this.findCatalogMatch(name);
           const exId = tr.getAttribute("data-ex-id") || matched?.id || "custom";
           const previous = activeDay.exercises?.[Number(tr.dataset.rowIdx)];
-          const muscle = tr.querySelector(".ex-row-muscle")?.value.trim() || matched?.primary_muscles?.[0] || "Toàn thân";
+          const muscle = tr.querySelector(".ex-row-muscle")?.value.trim() || this.getPrimaryMuscleLabel(null, matched) || "Toàn thân";
+          const eqList = Array.isArray(matched?.equipment) ? matched.equipment : [];
+          const equipmentLabel = eqList.length > 0
+            ? eqList.map((e) => EQUIPMENT_LABELS_VI[e] || e).join(", ")
+            : "Bodyweight";
+          const secList = Array.isArray(matched?.secondary_muscles) ? matched.secondary_muscles : [];
+          const secondaryLabel = secList.length > 0
+            ? secList.map((m) => MUSCLE_LABELS_VI[m] || m).join(", ")
+            : "Core";
           exercises.push({
             ...(previous?.name === name ? previous : {}),
             id: exId,
@@ -950,8 +987,8 @@ export const PlannerView = {
             hold_seconds: holdValue,
             rest_sec: restValue,
             primary_muscle: muscle,
-            secondary_muscle: matched?.secondary_muscles?.[0] || "Core",
-            equipment: matched?.equipment || "Bodyweight",
+            secondary_muscle: secondaryLabel,
+            equipment: equipmentLabel,
             difficulty: matched?.difficulty || "Beginner",
           });
         }
@@ -961,7 +998,7 @@ export const PlannerView = {
         const res = await API.planner.updateDay(activeDay.day, focus, isRest, exercises);
         Toast.success(res.message);
         document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
-          detail: {message: res.message || "Đã cập nhật giáo án tập luyện."},
+          detail: {source: "planner", message: res.message || "Đã cập nhật giáo án tập luyện."},
         }));
         this.scheduleData = await API.planner.getWeek();
         this.renderContent();
@@ -1036,7 +1073,7 @@ export const PlannerView = {
         if (res.rearranged) {
           Toast.success(`✨ ${res.message}`);
           document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
-            detail: {message: res.message || "Đã đổi lịch tập xong rồi nhé!"},
+            detail: {source: "planner", message: res.message || "Đã đổi lịch tập xong rồi nhé!"},
           }));
           this.scheduleData = await API.planner.getWeek();
           const newTodayIdx = this.scheduleData.schedule.findIndex(d => d.day.toLowerCase() === todayName.toLowerCase());
@@ -1089,7 +1126,7 @@ export const PlannerView = {
               workoutDay = todayName;
               Toast.success(`✨ ${res.message}`);
               document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
-                detail: {message: res.message || "Đã đổi lịch tập xong rồi nhé!"},
+                detail: {source: "planner", message: res.message || "Đã đổi lịch tập xong rồi nhé!"},
               }));
               this.scheduleData = await API.planner.getWeek();
               const newTodayIdx = this.scheduleData.schedule.findIndex(d => d.day.toLowerCase() === todayName.toLowerCase());
@@ -1181,7 +1218,7 @@ export const PlannerView = {
             const res = await API.planner.swap(d, c, n, index);
             Toast.success(res.message);
             document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
-              detail: {message: res.message || "Đã đổi bài tập trong giáo án."},
+              detail: {source: "planner", message: res.message || "Đã đổi bài tập trong giáo án."},
             }));
             modalBackdrop.classList.remove("active");
             this.scheduleData = await API.planner.getWeek();

@@ -322,5 +322,42 @@ class TestWorkoutStreak(unittest.TestCase):
         self.assertFalse(result["has_worked_out_today"])
 
 
+class TestPerExercisePRsAndAbandonedFiltering(unittest.TestCase):
+    def test_multi_exercise_prs_extract_each_exercise_and_exclude_abandoned(self):
+        today = date(2026, 11, 19)
+        history = [
+            {
+                "id": "sess-multi",
+                "exercise_id": "push_up",
+                "exercise_name": "Hít đất chuẩn",
+                "actual_date": today.isoformat(),
+                "reps": 16,
+                "duration_sec": 65,
+                "status": "completed",
+                "exercises": [
+                    {"id": "push_up", "name": "Hít đất chuẩn", "reps": 16, "target_reps": 16},
+                    {"id": "plank", "name": "Plank khuỷu tay", "reps": 0, "duration_sec": 60, "is_timed": True},
+                ],
+            },
+            {
+                "id": "sess-abandoned",
+                "exercise_id": "squat",
+                "exercise_name": "Squat thể dục",
+                "actual_date": today.isoformat(),
+                "reps": 99,
+                "duration_sec": 120,
+                "status": "abandoned",
+            },
+        ]
+        prs = compute_personal_records(history, reference_date=today)
+        self.assertEqual(prs["Standard Push-up"], "16 reps")
+        self.assertEqual(prs["Plank Tĩnh"], "1p 0s")
+        self.assertEqual(prs["Squat Thể dục"], "Chưa ghi nhận")
+        analytics = build_progress_analytics(history, timeframe="week", reference_date=today)
+        self.assertEqual(analytics["summary"]["total_sessions"], 1)
+        self.assertEqual(analytics["summary"]["total_reps"], 16)
+        self.assertEqual(analytics["summary"]["best_plank_sec"], 60)
+
+
 if __name__ == "__main__":
     unittest.main()

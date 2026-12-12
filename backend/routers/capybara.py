@@ -19,6 +19,7 @@ from src.capybara_actions import ActionError, apply_instant_deload, move_workout
 from src.adaptive_weekly_plan import generate_next_week_schedule
 from src.capybara_agent import Action, CapybaraReply, IntentParams, respond_to_message
 from src.capybara_coaching import review_shoulder_workout, schedule_rest_days, weekly_review, workout_brief
+from src.exercise_library import INJURIES
 from src.capybara_history import (
     append_chat_exchange,
     clear_chat_history,
@@ -155,6 +156,7 @@ class PlanDecision(BaseModel):
 
 _PENDING_PLANS: dict[str, PlanDraft] = {}
 _REST_CONTEXT: dict[str, tuple[float, IntentParams]] = {}
+_MOVE_CONTEXT: dict[str, tuple[float, IntentParams]] = {}
 _DRAFT_TTL = 600
 
 
@@ -251,9 +253,33 @@ def _preview_chat_action(email, token, reply, today):
             _remember(_REST_CONTEXT, token, (monotonic() + _DRAFT_TTL, params))
         else:
             _REST_CONTEXT.pop(token, None)
+        _MOVE_CONTEXT.pop(token, None)
         if not changes:
             if reply.skill == "shoulder_today":
                 return {"applied": False, "reply": f"{summary} 🦫✨"}
+            if reply.action == "apply_instant_deload":
+                today_day = schedule[today.weekday()]
+                if today_day.get("is_rest"):
+                    return {"applied": False, "reply": "Hôm nay là ngày nghỉ theo lịch, nên chưa có buổi tập để giảm tải. 🦫✨"}
+                if today_day.get("is_completed") or today_day.get("workout_status") in {"completed", "in_progress"}:
+                    return {"applied": False, "reply": "Buổi tập hôm nay đã bắt đầu hoặc hoàn thành nên Capy giữ nguyên. Bạn có thể chọn ngày mai hoặc chỉnh trực tiếp ở mục Kế hoạch nhé. 🦫✨"}
+                if today_day.get("instant_deload_applied"):
+                    return {"applied": False, "reply": "Buổi hôm nay đã được giảm tải trước đó rồi nên Capy giữ nguyên để tránh giảm quá sâu. 🦫✨"}
+            if reply.action == "swap_exercise_for_injury" and params.joint:
+                joint_label = INJURIES.get(params.joint, params.joint).lower()
+                equipment, limits = planner_profile_filters(load_profile(email) or {})
+                combined_limits = set(limits) | {params.joint}
+                safe_names = [
+                    ex["name"]
+                    for ex in planner.get_catalog()
+                    if combined_limits.isdisjoint(ex.get("avoid_if", []))
+                    and set(ex.get("equipment", [])).issubset(equipment)
+                ][:3]
+                suggestion = f" Nếu muốn tập thêm bài nhẹ an toàn cho {joint_label}, bạn có thể thử: {', '.join(safe_names)}." if safe_names else ""
+                return {
+                    "applied": False,
+                    "reply": f"Từ hôm nay đến cuối tuần chưa có bài nào trong lịch gây áp lực lên {joint_label}, nên lịch hiện tại đã an toàn.{suggestion} 🦫✨",
+                }
             return {"applied": False, "reply": "Lịch hiện tại đã phù hợp hoặc không có buổi nào cần đổi. 🦫✨"}
 
         draft = PlanDraft(
@@ -282,6 +308,44 @@ def _save_chat_reply(email, message, result):
     return CapybaraChatResponse(**result, persisted=persisted, persistence_error=persistence_error)
 
 
+def _build_chat_user_context(email: str, today: date) -> str:
+    parts: list[str] = []
+    try:
+        profile = load_profile(email) or {}
+    except Exception:
+        profile = {}
+    if profile:
+        goal = profile.get("goal") or "Chưa đặt"
+        level = profile.get("fitness_level") or "Chưa đặt"
+        limits = ", ".join(profile.get("restrictions") or []) or "Không"
+        equip = ", ".join(profile.get("equipment") or []) or "Chỉ Bodyweight"
+        parts.append(f"Hồ sơ: Mục tiêu={goal}; Trình độ={level}; Hạn chế={limits}; Dụng cụ={equip}.")
+    try:
+        schedule = planner.get_user_schedule(email)
+        today_day = schedule[today.weekday()]
+        if today_day.get("is_rest"):
+            parts.append(f"Lịch hôm nay ({today_day['day']}): Ngày nghỉ.")
+        else:
+            ex_names = ", ".join(ex.get("name") or ex.get("id") or "Bài tập" for ex in today_day.get("exercises", []))
+            status = "đã hoàn thành" if (today_day.get("is_completed") or today_day.get("workout_status") == "completed") else "chưa tập"
+            parts.append(f"Lịch hôm nay ({today_day['day']}, {status}): {ex_names or 'chưa có bài'}.")
+    except Exception:
+        pass
+    try:
+        history = load_chat_history(email)[-4:]
+    except Exception:
+        history = []
+    if history:
+        turns = [
+            f"{'User' if m.get('role') == 'user' else 'Capy'}: {str(m.get('text', ''))[:140]}"
+            for m in history
+            if m.get("text")
+        ]
+        if turns:
+            parts.append("Hội thoại gần đây: " + " | ".join(turns))
+    return "\n".join(parts)
+
+
 @router.post("/chat", response_model=CapybaraChatResponse)
 def chat_with_capybara(
     payload: CapybaraChatRequest,
@@ -291,16 +355,37 @@ def chat_with_capybara(
     email = _resolve_client_user(request, expected_user=x_fitsense_user)
     _, token = resolve_authenticated_session(request)
     today = date.today()
+    now = monotonic()
     with weekly_action_storage.PLAN_LOCK:
         _PENDING_PLANS.pop(token, None)
-        pending = _REST_CONTEXT.get(token)
-        if pending and pending[0] <= monotonic():
+        pending_rest = _REST_CONTEXT.get(token)
+        if pending_rest and pending_rest[0] <= now:
             _REST_CONTEXT.pop(token, None)
-            pending = None
-    if pending:
-        reply = respond_to_message(payload.message, today=today, rest_context=pending[1])
-    else:
-        reply = respond_to_message(payload.message, today=today)
+            pending_rest = None
+        pending_move = _MOVE_CONTEXT.get(token)
+        if pending_move and pending_move[0] <= now:
+            _MOVE_CONTEXT.pop(token, None)
+            pending_move = None
+    user_context = _build_chat_user_context(email, today) if email else None
+    extra_kwargs: dict[str, Any] = {
+        "timeout": (3.0, 15.0),
+        "max_tokens": 500,
+    }
+    if user_context:
+        extra_kwargs["user_context"] = user_context
+    if pending_rest:
+        extra_kwargs["rest_context"] = pending_rest[1]
+    elif pending_move:
+        extra_kwargs["move_context"] = pending_move[1]
+    try:
+        reply = respond_to_message(payload.message, today=today, **extra_kwargs)
+    except TypeError as exc:
+        if "unexpected keyword argument" not in str(exc):
+            raise
+        if pending_rest:
+            reply = respond_to_message(payload.message, today=today, rest_context=pending_rest[1])
+        else:
+            reply = respond_to_message(payload.message, today=today)
     result = reply.model_dump()
     if reply.action or reply.skill:
         if email is None:
@@ -309,11 +394,13 @@ def chat_with_capybara(
         else:
             try:
                 if reply.skill == "workout_brief":
+                    _MOVE_CONTEXT.pop(token, None)
                     workouts, evaluations = progress.read_progress_snapshot(email)
                     schedule = deepcopy(planner.get_user_schedule(email))
                     text = workout_brief(schedule, workouts, evaluations, planner.get_catalog(), today)
                     result["reply"] = f"{text} 🦫✨"
                 elif reply.skill == "weekly_review":
+                    _MOVE_CONTEXT.pop(token, None)
                     workouts, _ = progress.read_progress_snapshot(email)
                     schedule = deepcopy(planner.get_user_schedule(email))
                     result["reply"] = f"{weekly_review(schedule, workouts, today)} 🦫✨"
@@ -324,6 +411,16 @@ def chat_with_capybara(
             except (OSError, ValueError, HTTPException):
                 logger.exception("Could not prepare Capybara plan for %s", user_history_key(email)[:16])
                 result.update(applied=False, reply="Capy chưa đọc được lịch tập. Bạn thử lại nhé. 🦫✨")
+    else:
+        with weekly_action_storage.PLAN_LOCK:
+            if reply.intent == "RESCHEDULE_DELOAD" and (
+                reply.params.from_day is not None
+                or reply.params.to_day is not None
+                or "dời buổi" in reply.reply.lower()
+            ):
+                _remember(_MOVE_CONTEXT, token, (monotonic() + _DRAFT_TTL, reply.params))
+            else:
+                _MOVE_CONTEXT.pop(token, None)
     return _save_chat_reply(email, payload.message, result)
 
 
@@ -346,6 +443,7 @@ def confirm_chat_plan(
         if not payload.apply:
             _PENDING_PLANS.pop(token, None)
             _REST_CONTEXT.pop(token, None)
+            _MOVE_CONTEXT.pop(token, None)
             result = {"intent": "RESCHEDULE_DELOAD", "applied": False, "reply": "Capy đã bỏ bản xem trước. 🦫✨"}
             return _save_chat_reply(email, "Bỏ qua đề xuất", result)
         try:
@@ -362,6 +460,7 @@ def confirm_chat_plan(
             progress.clear_auto_applied_baselines(email)
         _PENDING_PLANS.pop(token, None)
         _REST_CONTEXT.pop(token, None)
+        _MOVE_CONTEXT.pop(token, None)
 
     visible = next((change for change in draft.changes if change.get("status") != "paused"), None)
     details = None
@@ -445,6 +544,7 @@ def delete_capybara_history(
     with weekly_action_storage.PLAN_LOCK:
         _PENDING_PLANS.pop(token, None)
         _REST_CONTEXT.pop(token, None)
+        _MOVE_CONTEXT.pop(token, None)
     try:
         cleared = clear_chat_history(email)
     except OSError as exc:

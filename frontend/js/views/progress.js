@@ -9,7 +9,7 @@ import { Toast } from "../components/toast.js?v=3.0.1";
 import {
   cleanupMuscleHeatmapTimer,
   mountMuscleHeatmapSection,
-} from "../components/muscle_heatmap.js?v=3.0.2";
+} from "../components/muscle_heatmap.js?v=3.0.3";
 
 function parseCompletionRate(value, fallback = 0) {
   if (value === null || value === undefined || value === "") return fallback;
@@ -36,26 +36,44 @@ function escapeHtml(str) {
 let plotlyLoadPromise = null;
 
 export function loadPlotly() {
+  const timeoutMs = 6000;
   if (globalThis.Plotly || globalThis.window?.Plotly) {
     return Promise.resolve(globalThis.Plotly || globalThis.window.Plotly);
   }
   if (plotlyLoadPromise) return plotlyLoadPromise;
 
   plotlyLoadPromise = new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+    const finish = (err, plotlyApi = null) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      if (err) {
+        plotlyLoadPromise = null;
+        reject(err);
+      } else {
+        resolve(plotlyApi);
+      }
+    };
+
+    if (typeof setTimeout === "function") {
+      timer = setTimeout(() => {
+        finish(new Error("Timed out loading the Plotly chart library."));
+      }, timeoutMs);
+      timer?.unref?.();
+    }
+
     const script = document.createElement("script");
     script.src = "https://cdn.plot.ly/plotly-2.35.2.min.js";
     script.async = true;
     script.onload = () => {
       const plotly = globalThis.Plotly || globalThis.window?.Plotly;
-      if (plotly) resolve(plotly);
-      else {
-        plotlyLoadPromise = null;
-        reject(new Error("Plotly loaded without exposing its chart API."));
-      }
+      if (plotly) finish(null, plotly);
+      else finish(new Error("Plotly loaded without exposing its chart API."));
     };
     script.onerror = () => {
-      plotlyLoadPromise = null;
-      reject(new Error("Could not load the Plotly chart library."));
+      finish(new Error("Could not load the Plotly chart library."));
     };
     document.head.appendChild(script);
   });
@@ -155,9 +173,10 @@ export const ProgressView = {
       if (!hasSelectedInHistory) {
         this.selectedExerciseId = null;
       }
+      const preferredDefault = history.find((h) => (h.status || "completed") !== "abandoned") || history[0] || null;
       const initialSelectedSessionId = hasSelectedInHistory
         ? this.selectedSessionId
-        : (history.length > 0 ? history[0].id : null);
+        : (preferredDefault ? preferredDefault.id : null);
       this.selectedSessionId = initialSelectedSessionId;
       const selectedHistoryItem = history.find((h) => h.id === initialSelectedSessionId) || (history.length > 0 ? history[0] : null);
       const isExerciseScope = this.evalScope === "exercise";
@@ -231,7 +250,7 @@ export const ProgressView = {
         { week: "Tuần này", reps: 0, minutes: 0 },
       ];
 
-      const totalWorkouts = history.length;
+      const totalWorkouts = statsData.total_workouts ?? history.filter((w) => (w.status || "completed") !== "abandoned").length;
       const curStreak = statsData.current_streak_days ?? 0;
       const longestStreak = statsData.longest_streak_days ?? 0;
       const hasWorkedOut = statsData.has_worked_out_today ?? false;
@@ -388,7 +407,7 @@ export const ProgressView = {
                   <select class="form-control" id="eval-exercise-select" style="padding: 0.35rem 0.65rem; font-size: 0.85rem; max-width: 340px;">
                     ${sessionExercises.length > 0 ? sessionExercises.map((ex, idx) => `
                       <option value="${escapeHtml(ex.id)}" data-name="${escapeHtml(ex.name)}" data-comp="${parseCompletionRate(ex.completion_rate, 100)}" data-reps="${ex.reps}" data-target="${ex.target_reps || ex.reps}" data-muscle="${escapeHtml(ex.primary_muscle || '')}" data-substitute="${escapeHtml(ex.substitute || '')}" ${ex.id === activeExerciseId ? 'selected' : ''}>
-                        Bài ${idx + 1}: ${escapeHtml((ex.name || '').split('(')[0].trim())} (${ex.reps} reps · AI: ${formatCompletionRate(ex.completion_rate ?? 100)}%)
+                        Bài ${idx + 1}: ${escapeHtml((ex.name || '').split('(')[0].trim())} (${ex.is_timed && ex.duration_sec > 0 ? `${ex.duration_sec}s` : `${ex.reps} reps`} · AI: ${formatCompletionRate(ex.completion_rate ?? 100)}%)
                       </option>
                     `).join("") : '<option value="" data-comp="0">Buổi này chưa có danh sách bài</option>'}
                   </select>
@@ -404,7 +423,7 @@ export const ProgressView = {
                       const displayTitle = h.session_name || h.exercise_name;
                       return `
                       <option value="${escapeHtml(h.id)}" data-reps="${h.reps}" data-comp="${parseCompletionRate(h.completion_rate, 0)}" ${isSelected ? "selected" : ""}>
-                        ${escapeHtml(displayTitle)} · 🕒 ${escapeHtml(h.timestamp || h.actual_date)} (${h.reps} reps · AI: ${formatCompletionRate(h.completion_rate ?? 0)}%)
+                        ${escapeHtml(displayTitle)}${h.status === "abandoned" ? " [Bỏ dở]" : ""} · 🕒 ${escapeHtml(h.timestamp || h.actual_date)} (${h.reps} reps · AI: ${formatCompletionRate(h.completion_rate ?? 0)}%)
                       </option>
                     `;}).join("") : `<option value="none" data-comp="0">Chưa ghi nhận dữ liệu buổi tập (0%)</option>`}
                   </select>
@@ -663,7 +682,7 @@ export const ProgressView = {
                           ${item.exercises.map(ex => `
                             <span style="font-size: 0.72rem; background: var(--bg-card); border: 1px solid var(--border-color); padding: 0.15rem 0.45rem; border-radius: 4px; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 0.3rem;">
                               <span>${escapeHtml((ex.name || '').split('(')[0].trim())}</span>
-                              <b style="color: var(--accent-emerald); font-weight: 700;">${ex.reps} reps</b>
+                              <b style="color: var(--accent-emerald); font-weight: 700;">${ex.is_timed && ex.duration_sec > 0 ? `${ex.duration_sec}s` : `${ex.reps} reps`}</b>
                               ${ex.rpe ? `<span class="badge ${ex.rpe >= 8 ? 'badge-advanced' : ex.rpe >= 6 ? 'badge-intermediate' : 'badge-beginner'}" style="font-size: 0.65rem; padding: 0.05rem 0.25rem;">RPE ${ex.rpe}</span>` : ''}
                             </span>
                           `).join("")}
@@ -861,7 +880,7 @@ export const ProgressView = {
         this.selectedExerciseId = activeExId;
         exSelect.innerHTML = selectedSession.exercises.map((ex, idx) => `
           <option value="${escapeHtml(ex.id)}" data-name="${escapeHtml(ex.name)}" data-comp="${parseCompletionRate(ex.completion_rate, 100)}" data-reps="${ex.reps}" data-target="${ex.target_reps || ex.reps}" data-muscle="${escapeHtml(ex.primary_muscle || '')}" data-substitute="${escapeHtml(ex.substitute || '')}" ${ex.id === activeExId ? 'selected' : ''}>
-            Bài ${idx + 1}: ${escapeHtml((ex.name || '').split('(')[0].trim())} (${ex.reps} reps · AI: ${formatCompletionRate(ex.completion_rate ?? 100)}%)
+            Bài ${idx + 1}: ${escapeHtml((ex.name || '').split('(')[0].trim())} (${ex.is_timed && ex.duration_sec > 0 ? `${ex.duration_sec}s` : `${ex.reps} reps`} · AI: ${formatCompletionRate(ex.completion_rate ?? 100)}%)
           </option>
         `).join("");
       } else {
@@ -1085,9 +1104,9 @@ export const ProgressView = {
         this.selectedSessionId = sessionId;
         if (isExerciseScope) this.selectedExerciseId = exerciseId;
         Toast.success(res.message || "🎉 Đã ghi nhận đánh giá thành công!");
-        if (autoApply) {
-          document.dispatchEvent(new CustomEvent("capy:plan-updated"));
-        }
+        document.dispatchEvent(new CustomEvent("capy:plan-updated", {
+          detail: { source: "progress", autoApplied: Boolean(autoApply) },
+        }));
         import("../components/capybara.js?v=3.0.4").then((m) => m.Capybara.refresh());
         await this.render(true);
 
@@ -1156,9 +1175,8 @@ export const ProgressView = {
         if (renderId !== this._plotlyRenderId ||
             document.getElementById("plotly-reps-chart") !== repsEl ||
             document.getElementById("plotly-plank-chart") !== plankEl) return;
-        repsEl.textContent = "Không tải được thư viện biểu đồ. Tải lại mục này để thử lại.";
-        plankEl.textContent = "Không tải được thư viện biểu đồ. Tải lại mục này để thử lại.";
-        console.error("Plotly loading failed:", err);
+        console.warn("Plotly CDN unavailable, rendering SVG fallback charts:", err);
+        this.renderFallbackSvgCharts(repsEl, plankEl, labels, repsSeries, plankSeries);
       });
       return;
     }
@@ -1207,6 +1225,75 @@ export const ProgressView = {
       { ...baseLayout, yaxis: { ...baseLayout.yaxis, title: "Giây (s)" } },
       { responsive: true, displayModeBar: false }
     );
+  },
+
+  renderFallbackSvgCharts(repsEl, plankEl, labels, repsSeries, plankSeries) {
+    const isDark = document.documentElement.getAttribute("data-theme") !== "light";
+    const textColor = isDark ? "#cbd5e1" : "#334155";
+    const gridColor = isDark ? "rgba(148, 163, 184, 0.18)" : "rgba(15, 23, 42, 0.12)";
+    const buildSvgChart = (values, kind, unitSuffix, accent) => {
+      const w = 440;
+      const h = 220;
+      const padL = 40;
+      const padR = 16;
+      const padT = 18;
+      const padB = 32;
+      const plotW = w - padL - padR;
+      const plotH = h - padT - padB;
+      const maxVal = Math.max(1, ...values.map((v) => Number(v) || 0));
+      const n = Math.max(1, labels.length);
+      const gridLines = [0, 0.5, 1].map((frac) => {
+        const y = padT + plotH * (1 - frac);
+        const tickVal = Math.round(maxVal * frac);
+        return `
+          <line x1="${padL}" y1="${y.toFixed(1)}" x2="${w - padR}" y2="${y.toFixed(1)}" stroke="${gridColor}" stroke-width="1" />
+          <text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="${textColor}" font-size="10">${tickVal}</text>
+        `;
+      }).join("");
+
+      let seriesMarkup = "";
+      if (kind === "bar") {
+        const slot = plotW / n;
+        const barW = Math.min(38, Math.max(12, slot * 0.56));
+        seriesMarkup = values.map((raw, i) => {
+          const val = Math.max(0, Number(raw) || 0);
+          const barH = (val / maxVal) * plotH;
+          const x = padL + i * slot + (slot - barW) / 2;
+          const y = padT + plotH - barH;
+          const cx = x + barW / 2;
+          return `
+            <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(2, barH).toFixed(1)}" rx="4" fill="${accent}" opacity="0.9" />
+            <text x="${cx.toFixed(1)}" y="${Math.max(12, y - 4).toFixed(1)}" text-anchor="middle" fill="${textColor}" font-size="10" font-weight="700">${val}</text>
+            <text x="${cx.toFixed(1)}" y="${h - 10}" text-anchor="middle" fill="${textColor}" font-size="10">${escapeHtml(labels[i] || "")}</text>
+          `;
+        }).join("");
+      } else {
+        const coords = values.map((raw, i) => {
+          const val = Math.max(0, Number(raw) || 0);
+          const x = n === 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW;
+          const y = padT + plotH - (val / maxVal) * plotH;
+          return { x, y, val, label: labels[i] || "" };
+        });
+        const linePts = coords.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+        const areaPts = coords.length > 1
+          ? `${coords[0].x.toFixed(1)},${padT + plotH} ${linePts} ${coords[coords.length - 1].x.toFixed(1)},${padT + plotH}`
+          : "";
+        seriesMarkup = `
+          ${areaPts ? `<polygon points="${areaPts}" fill="${accent}" opacity="0.18" />` : ""}
+          ${coords.length > 1 ? `<polyline points="${linePts}" fill="none" stroke="${accent}" stroke-width="2.5" stroke-linejoin="round" />` : ""}
+          ${coords.map((p) => `
+            <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4.5" fill="${accent}" />
+            <text x="${p.x.toFixed(1)}" y="${Math.max(12, p.y - 7).toFixed(1)}" text-anchor="middle" fill="${textColor}" font-size="10" font-weight="700">${p.val}${unitSuffix}</text>
+            <text x="${p.x.toFixed(1)}" y="${h - 10}" text-anchor="middle" fill="${textColor}" font-size="10">${escapeHtml(p.label)}</text>
+          `).join("")}
+        `;
+      }
+
+      return `<svg viewBox="0 0 ${w} ${h}" width="100%" height="230" role="img" aria-label="Biểu đồ tiến độ">${gridLines}${seriesMarkup}</svg>`;
+    };
+
+    repsEl.innerHTML = buildSvgChart(repsSeries, "bar", "", "#38bdf8");
+    plankEl.innerHTML = buildSvgChart(plankSeries, "line", "s", "#10b981");
   },
 };
 

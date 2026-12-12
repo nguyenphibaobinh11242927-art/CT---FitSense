@@ -3,6 +3,7 @@
  */
 
 import { API } from "../api.js?v=3.0.2";
+import { Store } from "../state.js?v=3.0.0";
 import { Toast } from "../components/toast.js?v=3.0.1";
 
 function escapeHtml(value) {
@@ -376,12 +377,20 @@ export const ProfileView = {
             Toast.success(`🛡️ AI đã tự động thay thế ${res.schedule_changes.length} bài tập trong Kế hoạch tuần để bảo vệ bạn khỏi chấn thương!`);
           }, 800);
         }
-        document.dispatchEvent(new CustomEvent("capy:plan-updated"));
-        this.profileData = updatedPayload;
-        
-        // Update user badge in navbar
+        const savedProfile = res.profile || updatedPayload;
+        this.profileData = savedProfile;
+        Store.set("user", savedProfile);
+        document.dispatchEvent(new CustomEvent("capy:plan-updated", {
+          detail: { source: "profile", profile: savedProfile },
+        }));
+
+        // Update user badge and initial avatar in navbar
         const navName = document.querySelector(".user-name");
-        if (navName) navName.textContent = name;
+        if (navName) navName.textContent = savedProfile.name || name;
+        const navAvatar = document.querySelector("#nav-user-chip .user-avatar");
+        if (navAvatar && !navAvatar.querySelector("img")) {
+          navAvatar.textContent = (String(savedProfile.name || name || "U").trim().charAt(0) || "U").toUpperCase();
+        }
       } catch (e) {
         Toast.error("Không thể lưu hồ sơ: " + e.message);
       }

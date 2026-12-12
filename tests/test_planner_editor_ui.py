@@ -89,8 +89,53 @@ class TestPlannerEditorUI(unittest.TestCase):
             app_js = f.read()
 
         self.assertIn("/css/style.css?v=3.1.4", html)
-        self.assertIn("/js/app.js?v=3.1.6", html)
-        self.assertIn("./views/planner.js?v=3.0.8", app_js)
+        self.assertIn("/js/app.js?v=3.1.12", html)
+        self.assertIn("./views/planner.js?v=3.0.11", app_js)
+
+    def test_cross_view_sync_contracts(self):
+        with open(self.app_js_path, "r", encoding="utf-8") as f:
+            app_js = f.read()
+        workout_js_path = os.path.join(self.base_dir, "frontend", "js", "views", "workout.js")
+        profile_js_path = os.path.join(self.base_dir, "frontend", "js", "views", "profile.js")
+        progress_js_path = os.path.join(self.base_dir, "frontend", "js", "views", "progress.js")
+        with open(workout_js_path, "r", encoding="utf-8") as f:
+            workout_js = f.read()
+        with open(profile_js_path, "r", encoding="utf-8") as f:
+            profile_js = f.read()
+        with open(progress_js_path, "r", encoding="utf-8") as f:
+            progress_js = f.read()
+        with open(self.planner_js_path, "r", encoding="utf-8") as f:
+            planner_js = f.read()
+
+        for token in (
+            'document.addEventListener("capy:plan-updated", handleAppDataSync)',
+            'document.addEventListener("capy:schedule-changed", handleAppDataSync)',
+            "ProgressView.lastRenderTime = 0;",
+            "ProfileView.profileData = null;",
+            "WorkoutView.markScheduleDirty();",
+            "WorkoutView.resetState();",
+            "todayDay.exercises || [firstEx]",
+        ):
+            self.assertIn(token, app_js)
+
+        for token in (
+            "syncTodayScheduleIfIdle()",
+            "markScheduleDirty()",
+            "this.renderManualBulkList();",
+            "resetState()",
+        ):
+            self.assertIn(token, workout_js)
+
+        self.assertIn('Store.set("user", savedProfile);', profile_js)
+        self.assertIn("#nav-user-chip .user-avatar", profile_js)
+        self.assertIn("autoApplied: Boolean(autoApply)", progress_js)
+        self.assertIn("lastAutoMuscle", planner_js)
+        self.assertIn("muscleCustomized", planner_js)
+        next_week_match = re.search(
+            r"#btn-next-week.*?// Toggle upload custom plan box", planner_js, re.DOTALL
+        )
+        self.assertIsNotNone(next_week_match)
+        self.assertIn("capy:schedule-changed", next_week_match.group(0))
 
 
 class TestPlannerUpdateDayValidationAPI(unittest.TestCase):
@@ -209,6 +254,93 @@ class TestPlannerUpdateDayValidationAPI(unittest.TestCase):
             self.assertEqual(res_rest.status_code, 200, res_rest.text)
             self.assertTrue(res_rest.json()["day_data"]["is_rest"])
             self.assertEqual(res_rest.json()["day_data"]["exercises"], [])
+
+    def test_update_day_normalizes_equipment_muscles_and_realign_respects_equipment(self):
+        import tempfile
+        from pathlib import Path
+        from backend import weekly_action_storage
+        from src import profile as profile_mod
+
+        email, headers, saved, auth, planner = self._headers_and_schedule("sync-norm")
+        token = headers["X-FitSense-Session"]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            with patch.object(weekly_action_storage, "STORE", tmp_path / "plans"), \
+                 patch.object(profile_mod, "PROFILE_DIR", tmp_path / "profiles"), \
+                 patch.dict(auth.SESSION_TOKENS, {token: {"user_email": email, "is_logged_in": True}}), \
+                 patch.dict(planner.USER_SCHEDULES, {email: saved}):
+                from datetime import date
+                from src.adaptive_weekly_plan import DAYS
+                today_name = DAYS[date.today().weekday()]
+                res_upd = self.client.post(
+                    "/api/planner/update-day",
+                    json={
+                        "day": today_name,
+                        "focus": "Custom Sync Focus",
+                        "is_rest": False,
+                        "exercises": [
+                            {
+                                "id": "push_up",
+                                "name": "Hít đất chuẩn",
+                                "sets": 2,
+                                "reps": "5",
+                                "rest_sec": 60,
+                                "primary_muscle": "Ngực",
+                                "secondary_muscle": "triceps",
+                                "equipment": [],
+                            }
+                        ],
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(res_upd.status_code, 200, res_upd.text)
+                norm_ex = res_upd.json()["day_data"]["exercises"][0]
+                self.assertEqual(norm_ex["equipment"], "Bodyweight")
+                self.assertEqual(norm_ex["secondary_muscle"], "Tay sau")
+
+                res_start = self.client.post(
+                    "/api/planner/start-day-workout",
+                    json={"source_day": today_name, "use_ai": False},
+                    headers=headers,
+                )
+                self.assertEqual(res_start.status_code, 200, res_start.text)
+                active_ex = res_start.json()["active_workout"]["exercises"][0]
+                self.assertEqual(active_ex["id"], "push_up")
+                self.assertEqual(active_ex["sets"], 2)
+                self.assertEqual(active_ex["reps"], "5")
+
+                # Realign with knee restriction + Bodyweight-only equipment should not pick mat/chair/band exercises
+                res_prof = self.client.put(
+                    "/api/profile",
+                    json={
+                        "name": "Sync Tester",
+                        "email": email,
+                        "age": 24,
+                        "gender": "Nam",
+                        "height_cm": 172.0,
+                        "weight_kg": 66.0,
+                        "days_per_week": 4,
+                        "session_duration_minutes": 45,
+                        "goal": "Tăng cơ & Sức mạnh",
+                        "fitness_level": "Beginner (Người mới bắt đầu)",
+                        "environment": "Tại nhà (Home Workout)",
+                        "restrictions": ["Khớp gối yếu (Tránh Squat quá sâu, Jumping)"],
+                        "equipment": ["Không có dụng cụ (Chỉ tập Bodyweight)"],
+                    },
+                    headers=headers,
+                )
+                self.assertEqual(res_prof.status_code, 200, res_prof.text)
+                res_week = self.client.get("/api/planner/week", headers=headers).json()["schedule"]
+                from src.exercise_library import load_catalog
+                catalog_by_id = {c["id"]: c for c in load_catalog()}
+                for day in res_week:
+                    for ex in day.get("exercises", []):
+                        cat = catalog_by_id.get(ex.get("id"))
+                        if cat and "knee" in cat.get("avoid_if", []):
+                            self.fail(f"Unsafe knee exercise remained after realign: {ex}")
+                        if "Thay thế" in (ex.get("substitute") or "") and cat:
+                            self.assertEqual(cat.get("equipment", []), [])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,24 @@
 let detector = null;
 let initializing = false;
+let switchingDelegate = false;
 let lastTimestamp = -1;
+
+let activeDelegate = "CPU";
+let PoseLandmarkerClass = null;
+let cachedWasmFiles = null;
+let cachedModuleFactory = null;
+let cachedModelBytes = null;
+
+let resizeCanvas = null;
+let resizeCtx = null;
+
+const WARMUP_FRAMES = 3;
+const BENCHMARK_FRAMES = 6;
+const SLOW_GPU_THRESHOLD_MS = 75;
+let benchmarkDone = false;
+let warmupFrames = 0;
+let samples = [];
+let gpuAvgMs = null;
 
 async function loadWasmModuleFactory(loaderUrl) {
   const response = await fetch(loaderUrl);
@@ -15,6 +33,94 @@ async function loadWasmModuleFactory(loaderUrl) {
   return factory;
 }
 
+function probeHardwareWebGL() {
+  try {
+    const probeCanvas = new OffscreenCanvas(1, 1);
+    const gl = probeCanvas.getContext("webgl2", {
+      powerPreference: "high-performance",
+      failIfMajorPerformanceCaveat: true,
+    });
+    if (!gl) {
+      return { ok: false, renderer: "unavailable" };
+    }
+    const debugInfo = gl.getExtension("WEBGL_debug_renderer_info");
+    const renderer = String(
+      (debugInfo ? gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER)) || ""
+    );
+    const isSoftware = /swiftshader|llvmpipe|softpipe|software|basic render driver|mesa offscreen/i.test(renderer);
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+    return { ok: !isSoftware, renderer };
+  } catch {
+    return { ok: false, renderer: "probe-error" };
+  }
+}
+
+async function createDetector(useGPU) {
+  const moduleFactory = cachedModuleFactory;
+  if (moduleFactory) self.ModuleFactory = moduleFactory;
+  const canvas = new OffscreenCanvas(1, 1);
+  if (useGPU) {
+    canvas.getContext("webgl2", {
+      powerPreference: "high-performance",
+      alpha: false,
+      antialias: false,
+      preserveDrawingBuffer: false,
+    });
+  }
+  const baseOptions = {
+    modelAssetBuffer: new Uint8Array(cachedModelBytes.slice(0)),
+  };
+  if (useGPU) baseOptions.delegate = "GPU";
+  return PoseLandmarkerClass.createFromOptions(cachedWasmFiles, {
+    baseOptions,
+    runningMode: "VIDEO",
+    numPoses: 1,
+    canvas,
+  });
+}
+
+function prepareInferenceInput(bitmap) {
+  const bw = bitmap.width || 0;
+  const bh = bitmap.height || 0;
+  const maxDim = activeDelegate === "GPU" ? 320 : 256;
+  if (!bw || !bh || (bw <= maxDim && bh <= maxDim)) {
+    return bitmap;
+  }
+  const scale = maxDim / Math.max(bw, bh);
+  const tw = Math.max(2, Math.round(bw * scale));
+  const th = Math.max(2, Math.round(bh * scale));
+  if (!resizeCanvas || resizeCanvas.width !== tw || resizeCanvas.height !== th) {
+    resizeCanvas = new OffscreenCanvas(tw, th);
+    resizeCtx = resizeCanvas.getContext("2d", { alpha: false, desynchronized: true });
+    if (resizeCtx) {
+      resizeCtx.imageSmoothingEnabled = true;
+      resizeCtx.imageSmoothingQuality = "low";
+    }
+  }
+  if (!resizeCtx) return bitmap;
+  resizeCtx.drawImage(bitmap, 0, 0, tw, th);
+  return resizeCanvas;
+}
+
+async function switchDelegate(useGPU) {
+  if (switchingDelegate || !cachedModelBytes) return;
+  switchingDelegate = true;
+  const prevDetector = detector;
+  detector = null;
+  try {
+    try {
+      prevDetector?.close?.();
+    } catch {}
+    detector = await createDetector(useGPU);
+    activeDelegate = useGPU ? "GPU" : "CPU";
+    warmupFrames = 0;
+    samples = [];
+    self.postMessage({ type: "delegate-change", delegate: activeDelegate });
+  } finally {
+    switchingDelegate = false;
+  }
+}
+
 self.onmessage = async ({ data }) => {
   if (data?.type === "init") {
     if (initializing || detector) return;
@@ -27,44 +133,54 @@ self.onmessage = async ({ data }) => {
       const { FilesetResolver, PoseLandmarker } = await import(
         "/assets/webcam/vendor/mediapipe/vision_bundle.mjs"
       );
+      PoseLandmarkerClass = PoseLandmarker;
       const wasmFiles = await FilesetResolver.forVisionTasks(data.wasmUrl);
       // Module workers cannot call importScripts(); preload Emscripten ModuleFactory via fetch.
       const moduleFactory = wasmFiles.wasmLoaderPath
         ? await loadWasmModuleFactory(wasmFiles.wasmLoaderPath)
         : null;
-      const workerWasmFiles = moduleFactory
+      cachedModuleFactory = moduleFactory;
+      cachedWasmFiles = moduleFactory
         ? { ...wasmFiles, wasmLoaderPath: "" }
         : wasmFiles;
+      cachedModelBytes = new Uint8Array(data.modelBuffer);
 
-      const createDetector = async (useGPU) => {
-        if (moduleFactory) self.ModuleFactory = moduleFactory;
-        const canvas = new OffscreenCanvas(1, 1);
-        const baseOptions = {
-          modelAssetBuffer: new Uint8Array(data.modelBuffer.slice(0)),
-        };
-        if (useGPU) baseOptions.delegate = "GPU";
-        return PoseLandmarker.createFromOptions(workerWasmFiles, {
-          baseOptions,
-          runningMode: "VIDEO",
-          numPoses: 1,
-          canvas,
-        });
-      };
+      benchmarkDone = false;
+      warmupFrames = 0;
+      samples = [];
+      gpuAvgMs = null;
 
       if (data.forceCPU) {
         console.info("Using CPU delegate for mobile pose inference.");
         detector = await createDetector(false);
+        activeDelegate = "CPU";
+        benchmarkDone = true;
+        cachedModelBytes = null;
       } else {
-        try {
-          detector = await createDetector(true);
-        } catch (gpuError) {
-          console.warn("Worker GPU delegate unavailable; falling back to CPU:", gpuError);
+        const probe = probeHardwareWebGL();
+        if (!probe.ok) {
+          console.info(`Worker hardware WebGL unavailable (${probe.renderer}); using CPU delegate.`);
           detector = await createDetector(false);
+          activeDelegate = "CPU";
+          benchmarkDone = true;
+          cachedModelBytes = null;
+        } else {
+          try {
+            detector = await createDetector(true);
+            activeDelegate = "GPU";
+          } catch (gpuError) {
+            console.warn("Worker GPU delegate unavailable; falling back to CPU:", gpuError);
+            detector = await createDetector(false);
+            activeDelegate = "CPU";
+            benchmarkDone = true;
+            cachedModelBytes = null;
+          }
         }
       }
       lastTimestamp = -1;
-      self.postMessage({ type: "ready" });
+      self.postMessage({ type: "ready", delegate: activeDelegate });
     } catch (error) {
+      cachedModelBytes = null;
       self.postMessage({
         type: "error",
         message: error?.message || "Could not initialize the pose worker.",
@@ -76,18 +192,36 @@ self.onmessage = async ({ data }) => {
   }
 
   if (data?.type !== "frame" || !data.bitmap) return;
+  if (switchingDelegate) {
+    data.bitmap.close();
+    self.postMessage({
+      type: "result",
+      id: data.id,
+      landmarks: null,
+      skipped: true,
+      delegate: activeDelegate,
+    });
+    return;
+  }
   if (!detector) {
     data.bitmap.close();
     return;
   }
+
+  let inferMs = 0;
   try {
     const ts = Math.max(lastTimestamp + 1, Math.floor(data.timestamp || 0));
     lastTimestamp = ts;
-    const result = detector.detectForVideo(data.bitmap, ts);
+    const t0 = performance.now();
+    const input = prepareInferenceInput(data.bitmap);
+    const result = detector.detectForVideo(input, ts);
+    inferMs = performance.now() - t0;
     self.postMessage({
       type: "result",
       id: data.id,
       landmarks: result?.landmarks?.[0] || null,
+      delegate: activeDelegate,
+      inferMs: Math.round(inferMs),
     });
   } catch (error) {
     self.postMessage({
@@ -95,7 +229,57 @@ self.onmessage = async ({ data }) => {
       id: data.id,
       message: error?.message || "Pose inference failed.",
     });
+    return;
   } finally {
     data.bitmap.close();
+  }
+
+  if (!benchmarkDone && !switchingDelegate) {
+    if (warmupFrames < WARMUP_FRAMES) {
+      warmupFrames++;
+    } else {
+      samples.push(inferMs);
+      if (samples.length >= BENCHMARK_FRAMES) {
+        const avgMs = samples.reduce((sum, val) => sum + val, 0) / samples.length;
+        if (activeDelegate === "GPU") {
+          if (avgMs <= SLOW_GPU_THRESHOLD_MS) {
+            benchmarkDone = true;
+            cachedModelBytes = null;
+          } else {
+            gpuAvgMs = avgMs;
+            console.warn(
+              `Pose GPU delegate averaged ${avgMs.toFixed(1)} ms/frame; testing CPU delegate.`
+            );
+            try {
+              await switchDelegate(false);
+            } catch (cpuErr) {
+              console.warn("CPU benchmark switch failed:", cpuErr);
+              benchmarkDone = true;
+              cachedModelBytes = null;
+            }
+          }
+        } else if (gpuAvgMs !== null) {
+          if (avgMs > gpuAvgMs * 1.1) {
+            console.info(
+              `GPU (${gpuAvgMs.toFixed(1)} ms) outperformed CPU (${avgMs.toFixed(1)} ms); restoring GPU delegate.`
+            );
+            try {
+              await switchDelegate(true);
+            } catch (gpuErr) {
+              console.warn("GPU restore failed; keeping CPU:", gpuErr);
+            }
+          } else {
+            console.info(
+              `Using faster CPU delegate (${avgMs.toFixed(1)} ms vs GPU ${gpuAvgMs.toFixed(1)} ms).`
+            );
+          }
+          benchmarkDone = true;
+          cachedModelBytes = null;
+        } else {
+          benchmarkDone = true;
+          cachedModelBytes = null;
+        }
+      }
+    }
   }
 };

@@ -69,6 +69,7 @@ export const SpaceBg = {
   lastTs: 0,
   elapsed: 0,
   reduceMotion: false,
+  pausedByView: false,
   stars: [],
   sparks: [],
   shootingStars: [],
@@ -85,6 +86,7 @@ export const SpaceBg = {
 
     // Clean up prior listeners if re-initialized
     this.destroy();
+    globalThis.__FitSenseSpaceBg = this;
 
     const rand = createPrng(4219);
     this.stars = Array.from({ length: 110 }, (_, i) => {
@@ -127,7 +129,7 @@ export const SpaceBg = {
 
     const onMotionChange = (e) => {
       this.reduceMotion = e.matches;
-      if (this.reduceMotion) {
+      if (this.reduceMotion || this.pausedByView) {
         this.stopLoop();
         this.drawFrame(this.elapsed);
       } else {
@@ -148,7 +150,7 @@ export const SpaceBg = {
       if (!e.relatedTarget) onPointerReset();
     };
     const onVisibility = () => {
-      if (document.hidden) this.stopLoop();
+      if (document.hidden || this.pausedByView) this.stopLoop();
       else this.startLoop();
     };
 
@@ -208,8 +210,17 @@ export const SpaceBg = {
     this.drawFrame(this.elapsed);
   },
 
+  setPaused(paused) {
+    this.pausedByView = Boolean(paused);
+    if (this.pausedByView) {
+      this.stopLoop();
+    } else if (!document.hidden && !this.reduceMotion) {
+      this.startLoop();
+    }
+  },
+
   startLoop() {
-    if (this.rafId !== null || !this.ctx) return;
+    if (this.rafId !== null || !this.ctx || this.pausedByView) return;
     this.lastTs = performance.now();
     if (this.reduceMotion) {
       this.drawFrame(this.elapsed);
@@ -227,7 +238,7 @@ export const SpaceBg = {
       }
 
       this.drawFrame(this.elapsed);
-      if (!document.hidden && !this.reduceMotion) {
+      if (!document.hidden && !this.reduceMotion && !this.pausedByView) {
         this.rafId = requestAnimationFrame(tick);
       } else {
         this.rafId = null;

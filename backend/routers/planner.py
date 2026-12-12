@@ -600,6 +600,17 @@ def update_single_day(payload: DayUpdateRequest, request: Request):
                         ex["primary_muscle"] = matched.get("primary_muscles", ["Toàn thân"])[0]
                 else:
                     ex["id"] = "custom"
+            raw_eq = ex.get("equipment")
+            if isinstance(raw_eq, list):
+                ex["equipment"] = ", ".join(EQUIPMENT.get(e, e) for e in raw_eq) if raw_eq else "Bodyweight"
+            elif not raw_eq:
+                ex["equipment"] = "Bodyweight"
+            for m_key in ("primary_muscle", "secondary_muscle"):
+                m_val = ex.get(m_key)
+                if isinstance(m_val, list):
+                    ex[m_key] = ", ".join(MUSCLES.get(m, m) for m in m_val) if m_val else ""
+                elif isinstance(m_val, str) and m_val in MUSCLES:
+                    ex[m_key] = MUSCLES[m_val]
             cleaned_exercises.append(ex)
         
     canonical_day = schedule[target_idx]["day"]
@@ -649,25 +660,36 @@ def check_day_recovery(day: str, request: Request):
 
 @action_storage.synchronized_plan
 def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
-    """Realigns user's active weekly plan by replacing any exercises that conflict with new physical limitations."""
-    _, limits = extract_supported_profile_filters(profile_data)
-    if not limits:
+    """Realigns user's active weekly plan by replacing exercises that conflict with injury limits or missing equipment."""
+    available, limits = extract_supported_profile_filters(profile_data)
+    if not limits and available is None:
         return []
-        
+
     schedule = deepcopy(get_user_schedule(email))
     catalog = get_catalog()
     changes: list[str] = []
-    
+
     for day in schedule:
-        if day.get("is_rest") or not day.get("exercises"):
+        if (
+            day.get("is_rest")
+            or not day.get("exercises")
+            or day.get("is_completed")
+            or day.get("workout_status") in {"completed", "in_progress"}
+        ):
             continue
         new_exercises = []
         for ex in day.get("exercises", []):
             cat_ex = resolve_exercise(ex.get("id") or ex.get("name", ""), catalog)
             avoid_tags = set(cat_ex.get("avoid_if", [])) if cat_ex else set()
-            conflicts = avoid_tags & limits
-            if conflicts:
-                reps = compatible_replacements(cat_ex or ex, catalog, limitations=limits)
+            req_equip = set(cat_ex.get("equipment", [])) if cat_ex else set()
+            injury_conflicts = avoid_tags & limits
+            missing_equip = (req_equip - available) if (available is not None and cat_ex) else set()
+            if injury_conflicts or missing_equip:
+                reps = compatible_replacements(
+                    cat_ex or ex, catalog, available_equipment=available, limitations=limits
+                )
+                if not reps and available is not None and injury_conflicts:
+                    reps = compatible_replacements(cat_ex or ex, catalog, limitations=limits)
                 if reps:
                     rep = reps[0]
                     old_name = ex.get("name", ex.get("id"))
@@ -685,21 +707,33 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
                         new_ex["secondary_muscle"] = (
                             ", ".join(MUSCLES.get(m, m) for m in sm) if isinstance(sm, list) else MUSCLES.get(sm, sm)
                         )
-                    if rep.get("equipment"):
-                        eq = rep["equipment"]
+                    eq = rep.get("equipment")
+                    if eq:
                         new_ex["equipment"] = (
                             ", ".join(EQUIPMENT.get(e, e) for e in eq) if isinstance(eq, list) else EQUIPMENT.get(eq, eq)
                         )
-                    conflict_desc = "khớp gối" if "knee" in conflicts else ("cổ tay" if "wrist" in conflicts else ", ".join(conflicts))
-                    new_ex["substitute"] = f"Thay thế cho {old_name} do hạn chế {conflict_desc}"
+                    else:
+                        new_ex["equipment"] = "Bodyweight"
+                    reasons: list[str] = []
+                    if "knee" in injury_conflicts:
+                        reasons.append("hạn chế khớp gối")
+                    elif "wrist" in injury_conflicts:
+                        reasons.append("hạn chế cổ tay")
+                    elif injury_conflicts:
+                        reasons.append(f"hạn chế {', '.join(sorted(injury_conflicts))}")
+                    if missing_equip:
+                        equip_labels = ", ".join(EQUIPMENT.get(e, e) for e in sorted(missing_equip))
+                        reasons.append(f"thiếu dụng cụ ({equip_labels})")
+                    reason_text = " và ".join(reasons)
+                    new_ex["substitute"] = f"Thay thế cho {old_name} do {reason_text}"
                     new_exercises.append(new_ex)
-                    changes.append(f"{day['day']}: '{old_name}' ➔ '{rep_name}' (Bảo vệ {conflict_desc})")
+                    changes.append(f"{day['day']}: '{old_name}' ➔ '{rep_name}' ({reason_text})")
                 else:
                     new_exercises.append(ex)
             else:
                 new_exercises.append(ex)
         day["exercises"] = new_exercises
-        
+
     if changes:
         _sync_action_plan(email, schedule)
         USER_SCHEDULES[email] = schedule
