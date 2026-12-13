@@ -67,15 +67,15 @@ def test_move_does_not_treat_next_monday_as_part_of_this_week():
     assert "trong tuần này" in result.reply
 
 
-def test_offline_without_key_never_calls_fit_ai(monkeypatch):
+def test_missing_key_reports_a_configuration_error(monkeypatch):
     monkeypatch.delenv("FITAI_API_KEY", raising=False)
-    monkeypatch.setattr(capybara_agent, "complete_with_school_ai", lambda *_a, **_kw: pytest.fail("Called online"))
-    assert "thân người" in capybara_agent.respond_to_message("Mẹo chống đẩy").reply
+    monkeypatch.setattr(school_ai.requests, "post", lambda *_a, **_kw: pytest.fail("Sent an unauthenticated request"))
+    with pytest.raises(FitAIServiceError, match="FITAI_API_KEY"):
+        capybara_agent.respond_to_message("Mẹo chống đẩy")
 
 
-def test_offline_library_question_has_a_fitsense_answer(monkeypatch):
-    monkeypatch.delenv("FITAI_API_KEY", raising=False)
-    result = capybara_agent.respond_to_message("Xem thư viện ở đâu?")
+def test_local_library_classification_has_a_fitsense_answer():
+    result = capybara_agent.classify_intent("Xem thư viện ở đâu?")
     assert "Mở mục Thư viện" in result.reply
 
 
@@ -130,25 +130,23 @@ def test_qwen_answers_with_capybara_system_prompt(monkeypatch):
     '{"intent": "QA_FITNESS_APP", "reply": "🦫✨ "}',
     '{"intent": "QA_FITNESS_APP", "reply": "Đã dời", "action": "move_workout_day"}',
 ])
-def test_invalid_qwen_output_uses_local_reply(monkeypatch, bad_payload):
+def test_invalid_qwen_output_reports_an_error(monkeypatch, bad_payload):
     monkeypatch.setenv("FITAI_API_KEY", "test")
     monkeypatch.setattr(capybara_agent, "complete_with_school_ai", lambda *_a, **_kw: bad_payload)
     message = "Mẹo chống đẩy"
-    assert capybara_agent.respond_to_message(message) == capybara_agent.classify_intent(message).model_copy(
-        update={"response_mode": "fit_ai_fallback"},
-    )
+    with pytest.raises(FitAIServiceError):
+        capybara_agent.respond_to_message(message)
 
 
-def test_qwen_timeout_uses_local_reply(monkeypatch):
+def test_qwen_timeout_reports_an_error(monkeypatch):
     monkeypatch.setenv("FITAI_API_KEY", "test")
 
     def timeout(*_args, **_kwargs):
         raise FitAIServiceError("timeout")
 
     monkeypatch.setattr(capybara_agent, "complete_with_school_ai", timeout)
-    result = capybara_agent.respond_to_message("Mẹo chống đẩy")
-    assert "thân người" in result.reply
-    assert result.response_mode == "fit_ai_fallback"
+    with pytest.raises(FitAIServiceError, match="timeout"):
+        capybara_agent.respond_to_message("Mẹo chống đẩy")
 
 
 def test_fit_ai_interprets_natural_deload_and_ignores_requests_for_other_days(monkeypatch):
@@ -209,8 +207,8 @@ def test_qwen_is_called_for_clear_requests_without_overriding_local_actions(monk
     assert calls == ["Đau đầu gối", "Giảm tải 30%", "Đừng giảm tải 30%"]
 
 
-def test_chat_endpoint_preserves_dispatcher_contract_offline(monkeypatch):
-    monkeypatch.delenv("FITAI_API_KEY", raising=False)
+def test_chat_endpoint_preserves_dispatcher_contract(monkeypatch):
+    monkeypatch.setattr(capybara_agent, "complete_with_school_ai", lambda *_a, **_kw: '{"intent":"QA_FITNESS_APP","reply":"Đã hiểu."}')
     app = FastAPI()
     app.include_router(router)
     client = TestClient(app)
@@ -221,7 +219,7 @@ def test_chat_endpoint_preserves_dispatcher_contract_offline(monkeypatch):
         "persisted": False, "persistence_error": None,
         "action_required": True, "mood": "thinking",
         "applied": False, "diff": None, "action_result": None, "preview": None,
-        "skill": None, "response_mode": "offline",
+        "skill": None, "response_mode": "fit_ai",
         "intent": "RESCHEDULE_DELOAD", "action": "move_workout_day",
         "params": {"joint": None, "from_day": "Thứ 4", "to_day": "Thứ 5", "percentage": None,
                    "rest_days": None, "week": None, "rest_day": None},
@@ -253,7 +251,7 @@ def test_fit_ai_answers_hypothetical_and_non_action_questions_safely(monkeypatch
 
 def test_offline_catalog_qa_symptom_expansion_and_multiturn_move(monkeypatch):
     monkeypatch.delenv("FITAI_API_KEY", raising=False)
-    squat_qa = capybara_agent.respond_to_message("Cách tập squat đúng?")
+    squat_qa = capybara_agent.classify_intent("Cách tập squat đúng?")
     assert squat_qa.response_mode == "offline"
     assert squat_qa.intent == "QA_FITNESS_APP"
     assert "Squat" in squat_qa.reply

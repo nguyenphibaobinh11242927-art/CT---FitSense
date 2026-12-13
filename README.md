@@ -60,8 +60,10 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 2. Cấu hình biến môi trường (Tùy chọn)
-Tham khảo [`.env.example`](.env.example) và [hướng dẫn HCMUS FIT-AI](https://www.fit.hcmus.edu.vn/llm-services/). `FITAI_API_KEY` bật FIT-AI cho cả chat Capybara và sinh giáo án. Bạn có thể đặt khóa trong `.env` ở thư mục gốc, rồi khởi động lại máy chủ. Nếu thiếu khóa, chat chạy ở Chế độ cơ bản. Nếu muốn đặt khóa qua biến môi trường:
+### 2. Cấu hình FIT-AI
+Chat Capybara cần `FITAI_API_KEY` trên backend. Mỗi tin nhắn gọi FIT-AI. Khi thiếu khóa hoặc dịch vụ gặp lỗi, chat hiển thị lỗi để người dùng thử lại. Đặt khóa trong `.env` ở thư mục gốc rồi khởi động lại máy chủ. Với bản triển khai, đặt khóa dưới dạng biến môi trường của dịch vụ chạy backend. Nếu triển khai qua GitHub Actions, đưa repository secret `FITAI_API_KEY` vào workflow triển khai. Tham khảo [`.env.example`](.env.example) và [hướng dẫn HCMUS FIT-AI](https://www.fit.hcmus.edu.vn/llm-services/).
+
+Bạn cũng có thể đặt khóa qua biến môi trường:
 
 ```powershell
 # Windows PowerShell:

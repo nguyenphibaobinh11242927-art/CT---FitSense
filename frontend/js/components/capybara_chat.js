@@ -5,7 +5,7 @@
  * - Quick Prompt Chips with 1-click send & inline direct editing (✏️)
  * - Persistent chat history via localStorage
  * - Seamless integration with Action Card & 4 Dynamic SVG Expressions (SCRUM-32)
- * - 404/405 local fallback, singleton AudioContext, and companion state lock
+ * - Server-backed chat, singleton AudioContext, and companion state lock
  */
 
 import { API } from "../api.js?v=3.0.2";
@@ -477,7 +477,7 @@ export const CapybaraChat = {
     this.modal.classList.add("active");
 
     // Lock companion wandering & speech bubble while chat is open
-    import("./capybara.js?v=3.0.7").then((m) => {
+    import("./capybara.js?v=3.0.8").then((m) => {
       m.Capybara?.setChatOpen?.(true);
     });
 
@@ -496,7 +496,7 @@ export const CapybaraChat = {
     this.stopVoice();
 
     // Unlock companion & restore speech bubble cycle cleanly
-    import("./capybara.js?v=3.0.7").then((m) => {
+    import("./capybara.js?v=3.0.8").then((m) => {
       m.Capybara?.setChatOpen?.(false);
     });
   },
@@ -924,146 +924,9 @@ export const CapybaraChat = {
     this.sendMessage(text);
   },
 
-  async requestChatReply(text, options) {
-    try {
-      return await API.capybara.chat(text, options);
-    } catch (err) {
-      if (err && (err.status === 404 || err.status === 405)) {
-        return {...this.buildLocalFallbackReply(text), response_mode: "fit_ai_fallback"};
-      }
-      throw err;
-    }
-  },
-
-  buildLocalFallbackReply(rawMessage) {
-    const norm = String(rawMessage || "")
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .replace(/đ/gi, "d")
-      .toLowerCase()
-      .replace(/\s+/g, " ")
-      .trim();
-
-    const isNegatedOrEducational =
-      /\b(?:khong (?:con |bi |thay |can )?(?:dau|nhuc|sung|doi|giam)|het (?:dau|nhuc)|dung doi|chua can|la gi|nghia la gi|co (?:lam|gay) dau)\b/.test(norm);
-
-    if (!isNegatedOrEducational) {
-      if (/\b(?:dau|nhuc|sung|chan thuong)\b/.test(norm)) {
-        if (/\bgoi\b/.test(norm)) {
-          return {
-            intent: "INJURY_REPORT",
-            action: "swap_exercise_for_injury",
-            params: { joint: "knee" },
-            reply: "Capybara nghe rồi. Mình có thể tìm bài thay thế phù hợp với lịch tập của bạn. 🦫✨",
-          };
-        }
-        if (/\bco tay\b/.test(norm)) {
-          return {
-            intent: "INJURY_REPORT",
-            action: "swap_exercise_for_injury",
-            params: { joint: "wrist" },
-            reply: "Capybara nghe rồi. Mình có thể tìm bài thay thế phù hợp với lịch tập của bạn. 🦫✨",
-          };
-        }
-        if (/\bvai\b/.test(norm)) {
-          return {
-            intent: "INJURY_REPORT",
-            action: null,
-            params: { joint: "shoulder" },
-            reply: "Capybara ghi nhận vùng vai đang khó chịu. Bạn nên nghỉ ngơi hoặc chọn biến thể nhẹ hơn nhé! 🦫✨",
-          };
-        }
-        if (/\b(?:lung duoi|that lung)\b/.test(norm)) {
-          return {
-            intent: "INJURY_REPORT",
-            action: null,
-            params: { joint: "lower_back" },
-            reply: "Capybara ghi nhận vùng thắt lưng đang khó chịu. Hãy ưu tiên giữ lưng trung lập và nghỉ ngơi khi cần nhé! 🦫✨",
-          };
-        }
-        return {
-          intent: "INJURY_REPORT",
-          action: null,
-          params: {},
-          reply: "Capybara nghe rồi. Vùng nào đang đau hoặc khó chịu nhất vậy? 🦫✨",
-        };
-      }
-
-      if (/\b(?:deload|giam (?:tai|khoi luong|cuong do|volume|so rep|so hiep)|tap nhe)\b/.test(norm)) {
-        const pctMatch = norm.match(/(\d+(?:[.,]\d+)?)\s*(?:%|phan tram)/);
-        const pct = pctMatch ? parseFloat(pctMatch[1].replace(",", ".")) : 30;
-        if (pct > 0 && pct < 100) {
-          return {
-            intent: "RESCHEDULE_DELOAD",
-            action: "apply_instant_deload",
-            params: { percentage: pct / 100 },
-            reply: `Capybara hiểu rồi, bạn muốn giảm tải ${pct}%. 🦫✨`,
-          };
-        }
-        return {
-          intent: "RESCHEDULE_DELOAD",
-          action: null,
-          params: {},
-          reply: "Bạn muốn giảm tải bao nhiêu phần trăm, ví dụ 30%? 🦫✨",
-        };
-      }
-
-      if (/\b(?:doi|chuyen|hoan doi|lui|hoan)\s+(?:lich|buoi|ngay|tap|thu|t[2-7]|hom nay|sang)\b/.test(norm)) {
-        const dayLabels = ["Chủ Nhật", "Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7"];
-        const todayIdx = new Date().getDay();
-        const foundDays = [];
-        const dayRegex = /\b(?:thu\s*([2-7]|hai|ba|tu|nam|sau|bay)|t([2-7])|(chu nhat|cn)|(hom nay)|(ngay mai|mai))\b/g;
-        const wordMap = { hai: "2", ba: "3", tu: "4", nam: "5", sau: "6", bay: "7" };
-        let m;
-        while ((m = dayRegex.exec(norm)) !== null) {
-          let label = null;
-          if (m[1]) label = `Thứ ${wordMap[m[1]] || m[1]}`;
-          else if (m[2]) label = `Thứ ${m[2]}`;
-          else if (m[3]) label = "Chủ Nhật";
-          else if (m[4]) label = dayLabels[todayIdx];
-          else if (m[5] && todayIdx !== 0) label = dayLabels[(todayIdx + 1) % 7];
-          if (label && !foundDays.includes(label)) foundDays.push(label);
-        }
-        if (foundDays.length >= 2) {
-          return {
-            intent: "RESCHEDULE_DELOAD",
-            action: "move_workout_day",
-            params: { from_day: foundDays[0], to_day: foundDays[1] },
-            reply: `Capybara đã ghi nhận yêu cầu dời buổi tập từ ${foundDays[0]} sang ${foundDays[1]}. 🦫✨`,
-          };
-        }
-        return {
-          intent: "RESCHEDULE_DELOAD",
-          action: null,
-          params: foundDays[0] ? { from_day: foundDays[0] } : {},
-          reply: "Bạn muốn dời buổi tập từ ngày nào sang ngày nào trong tuần này? 🦫✨",
-        };
-      }
-    }
-
-    let answer =
-      "Capybara có thể giúp bạn tìm hiểu bài tập Calisthenics hoặc cách dùng Kế hoạch, Thư viện và Live HUD. Bạn muốn hỏi phần nào? 🦫✨";
-    if (/\b(?:chong day|hit dat|push[ -]?up)\b/.test(norm)) {
-      answer = "Khi chống đẩy, hãy giữ thân người thẳng từ đầu đến gót chân, siết bụng và hạ ngực có kiểm soát nhé! 🦫✨";
-    } else if (/\b(?:thu vien|tim bai)\b/.test(norm)) {
-      answer = "Mở mục Thư viện để tìm bài tập theo tên, nhóm cơ hoặc dụng cụ bạn có nhé! 🦫✨";
-    } else if (/\b(?:ke hoach|lich tap)\b/.test(norm)) {
-      answer = "Bạn có thể mở mục Kế hoạch để xem lịch tuần và chọn buổi muốn tập nha! 🦫✨";
-    } else if (/\b(?:live hud|camera|dem rep)\b/.test(norm)) {
-      answer = "Mở Phòng tập (Live HUD) rồi bật camera để AI đếm rep tự động hoặc nhập thủ công nhé! 🦫✨";
-    }
-    return {
-      intent: "QA_FITNESS_APP",
-      action: null,
-      params: {},
-      reply: answer,
-    };
-  },
-
   async sendMessage(rawText, { fromVoice = false } = {}) {
     const text = String(rawText || "").trim().slice(0, 1000);
     if (!text || this.isLoading || this.isConfirmingPlan) return;
-    this.pendingPlan = null;
     this.voiceAssistant?.unlockAudio();
     if (!fromVoice) this.stopVoice();
 
@@ -1087,10 +950,13 @@ export const CapybaraChat = {
     this.showTypingIndicator();
 
     try {
-      const res = await this.requestChatReply(text, {
+      const res = await API.capybara.chat(text, {
         sessionToken: tokenSnapshot,
         expectedUser: userKeySnapshot,
       });
+      if (typeof res?.reply !== "string" || !res.reply.trim()) {
+        throw new Error("FIT-AI chưa có nội dung trả lời. Bạn thử gửi lại nhé.");
+      }
       this.removeTypingIndicator();
 
       if (this._syncVersion !== versionSnapshot
@@ -1113,14 +979,14 @@ export const CapybaraChat = {
       if (actionCard) this.playSuccessChime();
       this.messages.push({
         role: "assistant",
-        content: res?.reply || "Capybara nghe bạn rồi! 🦫✨",
+        content: res.reply,
         time: this.getCurrentTime(),
         mood,
         emotion: mood,
         response_mode: res?.response_mode,
         actionCard,
       });
-      void this.speakReply(res?.reply || "Capybara nghe bạn rồi!");
+      void this.speakReply(res.reply);
 
       if (userKeySnapshot && res.persisted === false) {
         CapybaraStorage.setLocalDirty(userKeySnapshot, true);
@@ -1149,20 +1015,12 @@ export const CapybaraChat = {
         || (userKeySnapshot && !this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot))) {
         return;
       }
-      this.messages.push({
-        role: "assistant",
-        content: "Capybara đang gặp chút trục trặc mạng nhỏ, nhưng đừng lo bạn cứ nghỉ ngơi một chút rồi thử lại nhé! 🦫✨",
-        time: this.getCurrentTime(),
-        mood: "worried",
-        emotion: "worried",
-        actionCard: null,
-      });
       if (userKeySnapshot) {
         CapybaraStorage.setLocalDirty(userKeySnapshot, true);
-        const msg = err?.message || "Mất kết nối máy chủ — tin nhắn mới chỉ được lưu cục bộ (localStorage).";
-        this.setSyncWarning(msg);
-        Toast.warning(msg);
       }
+      const msg = err?.message || "Không kết nối được FIT-AI. Bạn thử gửi lại nhé.";
+      this.setSyncWarning(msg);
+      Toast.warning(msg);
       this.saveMessages(false);
       this.renderMessages();
       this.updateHeaderAvatar("worried");

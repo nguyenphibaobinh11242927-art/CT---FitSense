@@ -20,6 +20,7 @@ from src.adaptive_weekly_plan import generate_next_week_schedule
 from src.capybara_agent import Action, CapybaraReply, IntentParams, respond_to_message
 from src.capybara_coaching import review_workout_exercises, schedule_rest_days, weekly_review, workout_brief
 from src.exercise_library import INJURIES
+from src.school_ai import FitAIServiceError
 from src.capybara_history import (
     append_chat_exchange,
     clear_chat_history,
@@ -357,7 +358,6 @@ def chat_with_capybara(
     today = date.today()
     now = monotonic()
     with weekly_action_storage.PLAN_LOCK:
-        _PENDING_PLANS.pop(token, None)
         pending_rest = _REST_CONTEXT.get(token)
         if pending_rest and pending_rest[0] <= now:
             _REST_CONTEXT.pop(token, None)
@@ -379,13 +379,10 @@ def chat_with_capybara(
         extra_kwargs["move_context"] = pending_move[1]
     try:
         reply = respond_to_message(payload.message, today=today, **extra_kwargs)
-    except TypeError as exc:
-        if "unexpected keyword argument" not in str(exc):
-            raise
-        if pending_rest:
-            reply = respond_to_message(payload.message, today=today, rest_context=pending_rest[1])
-        else:
-            reply = respond_to_message(payload.message, today=today)
+    except FitAIServiceError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    with weekly_action_storage.PLAN_LOCK:
+        _PENDING_PLANS.pop(token, None)
     result = reply.model_dump()
     if reply.action or reply.skill:
         if email is None:

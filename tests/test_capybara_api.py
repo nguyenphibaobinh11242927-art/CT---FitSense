@@ -31,7 +31,19 @@ def env(monkeypatch, tmp_path):
     plan = [{"day": day, "is_rest": i != 2, "exercises": []} for i, day in enumerate(DAYS)]
     plan[2]["exercises"] = [{"id": "squat", "name": "Squat", "sets": 3, "reps": 10}]
     monkeypatch.setattr(capybara, "date", TestDate)
-    monkeypatch.delenv("FITAI_API_KEY", raising=False)
+    def fit_ai_reply(prompt, **_options):
+        message = prompt
+        context = {}
+        if prompt.startswith("{"):
+            payload = json.loads(prompt)
+            message = payload["message"]
+            for field in ("rest", "move"):
+                if params := payload.get(f"pending_{field}_preferences"):
+                    context[f"{field}_context"] = capybara_agent.IntentParams(**params)
+        reply = capybara_agent.classify_intent(message, today=wednesday, **context)
+        return reply.model_dump_json(include={"intent", "reply", "skill", "params"})
+
+    monkeypatch.setattr(capybara_agent, "complete_with_school_ai", fit_ai_reply)
     monkeypatch.setattr(weekly_action_storage, "STORE", tmp_path)
     monkeypatch.setattr(progress, "PROGRESS_STORE", tmp_path)
     monkeypatch.setattr(capybara, "_PENDING_PLANS", {})
@@ -318,6 +330,7 @@ def test_natural_chat_uses_the_provider_then_requires_confirmation(env, monkeypa
         return Response()
 
     monkeypatch.setenv("FITAI_API_KEY", "test-only")
+    monkeypatch.setattr(capybara_agent, "complete_with_school_ai", school_ai.complete_with_school_ai)
     monkeypatch.setattr(school_ai.requests, "post", post)
     natural = "Bữa nay cho hai chân nằm chơi, mình chỉ muốn tập phần còn lại"
     question = "Bỏ bài chân là gì?"
@@ -329,6 +342,24 @@ def test_natural_chat_uses_the_provider_then_requires_confirmation(env, monkeypa
     assert reply["response_mode"] == "fit_ai"
     assert reply["diff"]["changes"][0]["old_exercise"]["id"] == "squat"
     assert weekly_action_storage.read_plan(EMAIL_A) is None
+    assert confirm(client, reply).json()["applied"] is True
+
+
+def test_fit_ai_error_does_not_reply_save_history_or_discard_an_existing_preview(env, monkeypatch):
+    client, _plan, history = env
+    reply = client.post(CHAT, headers=TOKEN_A, json={"message": "Hãy gỡ các bài tập chân"}).json()
+    calls = []
+
+    def unavailable(message, **_options):
+        calls.append(message)
+        raise capybara_agent.FitAIServiceError("FIT-AI chưa phản hồi.")
+
+    monkeypatch.setattr(capybara_agent, "complete_with_school_ai", unavailable)
+    response = client.post(CHAT, headers=TOKEN_A, json={"message": "Giảm tải 30%"})
+    assert calls == ["Giảm tải 30%"]
+    assert response.status_code == 503
+    assert response.json() == {"detail": "FIT-AI chưa phản hồi."}
+    assert len(history) == 1
     assert confirm(client, reply).json()["applied"] is True
 
 

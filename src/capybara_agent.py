@@ -3,7 +3,6 @@
 from datetime import date
 from functools import lru_cache
 import json
-import os
 import re
 import unicodedata
 from typing import Literal, get_args
@@ -486,8 +485,6 @@ def respond_to_message(
 ) -> CapybaraReply:
     """Use FIT-AI to interpret chat and validate its plan proposals on the server."""
     today = today or date.today()
-    configured = bool(os.getenv("FITAI_API_KEY", "").strip())
-    online = None
     prompt = message
     if rest_context is not None:
         context = rest_context.model_dump(include={"rest_days", "week", "rest_day"}, exclude_none=True)
@@ -496,25 +493,21 @@ def respond_to_message(
         context = move_context.model_dump(include={"from_day", "to_day"}, exclude_none=True)
         prompt = json.dumps({"message": message, "pending_move_preferences": context}, ensure_ascii=False)
 
-    if configured:
-        system_prompt = f"{CAPYBARA_SYSTEM_PROMPT}\nNgày hiện tại: {DAYS[today.weekday()]}, {today:%d/%m/%Y}."
-        if user_context:
-            system_prompt += f"\n\n[Ngữ cảnh người dùng]\n{user_context}"
-        try:
-            raw = complete_with_school_ai(
-                prompt, system_prompt=system_prompt, max_tokens=max_tokens, timeout=timeout,
-            )
-            online = _parse_online_reply(raw)
-        except (FitAIServiceError, ValidationError, ValueError):
-            pass
+    system_prompt = f"{CAPYBARA_SYSTEM_PROMPT}\nNgày hiện tại: {DAYS[today.weekday()]}, {today:%d/%m/%Y}."
+    if user_context:
+        system_prompt += f"\n\n[Ngữ cảnh người dùng]\n{user_context}"
+    raw = complete_with_school_ai(
+        prompt, system_prompt=system_prompt, max_tokens=max_tokens, timeout=timeout,
+    )
+    try:
+        online = _parse_online_reply(raw)
+    except (ValidationError, ValueError) as exc:
+        raise FitAIServiceError("FIT-AI gửi phản hồi sai định dạng. Bạn thử gửi lại nhé.") from exc
+    if not online.reply.strip().removesuffix(SIGNATURE).strip():
+        raise FitAIServiceError("FIT-AI chưa có nội dung trả lời. Bạn thử gửi lại nhé.")
 
     local = classify_intent(message, today=today, rest_context=rest_context, move_context=move_context)
-    if not configured:
-        return local
-    local.response_mode = "fit_ai_fallback"
-    if online is None or not online.reply.strip().removesuffix(SIGNATURE).strip():
-        return local
-
+    local.response_mode = "fit_ai"
     text = _normalize(message)
     non_action = _NON_ACTION.search(text) or _HYPOTHETICAL.search(text) or _EDUCATIONAL.search(text)
     local_skill = local.skill or {

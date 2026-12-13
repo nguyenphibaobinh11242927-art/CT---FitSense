@@ -101,8 +101,8 @@ class TestCapybaraChatUI(unittest.TestCase):
         self.assertIn('import { VoiceAssistant } from "./voice_assistant.js', js)
         self.assertIn("setupVoiceAssistant()", js)
         self.assertIn("this.handleFormSubmit();", js)
-        self.assertIn("API.capybara.chat(text, options)", js)
-        self.assertIn("void this.speakReply(res?.reply", js)
+        self.assertIn("API.capybara.chat(text, {", js)
+        self.assertIn("void this.speakReply(res.reply)", js)
         self.assertIn('this.voiceAssistant?.playCue("schedule_done")', js)
         self.assertIn("this.voiceAssistant?.unlockAudio();", js)
         self.assertIn('onRecognitionEnd: () => {', js)
@@ -163,7 +163,7 @@ class TestCapybaraChatUI(unittest.TestCase):
         self.assertIn("e.stopPropagation();", chat_js)
 
     def test_review_feedback_fixes(self):
-        """Kiểm tra Light Mode CSS, tái sử dụng AudioContext, khóa timer, isLoading guard, maxlength=1000 & fallback 404/405."""
+        """Kiểm tra giao diện, âm thanh, giới hạn tin nhắn và báo lỗi chat."""
         with open(self.css_path, "r", encoding="utf-8") as f:
             css = f.read()
         with open(self.html_path, "r", encoding="utf-8") as f:
@@ -201,10 +201,10 @@ class TestCapybaraChatUI(unittest.TestCase):
         self.assertIn('class="capy-chip-edit-input" maxlength="1000"', chat_js)
         self.assertIn("const doConfirm = () => {\n      if (this.isLoading) return;\n      const editedText = input.value.trim();\n      this.renderChips();", chat_js)
 
-        # 5. HTTP status tracking & 404/405 fallback khi SCRUM-29 chưa merge
+        # 5. Hiển thị lỗi HTTP mà không giả lập phản hồi chat.
         self.assertIn("err.status = response.status", api_js)
-        self.assertIn("requestChatReply", chat_js)
-        self.assertIn("buildLocalFallbackReply", chat_js)
+        self.assertIn("this.setSyncWarning(msg)", chat_js)
+        self.assertNotIn("buildLocalFallbackReply", chat_js)
 
         # 6. Đồng nhất tên gọi chính thức "Capybara" (không còn tên cũ CapyHeo / viết tắt Capy)
         self.assertNotIn("CapyHeo", html)
