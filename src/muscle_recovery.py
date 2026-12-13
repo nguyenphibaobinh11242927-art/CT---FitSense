@@ -4,21 +4,86 @@ Implements physiological muscle recovery tracking per FitSense CT Architecture
 (Sections D6, P5, 4.1):
   - Large muscle groups (48h): chest, back, quads, hamstrings, glutes
   - Small / core muscle groups (24h): shoulders, biceps, triceps, core, calves
-  - Formula: R_muscle(t) = min(100%, (delta_t / T_rec) * 100%)
-  - Primary muscles receive 100% fatigue load; secondary muscles receive 50% load.
-  - Combines actual workout history (single, multi-exercise, Live HUD sets) and
-    recent post-workout DOMS soreness evaluations.
+  - Dose-response stress: scaled by completed volume vs. exercise baseline and RPE,
+    with 100% weight on primary muscles and 50% on secondary muscles.
+  - Chronological repair at 1 / T_rec per hour across sessions plus DOMS soreness.
 """
 from __future__ import annotations
 
 from datetime import datetime, timedelta
 from html import escape as html_escape
+import math
 from typing import Any
 
 from src.exercise_library import load_catalog, normalize, resolve_exercise
 
 LARGE_RECOVERY_HOURS = 48
 SMALL_RECOVERY_HOURS = 24
+DEFAULT_FULL_REPS = 50.0
+DEFAULT_FULL_SECONDS = 150.0
+TIMED_ONLY_EXERCISES = frozenset({"plank", "side_plank", "wall_sit"})
+DIFFICULTY_DEFAULT_FULL_REPS: dict[str, float] = {
+    "beginner": 60.0,
+    "intermediate": 45.0,
+    "advanced": 35.0,
+}
+
+# (full_reps, full_seconds) yielding 1.0 primary fatigue load at baseline RPE 6.
+EXERCISE_VOLUME_BASELINES: dict[str, tuple[float | None, float | None]] = {
+    "pull_up": (25.0, None),
+    "pull_ups": (25.0, None),
+    "diamond_push_up": (35.0, None),
+    "burpee": (35.0, None),
+    "burpees": (35.0, None),
+    "hamstring_walkout": (36.0, None),
+    "inverted_row": (40.0, None),
+    "inverted_rows": (40.0, None),
+    "push_up": (45.0, None),
+    "bench_dip": (45.0, None),
+    "split_squat": (45.0, None),
+    "single_leg_bridge": (45.0, None),
+    "self_resisted_curl": (45.0, None),
+    "superman": (45.0, 120.0),
+    "lunge": (50.0, None),
+    "lunges": (50.0, None),
+    "reverse_lunge": (50.0, None),
+    "band_row": (50.0, None),
+    "band_triceps": (50.0, None),
+    "band_biceps_curl": (50.0, None),
+    "band_face_pull": (50.0, None),
+    "band_pull_apart": (50.0, None),
+    "knee_push_up": (55.0, None),
+    "standing_w_raise": (55.0, None),
+    "squat": (60.0, None),
+    "incline_push_up": (60.0, None),
+    "glute_bridge": (60.0, None),
+    "plank_shoulder_tap": (60.0, None),
+    "bird_dog": (60.0, None),
+    "dead_bug": (60.0, None),
+    "chair_squat": (65.0, None),
+    "calf_raise": (75.0, None),
+    "wall_push_up": (80.0, None),
+    "mountain_climber": (100.0, 150.0),
+    "mountain_climbers": (100.0, 150.0),
+    "jumping_jack": (120.0, 180.0),
+    "march_in_place": (180.0, 300.0),
+    "plank": (None, 150.0),
+    "side_plank": (None, 120.0),
+    "wall_sit": (None, 150.0),
+}
+
+RPE_MULTIPLIERS: dict[int, float] = {
+    1: 0.50,
+    2: 0.60,
+    3: 0.70,
+    4: 0.80,
+    5: 0.90,
+    6: 1.00,
+    7: 1.12,
+    8: 1.25,
+    9: 1.40,
+    10: 1.55,
+}
 
 # 10 anatomical muscle groups aligned with data/exercises.json & CT Section P5
 MUSCLE_SPECS: tuple[dict[str, Any], ...] = (
@@ -233,9 +298,43 @@ def _round_hours_left(remaining_seconds: int) -> int | float:
     return int(hours) if hours == int(hours) else hours
 
 
+def rpe_intensity_factor(rpe: Any) -> float:
+    """Scale fatigue load by RPE (1..10); defaults to 1.00 at baseline RPE 6."""
+    if isinstance(rpe, bool) or rpe is None:
+        return 1.00
+    try:
+        val = float(rpe)
+    except (TypeError, ValueError):
+        return 1.00
+    if not math.isfinite(val):
+        return 1.00
+    clamped = max(1.0, min(10.0, val))
+    low = int(math.floor(clamped))
+    high = int(math.ceil(clamped))
+    if low == high:
+        return RPE_MULTIPLIERS[low]
+    frac = clamped - low
+    return RPE_MULTIPLIERS[low] + (RPE_MULTIPLIERS[high] - RPE_MULTIPLIERS[low]) * frac
+
+
+def _non_negative_float(value: Any) -> float:
+    if isinstance(value, bool) or value is None:
+        return 0.0
+    try:
+        val = float(value)
+    except (TypeError, ValueError):
+        return 0.0
+    return val if math.isfinite(val) and val > 0 else 0.0
+
+
+def _canonical_exercise_id(exercise_id: str) -> str:
+    norm_id = normalize(exercise_id).replace(" ", "_").replace("-", "_")
+    return EXERCISE_ID_ALIASES.get(norm_id, norm_id)
+
+
 def _parse_datetime(record: dict[str, Any], now: datetime) -> datetime | None:
     """Parse completion timestamp from ISO, Vietnamese datetime, or actual_date fields."""
-    for key in ("completed_at", "finished_at", "created_at", "timestamp"):
+    for key in ("completed_at", "finished_at", "evaluated_at", "created_at", "timestamp"):
         raw = record.get(key)
         if not raw:
             continue
@@ -321,15 +420,12 @@ def _resolve_exercise_muscles(
     primary_hint: Any = None,
     secondary_hint: Any = None,
     muscle_tags_hint: Any = None,
-) -> tuple[list[str], list[str], str]:
-    """Resolve an exercise to (primary_muscles, secondary_muscles, display_name)."""
+) -> tuple[list[str], list[str], str, str, str]:
+    """Resolve an exercise to (primary, secondary, display_name, canonical_id, difficulty)."""
+    canonical_id = _canonical_exercise_id(exercise_id)
     if _is_passive_recovery(exercise_id, exercise_name):
-        return [], [], exercise_name or exercise_id
+        return [], [], exercise_name or exercise_id, canonical_id, ""
 
-    norm_id = normalize(exercise_id).replace(" ", "_").replace("-", "_")
-    canonical_id = EXERCISE_ID_ALIASES.get(norm_id, norm_id)
-
-    # 1. Exact lookup in catalog by ID or resolved name
     by_id = {ex["id"]: ex for ex in catalog if isinstance(ex, dict) and ex.get("id")}
     matched = by_id.get(canonical_id)
     if matched is None and exercise_id:
@@ -338,135 +434,215 @@ def _resolve_exercise_muscles(
         matched = resolve_exercise(exercise_name, catalog)
 
     if matched is not None:
+        matched_id = _canonical_exercise_id(str(matched.get("id") or canonical_id))
         primary = _expand_muscle_codes(matched.get("primary_muscles", []))
         secondary = [
             m for m in _expand_muscle_codes(matched.get("secondary_muscles", []))
             if m not in primary
         ]
-        return primary, secondary, str(matched.get("name") or exercise_name or canonical_id)
+        return (
+            primary,
+            secondary,
+            str(matched.get("name") or exercise_name or matched_id),
+            matched_id,
+            str(matched.get("difficulty") or ""),
+        )
 
-    # 2. Known extra Calisthenics exercises outside exercises.json
     if canonical_id in EXTRA_EXERCISE_MUSCLES:
         p_raw, s_raw = EXTRA_EXERCISE_MUSCLES[canonical_id]
         primary = _expand_muscle_codes(p_raw)
         secondary = [m for m in _expand_muscle_codes(s_raw) if m not in primary]
-        return primary, secondary, exercise_name or exercise_id
+        return primary, secondary, exercise_name or exercise_id, canonical_id, ""
 
-    # 3. Explicit muscle metadata on the record (primary_muscle / secondary_muscle / muscle_tags)
     primary = _muscles_from_text(primary_hint)
     secondary = [m for m in _muscles_from_text(secondary_hint) if m not in primary]
     if not primary and muscle_tags_hint:
         primary = _muscles_from_text(muscle_tags_hint)
 
-    # 4. Fallback: infer from exercise_name if still empty
     if not primary and exercise_name:
         primary = _muscles_from_text(exercise_name)
 
-    return primary, secondary, exercise_name or exercise_id
+    return primary, secondary, exercise_name or exercise_id, canonical_id, ""
+
+
+def _compute_exercise_stress(
+    canonical_id: str,
+    *,
+    reps: float = 0.0,
+    duration_sec: float = 0.0,
+    is_timed: bool = False,
+    rpe: Any = None,
+    difficulty: str = "",
+) -> float:
+    """Compute relative fatigue stress (0..1.5) from actual volume and RPE."""
+    full_reps, full_seconds = EXERCISE_VOLUME_BASELINES.get(canonical_id, (None, None))
+    use_time = (
+        bool(is_timed)
+        or canonical_id in TIMED_ONLY_EXERCISES
+        or (reps <= 0 and duration_sec > 0 and full_seconds is not None)
+    )
+    if use_time:
+        # Legacy records for timed holds occasionally store held seconds in `reps`.
+        actual_sec = duration_sec if duration_sec > 0 else (reps if canonical_id in TIMED_ONLY_EXERCISES else 0.0)
+        if actual_sec <= 0:
+            return 0.0
+        volume_ratio = actual_sec / (full_seconds or DEFAULT_FULL_SECONDS)
+    else:
+        if reps <= 0:
+            return 0.0
+        ref_reps = full_reps or DIFFICULTY_DEFAULT_FULL_REPS.get(normalize(difficulty), DEFAULT_FULL_REPS)
+        volume_ratio = reps / ref_reps
+
+    return min(1.5, volume_ratio * rpe_intensity_factor(rpe))
 
 
 def _extract_workout_muscle_loads(
     record: dict[str, Any],
     catalog: list[dict[str, Any]],
 ) -> dict[str, tuple[float, str]]:
-    """Return {muscle_key: (load_weight, exercise_label)} for a single workout session."""
+    """Return {muscle_key: (load_weight, dominant_exercise_label)} for one session."""
     if not isinstance(record, dict):
         return {}
 
-    loads: dict[str, tuple[float, str]] = {}
+    loads: dict[str, tuple[float, float, str]] = {}
 
-    def _merge(muscles: list[str], weight: float, label: str) -> None:
+    def _add_load(muscles: list[str], delta_weight: float, label: str) -> None:
+        if delta_weight <= 0:
+            return
         for m in muscles:
             prev = loads.get(m)
-            if prev is None or weight > prev[0]:
-                loads[m] = (weight, label)
+            if prev is None:
+                loads[m] = (min(1.0, delta_weight), delta_weight, label)
+            else:
+                prev_total, prev_dom, prev_label = prev
+                new_total = min(1.0, prev_total + delta_weight)
+                if delta_weight >= prev_dom:
+                    loads[m] = (new_total, delta_weight, label)
+                else:
+                    loads[m] = (new_total, prev_dom, prev_label)
 
-    # Determine if session had zero actual work
+    def _apply_exercise(
+        ex_id: str,
+        ex_name: str,
+        *,
+        reps: float,
+        duration_sec: float,
+        is_timed: bool,
+        rpe: Any,
+        primary_hint: Any = None,
+        secondary_hint: Any = None,
+        muscle_tags_hint: Any = None,
+    ) -> None:
+        primary, secondary, label, canonical_id, difficulty = _resolve_exercise_muscles(
+            ex_id,
+            ex_name,
+            catalog,
+            primary_hint=primary_hint,
+            secondary_hint=secondary_hint,
+            muscle_tags_hint=muscle_tags_hint,
+        )
+        if not primary and not secondary:
+            return
+        stress = _compute_exercise_stress(
+            canonical_id,
+            reps=reps,
+            duration_sec=duration_sec,
+            is_timed=is_timed,
+            rpe=rpe,
+            difficulty=difficulty,
+        )
+        if stress <= 0:
+            return
+        _add_load(primary, min(1.0, stress), label)
+        _add_load(secondary, min(0.75, stress * 0.5), label)
+
     sub_exercises = record.get("exercises")
     raw_sets = record.get("sets")
-    reps_val = record.get("reps") or 0
-    dur_val = record.get("duration_sec") or record.get("duration_seconds") or 0
+    reps_num = _non_negative_float(record.get("reps"))
+    active_num = _non_negative_float(record.get("active_seconds"))
+    dur_num = _non_negative_float(record.get("duration_sec") or record.get("duration_seconds"))
+    record_rpe = record.get("rpe")
 
-    try:
-        reps_num = int(reps_val)
-    except (TypeError, ValueError):
-        reps_num = 0
-    try:
-        dur_num = int(dur_val)
-    except (TypeError, ValueError):
-        dur_num = 0
-
-    has_sub_work = isinstance(sub_exercises, list) and len(sub_exercises) > 0
-    has_set_work = isinstance(raw_sets, list) and any((s.get("reps") or 0) > 0 for s in raw_sets if isinstance(s, dict))
-    if reps_num <= 0 and dur_num <= 0 and not has_sub_work and not has_set_work:
-        return {}
-
-    # Mild scaling if session was abandoned early with very low completion
-    status = str(record.get("status", "completed")).lower()
-    effort_scale = 1.0
-    if status == "abandoned":
-        comp_raw = record.get("completion_rate")
-        try:
-            comp_f = float(comp_raw) if comp_raw is not None else 50.0
-        except (TypeError, ValueError):
-            comp_f = 50.0
-        if comp_f <= 0 and reps_num <= 0 and dur_num < 30:
-            return {}
-        effort_scale = max(0.35, min(1.0, comp_f / 100.0))
-
-    # Case A: Structured multi-exercise session (e.g. demo or planned full session)
-    if has_sub_work:
+    # Case A: Structured multi-exercise session
+    if isinstance(sub_exercises, list) and len(sub_exercises) > 0:
+        single_fallback_dur = active_num if active_num > 0 else dur_num
         for ex in sub_exercises:
             if not isinstance(ex, dict):
                 continue
-            ex_reps = ex.get("reps")
-            ex_sets = ex.get("sets")
-            if ex_reps is not None and ex_reps == 0 and not ex_sets:
-                continue
             ex_id = str(ex.get("id") or ex.get("exercise_id") or "")
             ex_name = str(ex.get("name") or ex.get("exercise_name") or ex_id)
-            primary, secondary, label = _resolve_exercise_muscles(
+            ex_reps = _non_negative_float(ex.get("reps"))
+            ex_dur = _non_negative_float(ex.get("duration_sec") or ex.get("duration_seconds"))
+            ex_is_timed = bool(ex.get("is_timed"))
+            canonical_id = _canonical_exercise_id(ex_id)
+            if ex_reps <= 0 and ex_dur <= 0:
+                if (
+                    len(sub_exercises) == 1
+                    and (ex_is_timed or canonical_id in TIMED_ONLY_EXERCISES)
+                    and single_fallback_dur > 0
+                ):
+                    ex_dur = single_fallback_dur
+                else:
+                    continue
+            ex_rpe = ex.get("rpe") if ex.get("rpe") is not None else record_rpe
+            _apply_exercise(
                 ex_id,
                 ex_name,
-                catalog,
+                reps=ex_reps,
+                duration_sec=ex_dur,
+                is_timed=ex_is_timed,
+                rpe=ex_rpe,
                 primary_hint=ex.get("primary_muscle") or ex.get("primary_muscles"),
                 secondary_hint=ex.get("secondary_muscle") or ex.get("secondary_muscles"),
             )
-            _merge(primary, 1.0 * effort_scale, label)
-            _merge(secondary, 0.5 * effort_scale, label)
         if loads:
-            return loads
+            return {m: (total, label) for m, (total, _, label) in loads.items()}
 
-    # Case B: Multi-exercise Live HUD session with `sets` array
-    if has_set_work:
-        seen_ids: set[str] = set()
+    # Case B: Multi-exercise Live HUD session with `sets` array (sum reps across sets)
+    if isinstance(raw_sets, list) and raw_sets:
+        reps_by_id: dict[str, float] = {}
+        order: list[str] = []
         for entry in raw_sets:
-            if not isinstance(entry, dict) or (entry.get("reps") or 0) <= 0:
+            if not isinstance(entry, dict):
                 continue
-            ex_id = str(entry.get("exercise_id") or "")
-            if not ex_id or ex_id in seen_ids:
+            set_reps = _non_negative_float(entry.get("reps"))
+            ex_id = str(entry.get("exercise_id") or "").strip()
+            if set_reps <= 0 or not ex_id:
                 continue
-            seen_ids.add(ex_id)
-            primary, secondary, label = _resolve_exercise_muscles(ex_id, "", catalog)
-            _merge(primary, 1.0 * effort_scale, label)
-            _merge(secondary, 0.5 * effort_scale, label)
+            if ex_id not in reps_by_id:
+                reps_by_id[ex_id] = 0.0
+                order.append(ex_id)
+            reps_by_id[ex_id] += set_reps
+        for ex_id in order:
+            _apply_exercise(
+                ex_id,
+                "",
+                reps=reps_by_id[ex_id],
+                duration_sec=0.0,
+                is_timed=False,
+                rpe=record_rpe,
+            )
         if loads:
-            return loads
+            return {m: (total, label) for m, (total, _, label) in loads.items()}
 
-    # Case C: Single-exercise workout record
+    # Case C: Single-exercise workout record fallback
     ex_id = str(record.get("exercise_id") or "")
     ex_name = str(record.get("exercise_name") or record.get("session_name") or ex_id)
-    primary, secondary, label = _resolve_exercise_muscles(
+    canonical_id = _canonical_exercise_id(ex_id)
+    is_timed = bool(record.get("is_timed")) or canonical_id in TIMED_ONLY_EXERCISES
+    fallback_dur = active_num if active_num > 0 else dur_num
+    _apply_exercise(
         ex_id,
         ex_name,
-        catalog,
+        reps=reps_num,
+        duration_sec=fallback_dur if is_timed else dur_num,
+        is_timed=is_timed,
+        rpe=record_rpe,
         primary_hint=record.get("primary_muscle") or record.get("primary_muscles"),
         secondary_hint=record.get("secondary_muscle") or record.get("secondary_muscles"),
         muscle_tags_hint=record.get("muscle_tags"),
     )
-    _merge(primary, 1.0 * effort_scale, label)
-    _merge(secondary, 0.5 * effort_scale, label)
-    return loads
+    return {m: (total, label) for m, (total, _, label) in loads.items()}
 
 
 def _extract_soreness_loads(evaluation: dict[str, Any]) -> dict[str, float]:
@@ -518,58 +694,55 @@ def compute_muscle_recovery(
     ex_catalog = catalog if catalog is not None else _default_catalog()
 
     workout_fatigue: dict[str, float] = {spec["muscle_key"]: 0.0 for spec in MUSCLE_SPECS}
+    cur_fatigue_time: dict[str, datetime | None] = {spec["muscle_key"]: None for spec in MUSCLE_SPECS}
     soreness_fatigue: dict[str, float] = {spec["muscle_key"]: 0.0 for spec in MUSCLE_SPECS}
     active_loads: dict[str, list[dict[str, Any]]] = {spec["muscle_key"]: [] for spec in MUSCLE_SPECS}
-    max_ends_at: dict[str, datetime | None] = {spec["muscle_key"]: None for spec in MUSCLE_SPECS}
     last_trained: dict[str, datetime | None] = {spec["muscle_key"]: None for spec in MUSCLE_SPECS}
     last_exercise: dict[str, str | None] = {spec["muscle_key"]: None for spec in MUSCLE_SPECS}
     soreness_flagged: dict[str, bool] = {spec["muscle_key"]: False for spec in MUSCLE_SPECS}
 
-    def _record_active_load(mkey: str, kind: str, ends_at: datetime, t_rec_hours: int) -> None:
-        rem_sec = max(0, round((ends_at - ref_now).total_seconds()))
-        if rem_sec <= 0:
-            return
-        active_loads[mkey].append({
-            "kind": kind,
-            "ends_at": ends_at.isoformat(timespec="seconds"),
-            "remaining_seconds": rem_sec,
-            "recovery_hours": t_rec_hours,
-        })
-        prev_end = max_ends_at[mkey]
-        if prev_end is None or ends_at > prev_end:
-            max_ends_at[mkey] = ends_at
-
-    # 1. Accumulate physiological recovery from workout history
-    for record in history or []:
+    # 1. Collect & chronologically accumulate physiological fatigue (decays at 1 / T_rec)
+    timeline_events: list[tuple[datetime, int, dict[str, tuple[float, str]]]] = []
+    for idx, record in enumerate(history or []):
         if not isinstance(record, dict):
             continue
         event_dt = _parse_datetime(record, ref_now)
         if event_dt is None:
             continue
-        delta_hours = (ref_now - event_dt).total_seconds() / 3600.0
-        if delta_hours < 0:
+        if (ref_now - event_dt).total_seconds() < 0:
             # Ignore future workout records
             continue
-
         muscle_loads = _extract_workout_muscle_loads(record, ex_catalog)
-        for muscle_key, (weight, ex_label) in muscle_loads.items():
+        if muscle_loads:
+            timeline_events.append((event_dt, idx, muscle_loads))
+
+    timeline_events.sort(key=lambda item: (item[0], item[1]))
+
+    for event_dt, _, muscle_loads in timeline_events:
+        for muscle_key, (delta_load, ex_label) in muscle_loads.items():
             spec = MUSCLE_SPEC_BY_KEY.get(muscle_key)
-            if spec is None:
+            if spec is None or delta_load <= 0:
                 continue
-            t_rec = int(spec["recovery_hours"])
+            t_rec = float(spec["recovery_hours"])
+            prev_dt = cur_fatigue_time[muscle_key]
+            if prev_dt is not None:
+                elapsed_hours = max(0.0, (event_dt - prev_dt).total_seconds() / 3600.0)
+                workout_fatigue[muscle_key] = max(0.0, workout_fatigue[muscle_key] - elapsed_hours / t_rec)
+            workout_fatigue[muscle_key] = min(1.0, workout_fatigue[muscle_key] + delta_load)
+            cur_fatigue_time[muscle_key] = event_dt
+            last_trained[muscle_key] = event_dt
+            last_exercise[muscle_key] = ex_label
 
-            prev_dt = last_trained[muscle_key]
-            if prev_dt is None or event_dt > prev_dt:
-                last_trained[muscle_key] = event_dt
-                last_exercise[muscle_key] = ex_label
+    for spec in MUSCLE_SPECS:
+        mkey = spec["muscle_key"]
+        prev_dt = cur_fatigue_time[mkey]
+        if prev_dt is not None and workout_fatigue[mkey] > 0:
+            elapsed_hours = max(0.0, (ref_now - prev_dt).total_seconds() / 3600.0)
+            workout_fatigue[mkey] = max(0.0, workout_fatigue[mkey] - elapsed_hours / float(spec["recovery_hours"]))
+        else:
+            workout_fatigue[mkey] = 0.0
 
-            residual = max(0.0, weight - (delta_hours / float(t_rec)))
-            if residual > 0:
-                workout_fatigue[muscle_key] = min(1.0, workout_fatigue[muscle_key] + residual)
-                ends_at = event_dt + timedelta(hours=weight * float(t_rec))
-                _record_active_load(muscle_key, "workout", ends_at, t_rec)
-
-    # 2. Blend recent post-workout soreness feedback (within recovery window)
+    # 2. Blend recent post-workout soreness feedback (separate DOMS timeline)
     for ev in evaluations or []:
         if not isinstance(ev, dict):
             continue
@@ -585,28 +758,45 @@ def compute_muscle_recovery(
             spec = MUSCLE_SPEC_BY_KEY.get(muscle_key)
             if spec is None:
                 continue
-            t_rec = int(spec["recovery_hours"])
-            residual = max(0.0, s_weight - (delta_hours / float(t_rec)))
+            t_rec = float(spec["recovery_hours"])
+            residual = max(0.0, s_weight - (delta_hours / t_rec))
             if residual > 0:
                 soreness_flagged[muscle_key] = True
                 soreness_fatigue[muscle_key] = max(soreness_fatigue[muscle_key], residual)
-                ends_at = ev_dt + timedelta(hours=s_weight * float(t_rec))
-                _record_active_load(muscle_key, "soreness", ends_at, t_rec)
 
-    # 3. Assemble final recovery entries
+    # 3. Assemble final recovery entries with consolidated active_loads
     results: list[dict[str, Any]] = []
     for spec in MUSCLE_SPECS:
         mkey = spec["muscle_key"]
         t_rec = int(spec["recovery_hours"])
+        workout_rem_sec = max(0, round(workout_fatigue[mkey] * t_rec * 3600.0))
+        soreness_rem_sec = max(0, round(soreness_fatigue[mkey] * t_rec * 3600.0))
+
+        if workout_rem_sec > 0:
+            w_end = ref_now + timedelta(seconds=workout_rem_sec)
+            active_loads[mkey].append({
+                "kind": "workout",
+                "ends_at": w_end.isoformat(timespec="seconds"),
+                "remaining_seconds": workout_rem_sec,
+                "recovery_hours": t_rec,
+            })
+        if soreness_rem_sec > 0:
+            s_end = ref_now + timedelta(seconds=soreness_rem_sec)
+            active_loads[mkey].append({
+                "kind": "soreness",
+                "ends_at": s_end.isoformat(timespec="seconds"),
+                "remaining_seconds": soreness_rem_sec,
+                "recovery_hours": t_rec,
+            })
+
         total_fatigue = min(1.0, max(workout_fatigue[mkey], soreness_fatigue[mkey]))
-        end_dt = max_ends_at[mkey]
-        remaining_seconds = max(0, round((end_dt - ref_now).total_seconds())) if end_dt is not None else 0
+        remaining_seconds = max(workout_rem_sec, soreness_rem_sec)
         if remaining_seconds <= 0:
             recovery_pct = 100
             recovery_ends_at = None
         else:
             recovery_pct = max(0, min(99, round((1.0 - total_fatigue) * 100)))
-            recovery_ends_at = end_dt.isoformat(timespec="seconds")
+            recovery_ends_at = (ref_now + timedelta(seconds=remaining_seconds)).isoformat(timespec="seconds")
 
         hours_left = _round_hours_left(remaining_seconds)
         tier_info = classify_recovery_status(recovery_pct)

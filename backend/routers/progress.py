@@ -1064,6 +1064,7 @@ def _submit_evaluation_locked(payload: EvaluationSubmitRequest, request: Request
         "recovery_items": recovery_items,
         "hydration_ml": hydration_ml,
         "hydration_advice": hydration_advice,
+        "evaluated_at": datetime.now().isoformat(timespec="seconds"),
         "created_at": datetime.now().strftime("%d/%m/%Y %H:%M"),
     }
 

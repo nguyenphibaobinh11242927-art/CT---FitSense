@@ -146,6 +146,35 @@ test("computeLiveMuscleState ticks countdown and upgrades color tier dynamically
   assert.equal(s48.countdown_text, "Đã phục hồi 100%");
 });
 
+test("computeLiveMuscleState handles partial consolidated active_loads and soreness max", () => {
+  const t0 = 1_700_000_000_000;
+  // 5 push-ups -> 11.11% fatigue -> remaining_seconds = 19200s (~5h 20m) on 48h chest
+  const partialChest = {
+    muscle_key: "chest",
+    name: "Ngực (Chest)",
+    size_group: "large",
+    recovery_hours_needed: 48,
+    active_loads: [
+      { kind: "workout", remaining_seconds: 19200, recovery_hours: 48 },
+      { kind: "soreness", remaining_seconds: 9600, recovery_hours: 48 },
+    ],
+  };
+
+  const at0 = computeLiveMuscleState(partialChest, t0, t0);
+  assert.equal(at0.recovery_pct, 89);
+  assert.equal(at0.tier, "ready");
+  assert.equal(at0.countdown_text, "Còn 5h 20p");
+
+  // Halfway through 19200s -> 9600s left -> 94%
+  const mid = computeLiveMuscleState(partialChest, t0, t0 + 9600 * 1000);
+  assert.equal(mid.recovery_pct, 94);
+  assert.equal(mid.countdown_text, "Còn 2h 40p");
+
+  const done = computeLiveMuscleState(partialChest, t0, t0 + 19200 * 1000);
+  assert.equal(done.recovery_pct, 100);
+  assert.equal(done.countdown_text, "Đã phục hồi 100%");
+});
+
 test("createAnatomicalHeatmapSvg renders all 10 muscles with dynamic colors and click selection", () => {
   const doc = createMockDom();
   const selected = [];

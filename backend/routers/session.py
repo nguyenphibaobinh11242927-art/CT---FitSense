@@ -528,6 +528,19 @@ def _build_session_exercises(
 
     if total_reps > 0 or payload.duration_seconds > 0:
         cat_ex = _lookup_catalog(session["exercise_id"], session["exercise_name"])
+        if total_reps == 0 and payload.duration_seconds > 0 and _is_timed_exercise(session["exercise_id"], session["exercise_name"]):
+            target_dur = max(1, int(summary.get("total_target_reps") or session["target_reps"] or 30))
+            return [{
+                "id": session["exercise_id"],
+                "name": session["exercise_name"],
+                "reps": 0,
+                "target_reps": 0,
+                "duration_sec": payload.duration_seconds,
+                "target_duration_sec": target_dur,
+                "is_timed": True,
+                "completion_rate": round(min(100.0, payload.duration_seconds / target_dur * 100.0), 1),
+                "primary_muscle": _localize_primary_muscle(cat_ex),
+            }]
         target_reps = max(1, int(summary.get("total_target_reps") or session["target_reps"] or 1))
         return [{
             "id": session["exercise_id"],
