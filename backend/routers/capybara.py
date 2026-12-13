@@ -18,7 +18,7 @@ from backend.routers.auth import resolve_authenticated_session
 from src.capybara_actions import ActionError, apply_instant_deload, move_workout_day, swap_exercise_for_injury
 from src.adaptive_weekly_plan import generate_next_week_schedule
 from src.capybara_agent import Action, CapybaraReply, IntentParams, respond_to_message
-from src.capybara_coaching import review_shoulder_workout, schedule_rest_days, weekly_review, workout_brief
+from src.capybara_coaching import review_workout_exercises, schedule_rest_days, weekly_review, workout_brief
 from src.exercise_library import INJURIES
 from src.capybara_history import (
     append_chat_exchange,
@@ -225,8 +225,10 @@ def _preview_chat_action(email, token, reply, today):
 
     with weekly_action_storage.PLAN_LOCK:
         schedule = _target_schedule(email, today, next_week)
-        if reply.skill == "shoulder_today":
-            updated, changes, summary = review_shoulder_workout(schedule, planner.get_catalog(), today)
+        if reply.skill in {"shoulder_today", "legs_today"}:
+            updated, changes, summary = review_workout_exercises(
+                schedule, planner.get_catalog(), today, legs=reply.skill == "legs_today",
+            )
         elif reply.skill == "rest_days":
             monday = _monday(today) + (timedelta(days=7) if next_week else timedelta())
             history, _ = progress.read_progress_snapshot(email)
@@ -253,7 +255,7 @@ def _preview_chat_action(email, token, reply, today):
             _REST_CONTEXT.pop(token, None)
         _MOVE_CONTEXT.pop(token, None)
         if not changes:
-            if reply.skill == "shoulder_today":
+            if reply.skill in {"shoulder_today", "legs_today"}:
                 return {"applied": False, "reply": f"{summary} 🦫✨"}
             if reply.action == "apply_instant_deload":
                 today_day = schedule[today.weekday()]

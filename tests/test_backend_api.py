@@ -1351,8 +1351,8 @@ def test_frontend_modules_use_single_api_module_specifier():
     js_root = Path(__file__).resolve().parents[1] / "frontend" / "js"
     expected_versions = {
         "api.js": "api.js?v=3.0.2",
-        "capybara.js": "capybara.js?v=3.0.5",
-        "capybara_chat.js": "capybara_chat.js?v=3.0.6",
+        "capybara.js": "capybara.js?v=3.0.7",
+        "capybara_chat.js": "capybara_chat.js?v=3.0.8",
         "toast.js": "toast.js?v=3.0.1",
     }
     import_re = re.compile(r"""(?:from\s+|import\()\s*["']([^"']*(?:api|capybara|capybara_chat|toast)\.js[^"']*)["']""")

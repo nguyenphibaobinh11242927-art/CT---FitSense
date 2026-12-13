@@ -134,7 +134,9 @@ def test_invalid_qwen_output_uses_local_reply(monkeypatch, bad_payload):
     monkeypatch.setenv("FITAI_API_KEY", "test")
     monkeypatch.setattr(capybara_agent, "complete_with_school_ai", lambda *_a, **_kw: bad_payload)
     message = "Mẹo chống đẩy"
-    assert capybara_agent.respond_to_message(message) == capybara_agent.classify_intent(message)
+    assert capybara_agent.respond_to_message(message) == capybara_agent.classify_intent(message).model_copy(
+        update={"response_mode": "fit_ai_fallback"},
+    )
 
 
 def test_qwen_timeout_uses_local_reply(monkeypatch):
@@ -144,7 +146,39 @@ def test_qwen_timeout_uses_local_reply(monkeypatch):
         raise FitAIServiceError("timeout")
 
     monkeypatch.setattr(capybara_agent, "complete_with_school_ai", timeout)
-    assert "thân người" in capybara_agent.respond_to_message("Mẹo chống đẩy").reply
+    result = capybara_agent.respond_to_message("Mẹo chống đẩy")
+    assert "thân người" in result.reply
+    assert result.response_mode == "fit_ai_fallback"
+
+
+def test_fit_ai_interprets_natural_deload_and_ignores_requests_for_other_days(monkeypatch):
+    monkeypatch.setenv("FITAI_API_KEY", "test")
+    monkeypatch.setattr(
+        capybara_agent, "complete_with_school_ai",
+        lambda *_a, **_kw: json.dumps({
+            "intent": "RESCHEDULE_DELOAD", "reply": "Capy sẽ xem trước mức giảm một phần tư.",
+            "skill": "deload_today", "params": {"percentage": 0.25},
+        }),
+    )
+    result = capybara_agent.respond_to_message("Giảm tải cho mình một phần tư nhé")
+    assert result.action == "apply_instant_deload"
+    assert result.params.percentage == 0.25
+    assert result.response_mode == "fit_ai"
+    result = capybara_agent.respond_to_message("Giảm tải một phần tư cho ngày mốt")
+    assert result.action is None
+    assert "hôm nay" in result.reply
+
+
+def test_fit_ai_can_clarify_pain_after_local_recognition(monkeypatch):
+    monkeypatch.setenv("FITAI_API_KEY", "test")
+    monkeypatch.setattr(
+        capybara_agent, "complete_with_school_ai",
+        lambda *_a, **_kw: json.dumps({"intent": "INJURY_REPORT", "reply": "Bạn đau ở ống chân hay cổ chân?"}),
+    )
+    result = capybara_agent.respond_to_message("Tôi bị đau chân khi nhảy")
+    assert "ống chân hay cổ chân" in result.reply
+    assert result.response_mode == "fit_ai"
+    assert result.action is None
 
 
 def test_qwen_can_request_clarification_but_cannot_supply_a_schedule_action(monkeypatch):

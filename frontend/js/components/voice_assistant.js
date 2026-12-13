@@ -84,7 +84,7 @@ export function pickVoice(voices, lang = "vi-VN") {
   const norm = (s) => String(s || "").replace("_", "-").toLowerCase();
   const want = norm(lang);
   const base = want.split("-")[0];
-  const candidates = (voices || []).filter((v) => norm(v.lang).startsWith(base));
+  const candidates = (voices || []).filter((v) => norm(v.lang).split("-")[0] === base);
   if (!candidates.length) return null;
   const score = (v) => (norm(v.lang) === want ? 2 : 0) + (v.localService === true ? 1 : 0);
   return candidates.reduce((best, v) => (score(v) > score(best) ? v : best));
@@ -323,12 +323,16 @@ export class VoiceAssistant {
       return false;
     }
     try {
+      const voice = pickVoice(this.synthesis.getVoices?.() ?? [], this.lang);
+      if (!voice) {
+        this.onStatus("Trình duyệt chưa có giọng tiếng Việt. Bạn vẫn có thể đọc phản hồi trong chat.");
+        return false;
+      }
       if (this.listening) {
         this.recognition?.abort?.();
         this.setListening(false);
       }
       const chunks = splitSentences(message);
-      const voice = pickVoice(this.synthesis.getVoices?.() ?? [], this.lang);
       this.synthesis.cancel();
       const token = (this._speakToken += 1);
       const t0 = this.now();
@@ -336,7 +340,7 @@ export class VoiceAssistant {
         const utterance = new this.Utterance(chunk);
         utterance.lang = this.lang;
         utterance.rate = 1;
-        if (voice) utterance.voice = voice;
+        utterance.voice = voice;
         if (index === 0) {
           utterance.onstart = () => {
             if (token !== this._speakToken) return;

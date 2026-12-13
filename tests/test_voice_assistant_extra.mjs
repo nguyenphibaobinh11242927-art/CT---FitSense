@@ -149,11 +149,17 @@ test("long answers are split into ordered chunks", () => {
   assert.ok(utterances.at(-1).onend && !utterances[0].onend);
 });
 
-test("falls back to language tag when voice list is empty", () => {
-  const {assistant, utterances} = make({voices: []});
+test("keeps replies silent until a Vietnamese voice is available", () => {
+  const {assistant, utterances, synthesis, log} = make({voices: []});
+  assert.equal(assistant.speak("Xin chào"), false);
+  synthesis.voices = [{lang: "en-US", default: true}];
+  assert.equal(assistant.speak("Xin chào"), false);
+  assert.equal(utterances.length, 0);
+  assert.match(log.statuses.at(-1), /chưa có giọng tiếng Việt/);
+  const vietnameseVoice = {lang: "vi-VN"};
+  synthesis.voices.push(vietnameseVoice);
   assert.equal(assistant.speak("Xin chào"), true);
-  assert.equal(utterances[0].lang, "vi-VN");
-  assert.equal(utterances[0].voice, undefined);
+  assert.equal(utterances[0].voice, vietnameseVoice);
 });
 
 test("measures TTS latency and median", () => {

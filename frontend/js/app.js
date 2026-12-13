@@ -6,15 +6,15 @@
 import { API } from "./api.js?v=3.0.2";
 import { Store } from "./state.js?v=3.0.0";
 import { Toast } from "./components/toast.js?v=3.0.1";
-import { Capybara } from "./components/capybara.js?v=3.0.5";
-import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.6";
+import { Capybara } from "./components/capybara.js?v=3.0.7";
+import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.8";
 import { SpaceBg } from "./components/space-bg.js?v=3.1.2";
 
 import { DashboardView } from "./views/dashboard.js?v=3.0.4";
 import { PlannerView } from "./views/planner.js?v=3.0.13";
 import { LibraryView } from "./views/library.js?v=3.0.8";
 import { WorkoutView } from "./views/workout.js?v=3.0.28";
-import { ProgressView } from "./views/progress.js?v=3.0.11";
+import { ProgressView } from "./views/progress.js?v=3.0.13";
 import { ProfileView } from "./views/profile.js?v=3.0.8";
 
 function escapeHtml(value) {

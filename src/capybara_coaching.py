@@ -16,7 +16,7 @@ def _editable(day, index, first_index):
     )
 
 
-def review_shoulder_workout(schedule, catalog, today):
+def review_workout_exercises(schedule, catalog, today, *, legs=False):
     index = today.weekday()
     day = schedule[index]
     if day.get("is_rest"):
@@ -26,19 +26,26 @@ def review_shoulder_workout(schedule, catalog, today):
 
     updated = deepcopy(schedule)
     changes = []
-    shoulder_exercises = []
+    affected_exercises = []
     unknown_exercises = []
     kept_exercises = []
-    skipped = []
-    for position, exercise in enumerate(day["exercises"]):
+    previous = day.get("temporary_capybara_skips") or {}
+    skipped = list(previous.get("exercises", []))
+    skipped_positions = {item["position"] for item in skipped}
+    muscles = {"quads", "hamstrings", "calves", "glutes", "hip_flexors"} if legs else {"shoulders"}
+    position = -1
+    for exercise in day["exercises"]:
+        position += 1
+        while position in skipped_positions:
+            position += 1
         name = exercise.get("name") or exercise.get("id") or "Bài chưa có tên"
         entry = resolve_exercise(exercise.get("id") or name, catalog)
-        tagged = entry and "shoulders" in entry["primary_muscles"] + entry["secondary_muscles"]
-        inferred = not entry and "shoulder" in muscle_tags({"exercises": [exercise]})
+        tagged = entry and not muscles.isdisjoint(entry["primary_muscles"] + entry["secondary_muscles"])
+        inferred = not legs and not entry and "shoulder" in muscle_tags({"exercises": [exercise]})
         if not entry and not inferred:
             unknown_exercises.append(name)
         if tagged or inferred:
-            shoulder_exercises.append(name)
+            affected_exercises.append(name)
             skipped.append({"position": position, "exercise": exercise})
             changes.append({"target_day": day["day"], "old_exercise": exercise, "new_exercise": None, "status": "skip_today"})
         else:
@@ -46,17 +53,20 @@ def review_shoulder_workout(schedule, catalog, today):
     if changes:
         updated[index]["exercises"] = deepcopy(kept_exercises)
         updated[index]["temporary_capybara_skips"] = {
-            "exercises": deepcopy(skipped), "focus": day.get("focus"),
+            "exercises": deepcopy(sorted(skipped, key=lambda item: item["position"])),
+            "focus": previous.get("focus", day.get("focus")),
         }
         if not kept_exercises:
             updated[index]["is_rest"] = True
             updated[index]["focus"] = "Nghỉ hôm nay"
 
-    summary = (
-        f"Buổi hôm nay có các bài dùng vai: {', '.join(shoulder_exercises)}. "
-        "Thư viện chưa có dữ liệu thay bài đủ tin cậy cho vai."
-        if shoulder_exercises else f"Capy chưa tìm thấy bài được gắn nhóm cơ vai trong buổi {day['day']}."
-    )
+    area = "chân" if legs else "vai"
+    if affected_exercises:
+        summary = f"Buổi hôm nay có các bài dùng {area}: {', '.join(affected_exercises)}."
+        if not legs:
+            summary += " Thư viện chưa có dữ liệu thay bài đủ tin cậy cho vai."
+    else:
+        summary = f"Capy chưa tìm thấy bài được gắn nhóm cơ {area} trong buổi {day['day']}."
     if unknown_exercises:
         summary += f" Các bài chưa đủ dữ liệu để rà: {', '.join(unknown_exercises)}."
     if changes:

@@ -175,6 +175,29 @@ def test_shoulder_message_previews_today_and_keeps_unrelated_exercises(env):
     assert sorted(ex["id"] for day in next_template for ex in day["exercises"]) == ["push_up", "squat"]
 
 
+def test_leg_pain_clarifies_then_leg_removal_previews_only_todays_workout(env):
+    client, plan, _history = env
+    plan[2]["exercises"].append({"id": "push_up", "name": "Hít đất", "sets": 3, "reps": 10})
+    message = "Tôi đang bị đau chân. Hãy giúp tôi chỉnh sửa lịch trình sao cho hợp lý"
+    pain = client.post(CHAT, headers=TOKEN_A, json={"message": message}).json()
+    assert pain["intent"] == "INJURY_REPORT"
+    assert "Bạn đang đau ở đâu trên chân" in pain["reply"]
+    assert pain["preview"] is None
+
+    message = "Hãy gỡ các bài tập chân đi giúp tôi"
+    later = client.post(CHAT, headers=TOKEN_A, json={"message": f"{message} vào tuần sau"}).json()
+    assert later["preview"] is None
+    reply = client.post(CHAT, headers=TOKEN_A, json={"message": message}).json()
+    assert reply["skill"] == "legs_today"
+    assert [change["old_exercise"]["id"] for change in reply["diff"]["changes"]] == ["squat"]
+    assert weekly_action_storage.read_plan(EMAIL_A) is None
+    assert confirm(client, reply).json()["applied"] is True
+    updated = planner.get_user_schedule(EMAIL_A)
+    assert [exercise["id"] for exercise in updated[2]["exercises"]] == ["push_up"]
+    next_template = capybara.generate_next_week_schedule(updated)
+    assert sorted(ex["id"] for day in next_template for ex in day["exercises"]) == ["push_up", "squat"]
+
+
 def test_rest_days_follow_up_and_week_specific_storage(env, monkeypatch):
     client, _plan, _history = env
     planner.USER_SCHEDULES[EMAIL_A] = deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)
@@ -274,6 +297,39 @@ def test_fit_ai_can_route_an_unrecognized_request_to_a_draft(env, monkeypatch):
     assert reply["preview"]
     assert reply["applied"] is False
     assert weekly_action_storage.read_plan(EMAIL_A, date.today() + timedelta(days=7)) is None
+
+
+def test_natural_chat_uses_the_provider_then_requires_confirmation(env, monkeypatch):
+    from src import school_ai
+
+    client, _plan, _history = env
+    calls = []
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {"choices": [{"message": {"content": json.dumps({
+                "intent": "INJURY_REPORT", "skill": "legs_today", "reply": "Capy sẽ xem lại các bài dùng chân.",
+            })}}]}
+
+    def post(url, **kwargs):
+        calls.append((url, kwargs["json"]["messages"][-1]["content"]))
+        return Response()
+
+    monkeypatch.setenv("FITAI_API_KEY", "test-only")
+    monkeypatch.setattr(school_ai.requests, "post", post)
+    natural = "Bữa nay cho hai chân nằm chơi, mình chỉ muốn tập phần còn lại"
+    question = "Bỏ bài chân là gì?"
+    wrong_day = "Tạm bỏ bài chân ngày mốt"
+    for message in (question, wrong_day):
+        assert client.post(CHAT, headers=TOKEN_A, json={"message": message}).json()["preview"] is None
+    reply = client.post(CHAT, headers=TOKEN_A, json={"message": natural}).json()
+    assert calls == [(school_ai.FITAI_CHAT_URL, message) for message in (question, wrong_day, natural)]
+    assert reply["response_mode"] == "fit_ai"
+    assert reply["diff"]["changes"][0]["old_exercise"]["id"] == "squat"
+    assert weekly_action_storage.read_plan(EMAIL_A) is None
+    assert confirm(client, reply).json()["applied"] is True
 
 
 def test_multiturn_move_and_contextual_no_change_replies(env):

@@ -61,7 +61,7 @@ pip install -r requirements.txt
 ```
 
 ### 2. Cấu hình biến môi trường (Tùy chọn)
-Tham khảo [`.env.example`](.env.example) và [hướng dẫn HCMUS FIT-AI](https://www.fit.hcmus.edu.vn/llm-services/). Nếu muốn sử dụng AI School để sinh giáo án tuần:
+Tham khảo [`.env.example`](.env.example) và [hướng dẫn HCMUS FIT-AI](https://www.fit.hcmus.edu.vn/llm-services/). `FITAI_API_KEY` bật FIT-AI cho cả chat Capybara và sinh giáo án. Bạn có thể đặt khóa trong `.env` ở thư mục gốc, rồi khởi động lại máy chủ. Nếu thiếu khóa, chat chạy ở Chế độ cơ bản. Nếu muốn đặt khóa qua biến môi trường:
 
 ```powershell
 # Windows PowerShell:

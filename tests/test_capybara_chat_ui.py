@@ -132,7 +132,7 @@ class TestCapybaraChatUI(unittest.TestCase):
         self.assertIn("CapybaraChat.init()", js)
 
     def test_self_initialization_and_import_query(self):
-        """Kiểm tra cơ chế self-initialization trong open() và khớp query param ?v=3.0.0."""
+        """Kiểm tra self-initialization và đồng bộ phiên bản module chat."""
         with open(self.chat_js_path, "r", encoding="utf-8") as f:
             chat_js = f.read()
         with open(self.companion_js_path, "r", encoding="utf-8") as f:
@@ -140,8 +140,10 @@ class TestCapybaraChatUI(unittest.TestCase):
 
         # Self-initialization
         self.assertIn("if (!this.modal) this.init();", chat_js)
-        # Consistent ?v=3.0.6 import
-        self.assertIn('import("./capybara_chat.js?v=3.0.6")', comp_js)
+        with open(self.app_js_path, "r", encoding="utf-8") as f:
+            app_js = f.read()
+        module = app_js.split('from "./components/capybara_chat.js?v=', 1)[1].split('"', 1)[0]
+        self.assertIn(f'import("./capybara_chat.js?v={module}")', comp_js)
 
     def test_plotly_is_not_loaded_at_page_startup(self):
         with open(self.html_path, "r", encoding="utf-8") as f:

@@ -14,7 +14,7 @@ import { Toast } from "./toast.js?v=3.0.1";
 import { createCapyAvatarElement, resolveCapyMood } from "./capybara_expressions.js?v=3.0.0";
 import { createActionCardElement, normalizeActionCard } from "./capybara_action_card.js?v=3.0.0";
 import { CapybaraStorage } from "./capybara_storage.js?v=3.0.1";
-import { VoiceAssistant } from "./voice_assistant.js?v=3.0.1";
+import { VoiceAssistant } from "./voice_assistant.js?v=3.0.2";
 
 const DEFAULT_CHIPS = [
   {
@@ -477,7 +477,7 @@ export const CapybaraChat = {
     this.modal.classList.add("active");
 
     // Lock companion wandering & speech bubble while chat is open
-    import("./capybara.js?v=3.0.5").then((m) => {
+    import("./capybara.js?v=3.0.7").then((m) => {
       m.Capybara?.setChatOpen?.(true);
     });
 
@@ -496,7 +496,7 @@ export const CapybaraChat = {
     this.stopVoice();
 
     // Unlock companion & restore speech bubble cycle cleanly
-    import("./capybara.js?v=3.0.5").then((m) => {
+    import("./capybara.js?v=3.0.7").then((m) => {
       m.Capybara?.setChatOpen?.(false);
     });
   },
@@ -782,7 +782,12 @@ export const CapybaraChat = {
 
       const timeEl = document.createElement("div");
       timeEl.className = "capy-msg-time";
-      timeEl.textContent = [msg.time, msg.response_mode === "offline" ? "Chế độ cơ bản" : ""]
+      const modeLabel = {
+        fit_ai: "FIT-AI",
+        fit_ai_fallback: "Chế độ cơ bản · phản hồi FIT-AI không dùng được",
+        offline: "Chế độ cơ bản",
+      }[msg.response_mode];
+      timeEl.textContent = [msg.time, modeLabel]
         .filter(Boolean).join(" · ");
       bubble.appendChild(timeEl);
 
@@ -924,7 +929,7 @@ export const CapybaraChat = {
       return await API.capybara.chat(text, options);
     } catch (err) {
       if (err && (err.status === 404 || err.status === 405)) {
-        return this.buildLocalFallbackReply(text);
+        return {...this.buildLocalFallbackReply(text), response_mode: "fit_ai_fallback"};
       }
       throw err;
     }
