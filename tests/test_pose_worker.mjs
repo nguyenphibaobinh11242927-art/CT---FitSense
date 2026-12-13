@@ -23,6 +23,42 @@ test("mobile camera profile caps resolution and limits pose inference to 15 FPS"
   assert.equal(helpers.getPoseInferenceIntervalMs(false), 50);
 });
 
+test("Live HUD prefers the integrated webcam over the phone and honors an explicit source", async () => {
+  const source = readFileSync(new URL("../frontend/js/views/workout.js", import.meta.url), "utf8")
+    .replace(/import\.meta\.url/g, '"http://localhost/js/views/workout.js"')
+    .replace(/^import .*;\r?$/gm, "")
+    .replace("export const WorkoutView", "const WorkoutView");
+  const selector = {value: ""};
+  const requests = [];
+  const view = runInNewContext(source + "\nWorkoutView", {
+    document: {getElementById: id => id === "hud-camera-device" ? selector : null},
+    navigator: {mediaDevices: {
+      async enumerateDevices() {
+        return [
+          {kind: "videoinput", label: "Windows Virtual Camera (Phone Link)", deviceId: "phone"},
+          {kind: "videoinput", label: "Integrated IR Camera", deviceId: "ir"},
+          {kind: "videoinput", label: "Integrated Camera", deviceId: "laptop"},
+        ];
+      },
+      async getUserMedia(constraints) { requests.push(constraints); return {}; },
+    }},
+    Toast: {success() {}},
+  });
+  Object.assign(view, {
+    workoutMode: "ai", isWorkingOut: true,
+    async selectWorkoutMode() { return true; },
+    stopVideoSource() { this.poseEpoch++; },
+    refreshCameraInputs() {}, startFrameAnalysisLoop() {}, speak() {},
+  });
+
+  await view.startCamera();
+  selector.value = "phone";
+  await view.startCamera();
+  assert.deepEqual(requests.map(({video}) => video.deviceId.exact), ["laptop", "phone"]);
+  assert.equal(requests[0].video.frameRate.min, undefined);
+  assert.equal(requests[0].audio, false);
+});
+
 test("camera startup delays AI initialization and requests CPU inference on iPhone", async () => {
   const timers = [];
   let initMessage = null;

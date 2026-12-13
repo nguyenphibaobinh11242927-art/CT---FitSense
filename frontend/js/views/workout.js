@@ -220,13 +220,29 @@ function isMobileDevice() {
     (nav?.platform === "MacIntel" && (nav.maxTouchPoints || 0) > 1);
 }
 
-function getCameraConstraints(mobile = isMobileDevice()) {
+function getCameraConstraints(mobile = isMobileDevice(), deviceId = "") {
   return {
     width: { ideal: 640, max: 640 },
     height: { ideal: 480, max: 480 },
-    frameRate: mobile ? { ideal: 25, max: 30 } : { ideal: 30, min: 25 },
-    facingMode: "user",
+    frameRate: mobile ? { ideal: 25, max: 30 } : { ideal: 30, max: 30 },
+    ...(deviceId ? { deviceId: { exact: deviceId } } : mobile ? { facingMode: "user" } : {}),
   };
+}
+
+async function listCameraInputs(mediaDevices = globalThis.navigator?.mediaDevices) {
+  try {
+    const devices = await mediaDevices?.enumerateDevices?.();
+    return (devices ?? []).filter(device => device.kind === "videoinput" && device.deviceId && device.deviceId !== "default");
+  } catch {
+    return [];
+  }
+}
+
+function preferredCameraId(cameras, mobile = isMobileDevice()) {
+  if (mobile) return "";
+  return cameras.find(({label}) =>
+    /\b(integrated|built[ -]?in|internal|facetime|laptop)\b/i.test(label) && !/\b(ir|infrared)\b/i.test(label),
+  )?.deviceId ?? "";
 }
 
 function getPoseInferenceIntervalMs(mobile = isMobileDevice()) {
@@ -930,6 +946,10 @@ export const WorkoutView = {
           <button class="btn btn-outline" style="flex: 1; font-weight: 700;" id="btn-toggle-camera">📷 Bật Camera</button>
           <button class="btn btn-outline" style="flex: 1; font-weight: 700;" id="btn-sidebar-upload-video">📁 Tải Video</button>
         </div>
+        <div class="form-group">
+          <label for="hud-camera-device">Nguồn camera</label>
+          <select id="hud-camera-device"><option value="">Tự động (ưu tiên webcam tích hợp)</option></select>
+        </div>
         <button type="button" class="voice-coach-toggle" id="btn-toggle-voice" aria-pressed="false">
           <span style="font-weight: 600;"><span id="voice-toggle-icon" aria-hidden="true">🔇</span> HLV Giọng nói Tiếng Việt</span>
           <span class="badge" id="voice-status-tag">TẮT</span>
@@ -982,6 +1002,10 @@ export const WorkoutView = {
     };
     container.querySelector("#btn-hero-camera")?.addEventListener("click", handleCameraClick);
     container.querySelector("#btn-toggle-camera")?.addEventListener("click", handleCameraClick);
+    void this.refreshCameraInputs();
+    container.querySelector("#hud-camera-device")?.addEventListener("change", () => {
+      if (this.isCameraRunning) void this.startCamera();
+    });
 
     // Video Upload buttons
     const fileInput = container.querySelector("#video-file-input");
@@ -2743,6 +2767,19 @@ export const WorkoutView = {
     return this.queueSessionPause(true);
   },
 
+  async refreshCameraInputs() {
+    const selector = document.getElementById("hud-camera-device");
+    if (!selector) return;
+    const cameras = await listCameraInputs();
+    if (!selector.isConnected) return;
+    const selected = selector.value;
+    selector.length = 1;
+    cameras.forEach(({deviceId, label}, index) => {
+      selector.add(new Option(label || `Camera ${index + 1}`, deviceId));
+    });
+    if (cameras.some(camera => camera.deviceId === selected)) selector.value = selected;
+  },
+
   async startCamera() {
     if (!await this.selectWorkoutMode("ai")) return;
     document.getElementById("btn-mode-camera")?.click();
@@ -2756,10 +2793,13 @@ export const WorkoutView = {
 
     if (statusText) statusText.textContent = "⏳ Đang kết nối camera và khởi tạo MediaPipe AI...";
 
+    const generation = this.poseEpoch;
     try {
-      const generation = this.poseEpoch;
+      const selectedCamera = document.getElementById("hud-camera-device")?.value;
+      const deviceId = selectedCamera || preferredCameraId(await listCameraInputs());
+      if (this.workoutMode !== "ai" || this.poseEpoch !== generation) return;
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: getCameraConstraints(),
+        video: getCameraConstraints(isMobileDevice(), deviceId),
         audio: false,
       });
       if (this.workoutMode !== "ai" || this.poseEpoch !== generation) {
@@ -2767,6 +2807,7 @@ export const WorkoutView = {
         return;
       }
       this.stream = stream;
+      void this.refreshCameraInputs();
 
       if (this.videoEl) {
         this.videoEl.srcObject = this.stream;
@@ -2775,6 +2816,7 @@ export const WorkoutView = {
         this.videoEl.classList.add("mirrored");
         await this.videoEl.play();
       }
+      if (this.poseEpoch !== generation) return;
 
       this.videoSourceType = "camera";
       this.isCameraRunning = true;
@@ -2805,10 +2847,16 @@ export const WorkoutView = {
       Toast.success("Đã bật Camera thành công! AI đang quét khung xương khớp...");
       this.speak("Đã kết nối camera. Hãy lùi lại để AI nhận diện tư thế.");
     } catch (err) {
+      if (this.poseEpoch !== generation) return;
       console.warn("Camera access failed:", err);
-      Toast.error("Không thể mở Camera: Vui lòng cấp quyền webcam hoặc sử dụng tính năng 'Tải lên Video'.");
+      const message = err?.name === "NotAllowedError"
+        ? "Hãy cấp quyền camera trong trình duyệt rồi thử lại."
+        : "Không mở được camera. Hãy chọn webcam khác trong mục Nguồn camera hoặc tải video.";
+      this.stopVideoSource();
+      void this.refreshCameraInputs();
+      Toast.error(message);
       if (standby) standby.classList.remove("hidden");
-      if (statusText) statusText.textContent = "Không tìm thấy camera hoặc bị chặn quyền.";
+      if (statusText) statusText.textContent = message;
     }
   },
 
