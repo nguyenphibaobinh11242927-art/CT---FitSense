@@ -43,7 +43,7 @@ from src.local_ai import LocalAIServiceError
     ("Dời lịch thứ 4 hay thứ 5", "RESCHEDULE_DELOAD", None, {}),
     ("Hoán đổi thứ 4 và thứ 5", "RESCHEDULE_DELOAD", "move_workout_day", {"from_day": "Thứ 4", "to_day": "Thứ 5"}),
     ("Giảm tải 30%", "RESCHEDULE_DELOAD", "apply_instant_deload", {"percentage": 0.3}),
-    ("Cho mình giảm tải", "RESCHEDULE_DELOAD", "apply_instant_deload", {"percentage": 0.3}),
+    ("Cho mình giảm tải", "RESCHEDULE_DELOAD", None, {}),
     ("Giam khoi luong 12,5 phan tram", "RESCHEDULE_DELOAD", "apply_instant_deload", {"percentage": 0.125}),
     ("Giảm tải -10%", "RESCHEDULE_DELOAD", None, {}),
     ("Giảm tải 100%", "RESCHEDULE_DELOAD", None, {}),
@@ -215,6 +215,33 @@ def test_qwen_can_request_clarification_but_cannot_supply_a_schedule_action(monk
     assert "Bạn muốn" in result.reply
 
 
+@pytest.mark.parametrize(("message", "skill", "params", "expected"), [
+    ("Capy ơi, mình chỉ hỏi thôi, đừng giảm tải 30%", "deload_today", {"percentage": 0.3}, "giữ nguyên"),
+    ("Mình vẫn tập như lịch, khỏi giảm tải 30%.", "deload_today", {"percentage": 0.3}, "giữ nguyên"),
+    ('Ví dụ: "giảm tải 30%". Giải thích câu này.', "deload_today", {"percentage": 0.3}, "Giảm tải là"),
+    ("Giảm tải −30%", "deload_today", {"percentage": 0.3}, "bao nhiêu phần trăm"),
+    ("Giảm tải 20–30%", "deload_today", {"percentage": 0.3}, "bao nhiêu phần trăm"),
+    ("Giảm tải 1/0", "deload_today", {"percentage": 0.3}, "bao nhiêu phần trăm"),
+    ("Giảm tải một chút", "deload_today", {"percentage": 0.3}, "bao nhiêu phần trăm"),
+    ("Dời lịch thứ 4 hay thứ 5?", "move_workout", {"from_day": "Thứ 4", "to_day": "Thứ 5"}, "ngày nào"),
+    ("Dời từ thứ 4 sang thứ 5 và giảm tải 30%", "move_workout", {}, "trước"),
+    ("Nghỉ 2 hay 3 ngày", "rest_days", {"rest_days": 3, "week": "next"}, "một con số"),
+    ("🦫???", "shoulder_today", {}, "chưa hiểu"),
+])
+def test_unclear_or_read_only_message_cannot_become_a_model_proposal(monkeypatch, message, skill, params, expected):
+    calls = []
+
+    def complete(prompt, **_options):
+        calls.append(prompt)
+        return json.dumps({"intent": "QA_FITNESS_APP", "reply": "Model chọn nhầm thao tác.", "skill": skill, "params": params})
+
+    monkeypatch.setattr(capybara_agent, "complete_with_ollama", complete)
+    reply = capybara_agent.respond_to_message(message, today=date(2026, 12, 16))
+    assert calls == [message]
+    assert reply.action is None and reply.skill is None
+    assert expected in reply.reply
+
+
 def test_qwen_is_called_for_clear_requests_without_overriding_local_actions(monkeypatch):
     calls = []
 
@@ -255,7 +282,7 @@ def test_ollama_answers_hypothetical_and_non_action_questions_safely(monkeypatch
     for msg, expected in [
         ("Cách tập squat đúng kỹ thuật?", "Giữ lưng trung lập và hạ hông sâu vừa sức."),
         ("Tại sao tập squat lại đau lưng?", "Có thể do võng lưng hoặc thiếu gồng core."),
-        ("Nếu bị đau cổ tay khi chống đẩy thì sao?", "Nên đổi sang nắm tay hoặc tựa tường."),
+        ("Nếu bị đau cổ tay khi chống đẩy thì sao?", "Nếu thấy đau khi tập, bạn nên dừng động tác gây đau."),
         ("Hôm nay tôi không còn đau gối nữa", "Tuyệt vời! Bạn có thể quay lại tập nhẹ nhàng."),
     ]:
         monkeypatch.setattr(

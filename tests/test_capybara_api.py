@@ -298,6 +298,35 @@ def test_cancel_discards_draft_without_writing(env):
     assert weekly_action_storage.read_plan(EMAIL_A) is None
 
 
+def test_typed_confirmation_still_requires_the_button(env):
+    client, _plan, _history = env
+    original = client.post(CHAT, headers=TOKEN_A, json={"message": "Dời lịch thứ 4 sang thứ 5"}).json()
+    assert original["preview"]
+    typed = client.post(CHAT, headers=TOKEN_A, json={"message": "ok áp dụng luôn"}).json()
+    assert typed["preview"] == original["preview"]
+    assert typed["applied"] is False
+    assert weekly_action_storage.read_plan(EMAIL_A) is None
+    assert confirm(client, typed).json()["applied"] is True
+
+
+def test_reading_the_schedule_does_not_complete_a_pending_move(env, monkeypatch):
+    client, _plan, _history = env
+    client.post(CHAT, headers=TOKEN_A, json={"message": "Dời lịch thứ 4"})
+
+    def complete(*_args, **_kwargs):
+        return json.dumps({
+            "intent": "RESCHEDULE_DELOAD", "skill": "move_workout", "reply": "Dời buổi tập.",
+            "params": {"from_day": "Thứ 4", "to_day": "Thứ 5"},
+        })
+
+    monkeypatch.setattr(capybara_agent, "complete_with_ollama", complete)
+    reply = client.post(CHAT, headers=TOKEN_A, json={"message": "Cho mình xem kế hoạch thứ 5"}).json()
+    assert reply["action"] is None
+    assert reply["preview"] is None
+    assert "Thứ 5 tuần này: Nghỉ" in reply["reply"]
+    assert weekly_action_storage.read_plan(EMAIL_A) is None
+
+
 def test_brief_and_weekly_review_use_auth_account_data(env):
     client, _plan, _history = env
     today = capybara.date.today()

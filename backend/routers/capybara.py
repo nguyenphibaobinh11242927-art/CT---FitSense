@@ -17,7 +17,9 @@ from backend.routers import planner, progress
 from backend.routers.auth import resolve_authenticated_session
 from src.capybara_actions import ActionError, apply_instant_deload, move_workout_day, swap_exercise_for_injury
 from src.adaptive_weekly_plan import generate_next_week_schedule
-from src.capybara_agent import Action, CapybaraReply, IntentParams, respond_to_message
+from src.capybara_agent import (
+    Action, CapybaraReply, IntentParams, requested_schedule_day, requests_preview_confirmation, respond_to_message,
+)
 from src.capybara_coaching import review_workout_exercises, schedule_rest_days, weekly_review, workout_brief
 from src.exercise_library import INJURIES
 from src.local_ai import LocalAIServiceError
@@ -206,6 +208,10 @@ def _describe_change(change):
     return f"{name}: {original}, {old.get('reps')} → {new.get('reps')} rep"
 
 
+def _describe_preview(draft: PlanDraft) -> dict:
+    return {"id": draft.id, "changes": [_describe_change(change) for change in draft.changes]}
+
+
 def _preview_chat_action(email, token, reply, today):
     params = reply.params
     summary = "Capy đã chuẩn bị thay đổi. Bạn xem trước rồi chọn Áp dụng nhé."
@@ -291,7 +297,7 @@ def _preview_chat_action(email, token, reply, today):
     return {
         "applied": False,
         "diff": {"changes": changes},
-        "preview": {"id": draft.id, "changes": [_describe_change(change) for change in changes]},
+        "preview": _describe_preview(draft),
         "reply": f"{summary} 🦫✨",
     }
 
@@ -359,6 +365,7 @@ def chat_with_capybara(
     today = date.today()
     now = monotonic()
     with weekly_action_storage.PLAN_LOCK:
+        displayed_draft = _PENDING_PLANS.get(token)
         pending_rest = _REST_CONTEXT.get(token)
         if pending_rest and pending_rest[0] <= now:
             _REST_CONTEXT.pop(token, None)
@@ -379,10 +386,33 @@ def chat_with_capybara(
         reply = respond_to_message(payload.message, today=today, **extra_kwargs)
     except LocalAIServiceError as exc:
         raise HTTPException(503, str(exc)) from exc
+    result = reply.model_dump()
+    if requests_preview_confirmation(payload.message):
+        with weekly_action_storage.PLAN_LOCK:
+            current = _PENDING_PLANS.get(token)
+            if current and current is displayed_draft and current.issued_date == today and current.expires_at > monotonic():
+                result.update(applied=False, preview=_describe_preview(current))
+            else:
+                result["reply"] = "Chưa có bản xem trước còn hiệu lực. Bạn có thể yêu cầu Capy tạo lại đề xuất. 🦫✨"
+        return _save_chat_reply(email, payload.message, result)
     with weekly_action_storage.PLAN_LOCK:
         _PENDING_PLANS.pop(token, None)
-    result = reply.model_dump()
-    if reply.action or reply.skill:
+        if reply.skill != "rest_days":
+            _REST_CONTEXT.pop(token, None)
+    schedule_day = requested_schedule_day(payload.message, today)
+    if schedule_day and not (reply.action or reply.skill):
+        with weekly_action_storage.PLAN_LOCK:
+            _MOVE_CONTEXT.pop(token, None)
+        if email is None:
+            result["reply"] = "Bạn đăng nhập để Capy xem lịch tập nhé. 🦫✨"
+        else:
+            try:
+                day = next(item for item in planner.get_user_schedule(email) if item["day"] == schedule_day)
+                result.update(intent="QA_FITNESS_APP", reply=f"{schedule_day} tuần này: {_describe_day(day)}. 🦫✨")
+            except (OSError, ValueError, HTTPException, StopIteration):
+                logger.exception("Could not read schedule for %s", user_history_key(email)[:16])
+                result["reply"] = "Capy chưa đọc được lịch tập. Bạn thử lại nhé. 🦫✨"
+    elif reply.action or reply.skill:
         if email is None:
             message = "Bạn đăng nhập để Capy cập nhật lịch tập nhé." if reply.action else "Bạn đăng nhập để Capy xem lịch tập nhé."
             result.update(applied=False, reply=f"{message} 🦫✨")
@@ -411,7 +441,7 @@ def chat_with_capybara(
             if reply.intent == "RESCHEDULE_DELOAD" and (
                 reply.params.from_day is not None
                 or reply.params.to_day is not None
-                or "dời buổi" in reply.reply.lower()
+                or reply.reply.startswith("Bạn muốn dời buổi tập từ ngày nào")
             ):
                 _remember(_MOVE_CONTEXT, token, (monotonic() + _DRAFT_TTL, reply.params))
             else:
