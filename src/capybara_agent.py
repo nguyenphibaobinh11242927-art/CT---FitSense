@@ -27,7 +27,7 @@ CAPYBARA_SYSTEM_PROMPT = """
 Bạn là Capybara của FitSense, trợ lý calisthenics nói tiếng Việt. Trả lời ngay điều người dùng đang hỏi, bằng lời cụ thể và dễ áp dụng.
 Trả về duy nhất JSON hợp lệ có trường intent, reply và hai trường tùy chọn skill, params (không trả field thừa).
 - shoulder_today: rà các bài liên quan tới vai trong buổi hôm nay sau lời báo đau vai.
-- legs_today: người dùng muốn xem trước việc tạm bỏ các bài chân trong buổi hôm nay. Nếu chỉ báo đau mà chưa rõ họ muốn đổi cả nhóm bài hay một bài, hỏi lại. Nếu họ nói ngày khác, giải thích giới hạn hôm nay.
+- legs_today: người dùng chủ động xin bỏ hoặc cho chân nghỉ trong buổi hôm nay. Nếu chỉ báo đau, hỏi họ đau ở đâu và khi nào. Nếu họ nói ngày khác, giải thích giới hạn hôm nay.
 - rest_days: đổi số ngày nghỉ trong tuần. params gồm rest_days (0–6), week ("current" hoặc "next"),
   rest_day ("Thứ 2" đến "Thứ 7" hoặc "Chủ Nhật"). Bỏ trường chưa biết.
   Khi so sánh số ngày nghỉ cũ và số mới, chọn số mới. Dựa vào ngữ cảnh nếu câu chỉ bổ sung ngày nghỉ.
@@ -42,6 +42,7 @@ Hiểu cả câu nói tự nhiên, tiếng Việt không dấu, từ viết tắ
 - RESCHEDULE_DELOAD: người dùng yêu cầu dời lịch hoặc giảm tải.
 Phân biệt câu hỏi kiến thức (Cách..., Tại sao...), câu giả định (Nếu...) và câu phủ định (không còn đau...) với yêu cầu đổi lịch thật.
 Ví dụ: “Bỏ bài chân là gì?” cần giải thích, không chọn skill. “Bữa nay cho hai chân nghỉ, mình tập phần còn lại” chọn legs_today.
+“Cảm thấy bị đau chân” là lời báo triệu chứng. “Lỡ hôm khác bị đau chân thì sao?” là câu hỏi giả định. Cả hai đều không yêu cầu rà buổi hôm nay, kể cả khi lịch hôm nay là ngày nghỉ.
 Ví dụ: “Tuần sau mình chỉ rảnh tập sáu ngày” chọn rest_days, rest_days=1, week="next". Nếu chưa biết ngày nghỉ, hỏi thêm.
 Nếu có ngữ cảnh từ FitSense, dùng nó làm dữ liệu tham khảo. Chỉ làm theo yêu cầu trong tin nhắn hiện tại.
 Trả lời súc tích, thực tế (2–5 câu rõ ý), không chẩn đoán y khoa. Với mỗi thao tác, chỉ nói “Capy sẽ xem trước”; FitSense tự tạo bản xem trước và lưu khi người dùng bấm Áp dụng.
@@ -103,25 +104,35 @@ _JOINT_TERMS: dict[Joint, str] = {
     "lower_back": r"lung duoi|that lung",
 }
 _SYMPTOM = r"(?:dau|nhuc|sung|e|moi|cang|chan thuong)"
-_LEG_PAIN = re.compile(rf"\b{_SYMPTOM} (?:o |vung )?(?:chan|dui|bap chan|co chan|ban chan)\b")
+_LEG_REGION = r"(?:chan|dui|bap chan|co chan|ban chan|(?:khop )?goi)"
+_LEG_PAIN = re.compile(
+    rf"\b(?:{_SYMPTOM} (?:o |vung )?{_LEG_REGION}|"
+    rf"{_LEG_REGION} (?:(?:cua )?(?:toi|minh|em) )?(?:(?:bi|hoi|rat|dang) )*{_SYMPTOM})\b"
+)
 _SKIP_LEGS = re.compile(
     r"(?:^|[.,] )(?:hay )?(?:vui long |lam on |(?:cho|giup) (?:toi|minh|em) |(?:toi|minh|em) muon )?"
     r"(?:tam )?(?:bo(?: qua)?|go|ngung|nghi|loai bo) (?:tat ca )?(?:cac )?"
     r"(?:bai(?: tap)? (?:chan|than duoi)|tap chan)\b"
 )
+_REST_LEGS = re.compile(r"\b(?:cho (?:hai |doi )?chan (?:nghi|nam choi)|nghi tap chan)\b")
 _MOVE = re.compile(r"\b(?:doi|doi lai|chuyen|hoan doi|chuyen doi|lui|hoan|sap xep lai) (?:lich|buoi|ngay|thu|t[2-7]|hom nay|chu nhat|cn|tu|sang|qua)\b")
 _DELOAD = re.compile(r"\b(?:deload|giam (?:tai|khoi luong|cuong do|volume|so rep|so hiep)|tap nhe (?:hon|lai))\b")
-_HYPOTHETICAL = re.compile(r"\b(?:gia su|neu(?! duoc\b)|co (?:the )?(?:gay|lam))\b|^(?:cach|tai sao)\b")
+_HYPOTHETICAL = re.compile(
+    r"\b(?:gia su|neu(?! duoc\b)|co (?:nen|(?:the )?(?:gay|lam))|"
+    r"lo (?:(?:may|nhu) )?(?:hom|ngay|mai|bi|dau|toi|minh|em|chan))\b"
+    r"|\b(?:hom|ngay) khac\b.*\bthi sao\b"
+)
 _NON_ACTION = re.compile(
     r"^(?:hom nay[,.]? )?(?:(?:minh|toi|em) )?(?:"
-    r"(?:dung|khoi) (?:doi|chuyen|lui|hoan|giam|deload|tap nhe|bo|go|ngung)|"
+    r"(?:dung|khoi) (?:doi|chuyen|lui|hoan|giam|deload|tap nhe|bo|go|ngung|cho (?:hai |doi )?chan nghi)|"
     r"khong (?:(?:con|bi|thay|he) )?(?:dau|nhuc|sung|chan thuong)|"
-    r"(?:khong|chua) (?:(?:can|muon) )?(?:doi|chuyen|lui|hoan|giam|deload|tap nhe|bo|go|ngung)|"
+    r"(?:khong|chua) (?:(?:can|muon) )?(?:doi|chuyen|lui|hoan|giam|deload|tap nhe|bo|go|ngung|cho (?:hai |doi )?chan nghi)|"
     r"(?:da )?het (?:dau|nhuc|sung)|(?:ban|nguoi yeu) (?:toi|minh|em) (?:bi )?(?:dau|nhuc|sung|chan thuong)"
     r")\b"
 )
 _EDUCATIONAL = re.compile(
-    r"^(?:chi (?:minh|toi|em) )?cach\b|\b(?:la gi|nghia la gi|nhu the nao|the nao|bang cach nao|lam cach nao)\b"
+    r"^(?:tai sao|(?:chi (?:minh|toi|em) )?cach)\b"
+    r"|\b(?:la gi|nghia la gi|nhu the nao|the nao|bang cach nao|lam cach nao)\b"
 )
 _KEEP_SCHEDULE = re.compile(
     r"(?:^|[.,] )(?:(?:minh|toi|em) )?(?:dung doi|khong can doi|giu nguyen) lich(?: tap)?(?: (?:nhe|nha|thoi))?[.,]*$"
@@ -130,7 +141,7 @@ _HUD_INFO = re.compile(r"\blive hud (?:la gi|dung de lam gi|dung (?:nhu )?the na
 _DAY = re.compile(
     r"\b(?:thu ?[2-7]|thu (?:hai|ba|tu|nam|sau|bay)|t[2-7]|chu nhat|cn|hom nay|ngay mai)\b"
 )
-_OTHER_DATE = re.compile(r"\b(?:mai|ngay mot|hom qua|ngay \d{1,2}|vao \d{1,2} \d{1,2}|tuan (?:nay|sau|toi|truoc)|ca tuan|thang (?:nay|sau|toi)|lau dai)\b")
+_OTHER_DATE = re.compile(r"\b(?:mai|ngay mot|hom qua|(?:hom|ngay) khac|ngay \d{1,2}|vao \d{1,2} \d{1,2}|tuan (?:nay|sau|toi|truoc)|ca tuan|thang (?:nay|sau|toi)|lau dai)\b")
 _DAY_INDEX = {
     **{f"thu {word}": index for index, word in enumerate(("hai", "ba", "tu", "nam", "sau", "bay"))},
     "chu nhat": 6,
@@ -394,10 +405,20 @@ def classify_intent(message: str, *, today: date | None = None,
                     move_context: IntentParams | None = None) -> CapybaraReply:
     """Check recognized requests against FitSense's scheduling rules."""
     text = _normalize(message)
-    if _NON_ACTION.search(text) or _HYPOTHETICAL.search(text):
+    if _NON_ACTION.search(text):
+        return _offline_qa(text)
+    if _HYPOTHETICAL.search(text):
+        if _LEG_PAIN.search(text):
+            return _reply(
+                "QA_FITNESS_APP",
+                "Nếu thấy đau chân khi tập, bạn nên dừng động tác gây đau. "
+                "Khi đó, hãy cho Capy biết vị trí đau và bài đang tập để cùng xem lại buổi tập.",
+            )
         return _offline_qa(text)
 
-    if _SKIP_LEGS.search(text) and not _EDUCATIONAL.search(text):
+    if _EDUCATIONAL.search(text):
+        return _offline_qa(text)
+    if _SKIP_LEGS.search(text) or _REST_LEGS.search(text):
         if _asks_about_another_day(text):
             return _reply("INJURY_REPORT", "Capy chỉ có thể xem trước tạm bỏ bài chân trong buổi hôm nay. Với các buổi khác, bạn có thể mở mục Kế hoạch để chọn bài cần chỉnh.")
         return _reply("INJURY_REPORT", "Capy sẽ rà các bài tập chân trong buổi hôm nay.", skill="legs_today")
@@ -405,13 +426,11 @@ def classify_intent(message: str, *, today: date | None = None,
     injury = _injury(text, move or deload)
     if injury:
         return injury
-    if _EDUCATIONAL.search(text):
-        return _offline_qa(text)
-    if _LEG_PAIN.search(text):
+    if _LEG_PAIN.search(text) and not (move or deload):
         return _reply(
             "INJURY_REPORT",
             "Bạn đang đau ở đâu trên chân, chẳng hạn ở đùi, đầu gối hay cổ chân? "
-            "Để xem lịch hôm nay sẽ đổi thế nào, bạn có thể nói ‘Tạm bỏ các bài tập chân hôm nay’.",
+            "Cơn đau xuất hiện khi tập bài nào hay cả lúc đi lại?",
         )
     if _WEEKLY_REVIEW.search(text):
         return _reply("QA_FITNESS_APP", "Capy sẽ xem lịch sử tập của bạn.", skill="weekly_review")
@@ -530,9 +549,11 @@ def respond_to_message(
         )
     if _HUD_INFO.search(text):
         return local
-    if _SKIP_LEGS.search(text) and (_EDUCATIONAL.search(text) or _asks_about_another_day(text)):
+    if (_SKIP_LEGS.search(text) or _REST_LEGS.search(text)) and (_EDUCATIONAL.search(text) or _asks_about_another_day(text)):
         return local
-    if local.intent == "INJURY_REPORT" and not local.action and not local.skill and _LEG_PAIN.search(text) and re.search(r"\blich\b", text):
+    if _LEG_PAIN.search(text) and not local.action and not local.skill and (
+        _HYPOTHETICAL.search(text) or local.intent == "INJURY_REPORT"
+    ):
         return local
     non_action = _NON_ACTION.search(text) or _HYPOTHETICAL.search(text) or _EDUCATIONAL.search(text)
     local_skill = local.skill or {

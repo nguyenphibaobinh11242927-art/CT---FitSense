@@ -170,15 +170,18 @@ def test_ollama_interprets_natural_deload_and_ignores_requests_for_other_days(mo
     assert "hôm nay" in result.reply
 
 
-def test_ollama_can_clarify_pain_after_local_recognition(monkeypatch):
+def test_ollama_leg_pain_report_asks_for_details_instead_of_changing_plan(monkeypatch):
     monkeypatch.setattr(
         capybara_agent, "complete_with_ollama",
-        lambda *_a, **_kw: json.dumps({"intent": "INJURY_REPORT", "reply": "Bạn đau ở ống chân hay cổ chân?"}),
+        lambda *_a, **_kw: json.dumps({
+            "intent": "INJURY_REPORT", "skill": "legs_today", "reply": "Capy sẽ bỏ bài chân.",
+        }),
     )
     result = capybara_agent.respond_to_message("Tôi bị đau chân khi nhảy")
-    assert "ống chân hay cổ chân" in result.reply
+    assert "Bạn đang đau ở đâu trên chân" in result.reply
     assert result.response_mode == "ollama"
     assert result.action is None
+    assert result.skill is None
 
 
 def test_ollama_leg_request_keeps_definition_and_day_limit_accurate(monkeypatch):

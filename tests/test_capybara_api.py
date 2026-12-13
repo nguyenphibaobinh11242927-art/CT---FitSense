@@ -210,6 +210,38 @@ def test_leg_pain_clarifies_then_leg_removal_previews_only_todays_workout(env):
     assert sorted(ex["id"] for day in next_template for ex in day["exercises"]) == ["push_up", "squat"]
 
 
+@pytest.mark.parametrize("is_rest", [False, True])
+def test_leg_pain_and_hypothetical_never_use_todays_workout_preview(env, monkeypatch, is_rest):
+    client, plan, _history = env
+    if is_rest:
+        plan[2].update(is_rest=True, exercises=[])
+    calls = []
+
+    def ollama_reply(prompt, **_options):
+        calls.append(json.loads(prompt)["message"])
+        return '{"intent":"INJURY_REPORT","skill":"legs_today","reply":"Capy sẽ rà buổi hôm nay."}'
+
+    monkeypatch.setattr(capybara_agent, "complete_with_ollama", ollama_reply)
+    for message, intent, expected in [
+        ("cảm thấy bị đau chân", "INJURY_REPORT", "Bạn đang đau ở đâu trên chân"),
+        ("chan minh hoi dau", "INJURY_REPORT", "Bạn đang đau ở đâu trên chân"),
+        ("lỡ hôm khác bị đau chân thì sao", "QA_FITNESS_APP", "Nếu thấy đau chân khi tập"),
+        ("ngày khác đau chân thì sao?", "QA_FITNESS_APP", "Nếu thấy đau chân khi tập"),
+        ("Có nên cho chân nghỉ khi bị đau chân không?", "QA_FITNESS_APP", "Nếu thấy đau chân khi tập"),
+    ]:
+        response = client.post(CHAT, headers=TOKEN_A, json={"message": message})
+        assert response.status_code == 200
+        reply = response.json()
+        assert calls[-1] == message
+        assert reply["intent"] == intent
+        assert expected in reply["reply"]
+        assert reply["response_mode"] == "ollama"
+        assert reply["skill"] is None
+        assert reply["preview"] is None
+    assert len(calls) == 5
+    assert weekly_action_storage.read_plan(EMAIL_A) is None
+
+
 def test_rest_days_follow_up_and_week_specific_storage(env, monkeypatch):
     client, _plan, _history = env
     planner.USER_SCHEDULES[EMAIL_A] = deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)
