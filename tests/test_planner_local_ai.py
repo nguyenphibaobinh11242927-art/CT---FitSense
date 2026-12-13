@@ -9,15 +9,15 @@ from src.planner_generation import generate_ai_schedule
 from src.workout_planner import WorkoutPlanError
 
 
-class PlannerFitAITests(unittest.TestCase):
-    def test_button_uses_fitai_and_keeps_the_schedule_on_api_error(self):
+class PlannerLocalAITests(unittest.TestCase):
+    def test_button_uses_ollama_and_keeps_the_schedule_on_service_error(self):
         days = [{"day": day, "exercises": []} for day in range(1, 8)]
         days[0]["exercises"].append({
             "exercise_id": "glute_bridge", "sets": 2, "reps": 10, "hold_seconds": 0, "rest_seconds": 30,
             "alternative": {"exercise_id": "dead_bug", "sets": 3, "reps": 6, "hold_seconds": 5, "rest_seconds": 45},
         })
         content = json.dumps({"goal": "endurance", "days": days})
-        success = Mock(status_code=200, **{"json.return_value": {"choices": [{"message": {"content": content}}]}})
+        success = Mock(status_code=200, **{"json.return_value": {"message": {"content": content}}})
         failure = Mock(status_code=429)
         app = AppTest.from_string('''
 import streamlit as st
@@ -39,15 +39,15 @@ render_planner_view()
             next(button for button in app.button if "Tái lập Kế hoạch AI" in button.label).click().run()
             self.assertFalse(app.exception)
 
-        with patch.dict("os.environ", {"FITAI_API_KEY": "test-key"}), patch(
-            "src.school_ai.requests.post", side_effect=[success, failure],
+        with patch.dict("os.environ", {"OLLAMA_BASE_URL": "http://127.0.0.1:11434", "OLLAMA_MODEL": "qwen3.5:4b"}), patch(
+            "src.local_ai.requests.post", side_effect=[success, failure],
         ) as post:
             generate()
             self.assertFalse(app.error)
             request = post.call_args
-            self.assertEqual(request.args[0], "https://api-fit.hcmus.edu.vn/v1/chat/completions")
-            self.assertEqual(request.kwargs["headers"], {"Authorization": "Bearer test-key", "User-Agent": "FitSense/1.0"})
-            self.assertEqual(request.kwargs["json"]["model"], "Qwen-27B")
+            self.assertEqual(request.args[0], "http://127.0.0.1:11434/api/chat")
+            self.assertNotIn("headers", request.kwargs)
+            self.assertEqual(request.kwargs["json"]["model"], "qwen3.5:4b")
             prompt = request.kwargs["json"]["messages"][0]["content"]
             self.assertNotIn("private@example.com", prompt)
             self.assertNotIn("Họ tên riêng tư", prompt)
@@ -67,7 +67,7 @@ render_planner_view()
             self.assertEqual((exercise["sets"], exercise["reps"], exercise["hold_seconds"], exercise["rest_sec"]), (3, 6, 5, 45))
 
             generate()
-            self.assertIn("giới hạn lượt gọi", app.error[0].value)
+            self.assertIn("Ollama đang bận", app.error[0].value)
             self.assertEqual(app.session_state["weekly_schedule"], schedule)
 
     def test_unsupported_restriction_stops_before_api_call(self):

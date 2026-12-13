@@ -6,8 +6,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from backend.routers.capybara import router
-from src import capybara_agent, school_ai
-from src.school_ai import FitAIServiceError
+from src import capybara_agent, local_ai
+from src.local_ai import LocalAIServiceError
 
 
 @pytest.mark.parametrize(("message", "intent", "action", "params"), [
@@ -67,10 +67,12 @@ def test_move_does_not_treat_next_monday_as_part_of_this_week():
     assert "trong tuần này" in result.reply
 
 
-def test_missing_key_reports_a_configuration_error(monkeypatch):
-    monkeypatch.delenv("FITAI_API_KEY", raising=False)
-    monkeypatch.setattr(school_ai.requests, "post", lambda *_a, **_kw: pytest.fail("Sent an unauthenticated request"))
-    with pytest.raises(FitAIServiceError, match="FITAI_API_KEY"):
+def test_disconnected_ollama_reports_a_connection_error(monkeypatch):
+    def disconnected(*_args, **_kwargs):
+        raise local_ai.requests.ConnectionError
+
+    monkeypatch.setattr(local_ai.requests, "post", disconnected)
+    with pytest.raises(LocalAIServiceError, match="Chưa kết nối được Ollama"):
         capybara_agent.respond_to_message("Mẹo chống đẩy")
 
 
@@ -79,48 +81,52 @@ def test_local_library_classification_has_a_fitsense_answer():
     assert "Mở mục Thư viện" in result.reply
 
 
-def test_school_ai_sends_system_and_user_messages_for_chat(monkeypatch):
-    monkeypatch.setenv("FITAI_API_KEY", "test")
+def test_local_ai_sends_system_and_user_messages_for_chat(monkeypatch):
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+    monkeypatch.setenv("OLLAMA_MODEL", "qwen3.5:4b")
     sent = {}
 
     class Response:
         status_code = 200
 
         def json(self):
-            return {"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]}
+            return {"message": {"content": "{}"}, "done_reason": "stop"}
 
     def post(url, **kwargs):
+        assert url == "http://127.0.0.1:11434/api/chat"
+        assert "headers" not in kwargs
         sent.update(kwargs)
         return Response()
 
-    monkeypatch.setattr(school_ai.requests, "post", post)
-    response = school_ai.complete_with_school_ai(
+    monkeypatch.setattr(local_ai.requests, "post", post)
+    response = local_ai.complete_with_ollama(
         "Mẹo chống đẩy", system_prompt="Capybara", max_tokens=320, timeout=(2.0, 5.0),
     )
     assert response == "{}"
-    assert sent["json"]["model"] == "Qwen-27B"
+    assert sent["json"]["model"] == "qwen3.5:4b"
     assert sent["json"]["messages"] == [
         {"role": "system", "content": "Capybara"}, {"role": "user", "content": "Mẹo chống đẩy"},
     ]
-    assert sent["json"]["response_format"] == {"type": "json_object"}
-    assert sent["json"]["max_tokens"] == 320
+    assert sent["json"]["format"] == "json"
+    assert sent["json"]["options"]["num_predict"] == 320
+    assert sent["json"]["think"] is False
     assert sent["timeout"] == (2.0, 5.0)
 
 
 def test_qwen_answers_with_capybara_system_prompt(monkeypatch):
-    monkeypatch.setenv("FITAI_API_KEY", "test")
     calls = []
 
     def complete(message, **kwargs):
         calls.append((message, kwargs))
         return json.dumps({"intent": "QA_FITNESS_APP", "reply": "Mở mục Thư viện để xem bài tập. 🦫✨ "})
 
-    monkeypatch.setattr(capybara_agent, "complete_with_school_ai", complete)
+    monkeypatch.setattr(capybara_agent, "complete_with_ollama", complete)
     reply = capybara_agent.respond_to_message("Xem thư viện ở đâu?")
     assert reply.reply == "Mở mục Thư viện để xem bài tập. 🦫✨"
     assert calls[0][0] == "Xem thư viện ở đâu?"
     assert "Capybara" in calls[0][1]["system_prompt"]
-    assert calls[0][1]["timeout"] == (2.0, 5.0)
+    assert calls[0][1]["timeout"] == (3.0, 120.0)
+    assert calls[0][1]["response_schema"]["required"] == ["intent", "reply"]
 
 
 @pytest.mark.parametrize("bad_payload", [
@@ -131,28 +137,25 @@ def test_qwen_answers_with_capybara_system_prompt(monkeypatch):
     '{"intent": "QA_FITNESS_APP", "reply": "Đã dời", "action": "move_workout_day"}',
 ])
 def test_invalid_qwen_output_reports_an_error(monkeypatch, bad_payload):
-    monkeypatch.setenv("FITAI_API_KEY", "test")
-    monkeypatch.setattr(capybara_agent, "complete_with_school_ai", lambda *_a, **_kw: bad_payload)
+    monkeypatch.setattr(capybara_agent, "complete_with_ollama", lambda *_a, **_kw: bad_payload)
     message = "Mẹo chống đẩy"
-    with pytest.raises(FitAIServiceError):
+    with pytest.raises(LocalAIServiceError):
         capybara_agent.respond_to_message(message)
 
 
 def test_qwen_timeout_reports_an_error(monkeypatch):
-    monkeypatch.setenv("FITAI_API_KEY", "test")
 
     def timeout(*_args, **_kwargs):
-        raise FitAIServiceError("timeout")
+        raise LocalAIServiceError("timeout")
 
-    monkeypatch.setattr(capybara_agent, "complete_with_school_ai", timeout)
-    with pytest.raises(FitAIServiceError, match="timeout"):
+    monkeypatch.setattr(capybara_agent, "complete_with_ollama", timeout)
+    with pytest.raises(LocalAIServiceError, match="timeout"):
         capybara_agent.respond_to_message("Mẹo chống đẩy")
 
 
-def test_fit_ai_interprets_natural_deload_and_ignores_requests_for_other_days(monkeypatch):
-    monkeypatch.setenv("FITAI_API_KEY", "test")
+def test_ollama_interprets_natural_deload_and_ignores_requests_for_other_days(monkeypatch):
     monkeypatch.setattr(
-        capybara_agent, "complete_with_school_ai",
+        capybara_agent, "complete_with_ollama",
         lambda *_a, **_kw: json.dumps({
             "intent": "RESCHEDULE_DELOAD", "reply": "Capy sẽ xem trước mức giảm một phần tư.",
             "skill": "deload_today", "params": {"percentage": 0.25},
@@ -161,28 +164,45 @@ def test_fit_ai_interprets_natural_deload_and_ignores_requests_for_other_days(mo
     result = capybara_agent.respond_to_message("Giảm tải cho mình một phần tư nhé")
     assert result.action == "apply_instant_deload"
     assert result.params.percentage == 0.25
-    assert result.response_mode == "fit_ai"
+    assert result.response_mode == "ollama"
     result = capybara_agent.respond_to_message("Giảm tải một phần tư cho ngày mốt")
     assert result.action is None
     assert "hôm nay" in result.reply
 
 
-def test_fit_ai_can_clarify_pain_after_local_recognition(monkeypatch):
-    monkeypatch.setenv("FITAI_API_KEY", "test")
+def test_ollama_can_clarify_pain_after_local_recognition(monkeypatch):
     monkeypatch.setattr(
-        capybara_agent, "complete_with_school_ai",
+        capybara_agent, "complete_with_ollama",
         lambda *_a, **_kw: json.dumps({"intent": "INJURY_REPORT", "reply": "Bạn đau ở ống chân hay cổ chân?"}),
     )
     result = capybara_agent.respond_to_message("Tôi bị đau chân khi nhảy")
     assert "ống chân hay cổ chân" in result.reply
-    assert result.response_mode == "fit_ai"
+    assert result.response_mode == "ollama"
     assert result.action is None
 
 
+def test_ollama_leg_request_keeps_definition_and_day_limit_accurate(monkeypatch):
+    calls = []
+
+    def complete(message, **_kwargs):
+        calls.append(message)
+        return '{"intent":"QA_FITNESS_APP","reply":"Đã chỉnh lịch tập cho ngày mốt."}'
+
+    monkeypatch.setattr(capybara_agent, "complete_with_ollama", complete)
+    messages = ["Bỏ bài chân là gì?", "Tạm bỏ bài chân ngày mốt"]
+    definition, outside_today = [capybara_agent.respond_to_message(message) for message in messages]
+    assert calls == messages
+    assert "xem những bài bị ảnh hưởng" in definition.reply
+    assert "buổi hôm nay" in outside_today.reply
+    for result in (definition, outside_today):
+        assert result.response_mode == "ollama"
+        assert result.action is None
+        assert result.skill is None
+
+
 def test_qwen_can_request_clarification_but_cannot_supply_a_schedule_action(monkeypatch):
-    monkeypatch.setenv("FITAI_API_KEY", "test")
     monkeypatch.setattr(
-        capybara_agent, "complete_with_school_ai",
+        capybara_agent, "complete_with_ollama",
         lambda *_a, **_kw: '{"intent": "RESCHEDULE_DELOAD", "reply": "Đã sửa lịch"}',
     )
     result = capybara_agent.respond_to_message("Sắp lại giáo án giúp mình")
@@ -193,14 +213,13 @@ def test_qwen_can_request_clarification_but_cannot_supply_a_schedule_action(monk
 
 
 def test_qwen_is_called_for_clear_requests_without_overriding_local_actions(monkeypatch):
-    monkeypatch.setenv("FITAI_API_KEY", "test")
     calls = []
 
     def complete(message, **kwargs):
         calls.append(message)
         return '{"intent":"QA_FITNESS_APP","reply":"Đã hiểu."}'
 
-    monkeypatch.setattr(capybara_agent, "complete_with_school_ai", complete)
+    monkeypatch.setattr(capybara_agent, "complete_with_ollama", complete)
     assert capybara_agent.respond_to_message("Đau đầu gối").params.joint == "knee"
     assert capybara_agent.respond_to_message("Giảm tải 30%").params.percentage == 0.3
     assert capybara_agent.respond_to_message("Đừng giảm tải 30%").action is None
@@ -208,7 +227,7 @@ def test_qwen_is_called_for_clear_requests_without_overriding_local_actions(monk
 
 
 def test_chat_endpoint_preserves_dispatcher_contract(monkeypatch):
-    monkeypatch.setattr(capybara_agent, "complete_with_school_ai", lambda *_a, **_kw: '{"intent":"QA_FITNESS_APP","reply":"Đã hiểu."}')
+    monkeypatch.setattr(capybara_agent, "complete_with_ollama", lambda *_a, **_kw: '{"intent":"QA_FITNESS_APP","reply":"Đã hiểu."}')
     app = FastAPI()
     app.include_router(router)
     client = TestClient(app)
@@ -219,7 +238,7 @@ def test_chat_endpoint_preserves_dispatcher_contract(monkeypatch):
         "persisted": False, "persistence_error": None,
         "action_required": True, "mood": "thinking",
         "applied": False, "diff": None, "action_result": None, "preview": None,
-        "skill": None, "response_mode": "fit_ai",
+        "skill": None, "response_mode": "ollama",
         "intent": "RESCHEDULE_DELOAD", "action": "move_workout_day",
         "params": {"joint": None, "from_day": "Thứ 4", "to_day": "Thứ 5", "percentage": None,
                    "rest_days": None, "week": None, "rest_day": None},
@@ -229,8 +248,7 @@ def test_chat_endpoint_preserves_dispatcher_contract(monkeypatch):
     assert client.post("/api/capybara/chat", json={"message": "a" * 1001}).status_code == 422
 
 
-def test_fit_ai_answers_hypothetical_and_non_action_questions_safely(monkeypatch):
-    monkeypatch.setenv("FITAI_API_KEY", "test")
+def test_ollama_answers_hypothetical_and_non_action_questions_safely(monkeypatch):
     for msg, expected in [
         ("Cách tập squat đúng kỹ thuật?", "Giữ lưng trung lập và hạ hông sâu vừa sức."),
         ("Tại sao tập squat lại đau lưng?", "Có thể do võng lưng hoặc thiếu gồng core."),
@@ -239,18 +257,17 @@ def test_fit_ai_answers_hypothetical_and_non_action_questions_safely(monkeypatch
     ]:
         monkeypatch.setattr(
             capybara_agent,
-            "complete_with_school_ai",
+            "complete_with_ollama",
             lambda *_a, text=expected, **_kw: json.dumps({"intent": "QA_FITNESS_APP", "reply": text, "action": None}),
         )
         res = capybara_agent.respond_to_message(msg)
-        assert res.response_mode == "fit_ai"
+        assert res.response_mode == "ollama"
         assert res.action is None
         assert res.skill is None
         assert expected in res.reply
 
 
-def test_offline_catalog_qa_symptom_expansion_and_multiturn_move(monkeypatch):
-    monkeypatch.delenv("FITAI_API_KEY", raising=False)
+def test_offline_catalog_qa_symptom_expansion_and_multiturn_move():
     squat_qa = capybara_agent.classify_intent("Cách tập squat đúng?")
     assert squat_qa.response_mode == "offline"
     assert squat_qa.intent == "QA_FITNESS_APP"

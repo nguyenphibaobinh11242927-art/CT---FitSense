@@ -13,8 +13,8 @@ Hệ thống Trợ lý AI hỗ trợ rèn luyện Thể dục Thể thao & Calis
    - Tính toán chỉ số BMI tự động, quản lý mục tiêu rèn luyện, dụng cụ hiện có và hồ sơ thể trạng.
    - **Tự động thích ứng hạn chế vận động:** Khi người dùng cập nhật hạn chế mới (khớp gối yếu, đau lưng, cổ tay đau,...), hệ thống tự động rà soát và thay thế bài tập trong giáo án bằng các bài tập an toàn, tương thích nhóm cơ.
 
-2. **Kế hoạch Tập luyện Tuần & FIT-AI ([`backend/routers/planner.py`](backend/routers/planner.py), [`src/planner_generation.py`](src/planner_generation.py), [`src/school_ai.py`](src/school_ai.py), [`src/adaptive_weekly_plan.py`](src/adaptive_weekly_plan.py)):**
-   - Tự động sinh giáo án tuần 7 ngày cá nhân hóa bằng **HCMUS FIT-AI (`Qwen-27B`)** hoặc thuật toán heuristic dự phòng.
+2. **Kế hoạch Tập luyện Tuần & AI cục bộ ([`backend/routers/planner.py`](backend/routers/planner.py), [`src/planner_generation.py`](src/planner_generation.py), [`src/local_ai.py`](src/local_ai.py), [`src/adaptive_weekly_plan.py`](src/adaptive_weekly_plan.py)):**
+   - Sinh giáo án tuần 7 ngày cá nhân hóa bằng model chạy trên Ollama, với bộ kiểm tra bài tập và hồ sơ trong FitSense.
    - **Tái cấu trúc lịch thông minh khi tập lệch ngày:** Cho phép chọn tập buổi khác thay cho hôm nay, AI tự động chuyển buổi tập và sắp xếp lại các ngày còn lại trong tuần để cân bằng nhóm cơ & ngày nghỉ sinh học.
    - Hỗ trợ đổi bài tập tương đương theo nhóm cơ chính/phụ, nạp giáo án cá nhân từ file (`.json` / `.csv`), cảnh báo phục hồi cơ bắp và lưu trạng thái hoàn thành.
 
@@ -60,19 +60,14 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 2. Cấu hình FIT-AI
-Chat Capybara cần `FITAI_API_KEY` trên backend. Mỗi tin nhắn gọi FIT-AI. Khi thiếu khóa hoặc dịch vụ gặp lỗi, chat hiển thị lỗi để người dùng thử lại. Đặt khóa trong `.env` ở thư mục gốc rồi khởi động lại máy chủ. Với bản triển khai, đặt khóa dưới dạng biến môi trường của dịch vụ chạy backend. Nếu triển khai qua GitHub Actions, đưa repository secret `FITAI_API_KEY` vào workflow triển khai. Tham khảo [`.env.example`](.env.example) và [hướng dẫn HCMUS FIT-AI](https://www.fit.hcmus.edu.vn/llm-services/).
+### 2. Chuẩn bị AI cục bộ
+Cài [Ollama](https://ollama.com/download) trên máy chạy backend FitSense. Nếu ứng dụng Ollama chưa chạy, mở một terminal và chạy `ollama serve`. Sau đó tải model mặc định:
 
-Bạn cũng có thể đặt khóa qua biến môi trường:
-
-```powershell
-# Windows PowerShell:
-$env:FITAI_API_KEY = "<API_KEY_CUA_BAN>"
-```
 ```bash
-# Linux / macOS / WSL:
-export FITAI_API_KEY="<API_KEY_CUA_BAN>"
+ollama pull qwen3.5:4b
 ```
+
+FitSense mặc định gửi chat Capybara và yêu cầu tạo giáo án tới `http://127.0.0.1:11434`. Nếu Ollama chạy ở địa chỉ khác trên hạ tầng của nhóm hoặc bạn dùng model khác, đặt `OLLAMA_BASE_URL` và `OLLAMA_MODEL` trong `.env` theo [`.env.example`](.env.example). Lần chat đầu có thể chậm hơn do model cần được nạp vào bộ nhớ. Capy đưa bản xem trước trước mỗi thay đổi lịch và chỉ lưu khi bạn bấm Áp dụng.
 
 ### 3. Khởi chạy Ứng dụng Web FitSense
 Chạy máy chủ ứng dụng FastAPI phục vụ toàn bộ Web Client và REST API:
@@ -154,9 +149,9 @@ src/                           # Modules thuật toán & logic tính toán CT c�
 ├── fsm_rep_counter.py         # Máy trạng thái hữu hạn (FSM) đếm rep theo góc khớp động học
 ├── fsm_gestures.py            # FSM nhận diện cử chỉ Giơ tay (Bắt đầu) & Chữ X (Dừng khẩn cấp)
 ├── muscle_recovery.py         # Ma trận phục hồi sinh lý 10 nhóm cơ (48h / 24h)
-├── planner_generation.py      # Tích hợp prompt & phân tích cú pháp JSON sinh giáo án FIT-AI
+├── planner_generation.py      # Tích hợp prompt & kiểm tra JSON sinh giáo án
 ├── progress_analytics.py      # Thống kê Pandas/Plotly, kỷ lục PRs & chuẩn Streak
-├── school_ai.py               # Kết nối API HCMUS FIT-AI Qwen-27B
+├── local_ai.py                # Gọi model Ollama từ backend
 └── profile.py                 # Xử lý hồ sơ thể chất, tính BMI & xác thực thông tin cá nhân
 tests/                         # Bộ kiểm thử tự động toàn diện (47 tệp: 29 Python / 396 pytest cases + 18 Node.js `.mjs`)
 docs/                          # Báo cáo cuối kỳ, Slide HTML, Logbook nhóm 3 (SCRUM-28) & biên bản nghiệm thu
@@ -166,9 +161,8 @@ docs/                          # Báo cáo cuối kỳ, Slide HTML, Logbook nhó
 
 ## 🧪 Chạy Kiểm thử (Tests)
 
-Chạy toàn bộ bộ kiểm thử tự động Python từ thư mục gốc dự án (`FITAI_API_KEY=""` để dùng fallback offline tất định):
+Chạy bộ kiểm thử tự động Python từ thư mục gốc dự án. Các ca kiểm thử AI mô phỏng phản hồi Ollama:
 ```powershell
-$env:FITAI_API_KEY = ""
 python -m pytest -v
 python -m unittest discover -s tests -q
 ```

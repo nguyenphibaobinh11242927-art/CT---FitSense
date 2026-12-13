@@ -1,7 +1,6 @@
 """Regressions: actual workout day, historical isolation, future AI, fallback and storage."""
 from copy import deepcopy
 from datetime import date
-import json
 from unittest.mock import patch
 
 from src.adaptive_weekly_plan import (
@@ -91,22 +90,15 @@ def test_completed_future_cannot_be_changed():
 
 
 def test_ai_invalid_response_falls_back():
-    with patch.dict("os.environ", {"FITAI_API_KEY": "dummy"}):
-        with patch("src.adaptive_weekly_plan.urlopen", side_effect=OSError("offline")):
-            updated, _, mode = start_actual_workout(plan(), "Thứ 2", date(2026, 11, 12))
+    with patch("src.adaptive_weekly_plan.complete_with_ollama", return_value="invalid JSON"):
+        updated, _, mode = start_actual_workout(plan(), "Thứ 2", date(2026, 11, 12))
     assert len(updated) == 7
     assert mode == "Thuật toán dự phòng"
 
 
 def test_ai_only_reorders_existing_candidates():
-    class MockResponse:
-        def __enter__(self): return self
-        def __exit__(self, *args): return False
-        def read(self, n):
-            return json.dumps({"choices": [{"message": {"content": '{"indices":[0,1,2]}'}}]}).encode()
-    with patch.dict("os.environ", {"FITAI_API_KEY": "dummy"}):
-        with patch("src.adaptive_weekly_plan.urlopen", return_value=MockResponse()):
-            updated, _, _ = start_actual_workout(plan(), "Thứ 2", date(2026, 11, 12))
+    with patch("src.adaptive_weekly_plan.complete_with_ollama", return_value='{"indices":[0,1,2]}'):
+        updated, _, _ = start_actual_workout(plan(), "Thứ 2", date(2026, 11, 12))
     assert updated[0] == plan()[0]
     assert set(x["focus"] for x in updated[4:]) <= {"Vai", "Đùi trước", "Nghỉ", "Lưng"}
 

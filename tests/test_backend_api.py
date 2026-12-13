@@ -11,7 +11,7 @@ from backend.main import app
 from backend.routers import auth, planner, progress, session
 import backend.weekly_action_storage as weekly_action_storage
 import src.profile as profile_mod
-from src.school_ai import FitAIServiceError
+from src.local_ai import LocalAIServiceError
 
 
 class TestBackendAPI(unittest.TestCase):
@@ -303,8 +303,8 @@ class TestBackendAPI(unittest.TestCase):
             patch.dict(auth.SESSION_TOKENS, {token: {"user_email": email, "is_logged_in": True}}),
             patch.dict(planner.USER_SCHEDULES, {email: saved}),
             patch.object(planner, "load_profile", return_value=profile),
-            patch.object(planner, "complete_with_school_ai", side_effect=[
-                FitAIServiceError("FIT-AI mất kết nối"), "{}", json.dumps(output),
+            patch.object(planner, "complete_with_ollama", side_effect=[
+                LocalAIServiceError("Ollama mất kết nối"), "{}", json.dumps(output),
             ]),
         ):
             for status in (503, 422):
@@ -1351,8 +1351,8 @@ def test_frontend_modules_use_single_api_module_specifier():
     js_root = Path(__file__).resolve().parents[1] / "frontend" / "js"
     expected_versions = {
         "api.js": "api.js?v=3.0.2",
-        "capybara.js": "capybara.js?v=3.0.8",
-        "capybara_chat.js": "capybara_chat.js?v=3.0.9",
+        "capybara.js": "capybara.js?v=3.0.9",
+        "capybara_chat.js": "capybara_chat.js?v=3.0.10",
         "toast.js": "toast.js?v=3.0.1",
     }
     import_re = re.compile(r"""(?:from\s+|import\()\s*["']([^"']*(?:api|capybara|capybara_chat|toast)\.js[^"']*)["']""")
@@ -1638,11 +1638,11 @@ def test_profile_dir_patch_and_dotenv_setdefault(tmp_path, monkeypatch):
         assert profile_mod.load_profile("patched.dir@fitsense.vn")["name"] == "Patched User"
 
     env_file = tmp_path / ".env"
-    env_file.write_text("# comment\nFITAI_API_KEY='from-dotenv'\nTEST_DOTENV_ONLY=\"hello\"\n", encoding="utf-8")
-    monkeypatch.setenv("FITAI_API_KEY", "")
+    env_file.write_text("# comment\nOLLAMA_MODEL='from-dotenv'\nTEST_DOTENV_ONLY=\"hello\"\n", encoding="utf-8")
+    monkeypatch.setenv("OLLAMA_MODEL", "")
     monkeypatch.delenv("TEST_DOTENV_ONLY", raising=False)
     _load_dotenv(env_file)
-    assert os.environ["FITAI_API_KEY"] == ""
+    assert os.environ["OLLAMA_MODEL"] == ""
     assert os.environ["TEST_DOTENV_ONLY"] == "hello"
 
 

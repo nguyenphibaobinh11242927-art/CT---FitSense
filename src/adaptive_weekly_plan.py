@@ -1,4 +1,4 @@
-"""Adaptive scheduling, recovery hints, and an optional OpenAI-compatible optimizer.
+"""Adaptive scheduling, recovery hints, and an optional Ollama optimizer.
 
 Pure Python: independent of Streamlit, no secrets in source, AI output never
 receives permission to alter past/today or inject unapproved exercises.
@@ -10,8 +10,7 @@ from datetime import date, datetime, timedelta
 from itertools import permutations
 from collections import Counter
 import json
-import os
-from urllib.request import Request, urlopen
+from src.local_ai import complete_with_ollama
 
 DAYS = ["Thứ 2", "Thứ 3", "Thứ 4", "Thứ 5", "Thứ 6", "Thứ 7", "Chủ Nhật"]
 
@@ -130,11 +129,8 @@ def _select_future(prefix: list[dict], future: list[dict], displaced: dict, chan
 def _ai_choice(prefix: list[dict], future: list[dict], displaced: dict, changed: bool,
                *, timeout: float = 9.0) -> list[dict] | None:
     """Optional AI reorder: return indices only; never trust AI-supplied workouts."""
-    key = os.environ.get("FITAI_API_KEY", "").strip()
-    if not key:
+    if not future:
         return None
-    base = os.environ.get("FITAI_BASE_URL", "https://api-fit.hcmus.edu.vn/v1").rstrip("/")
-    model = os.environ.get("FITAI_MODEL", "Qwen-27B")
     candidates = _future_candidates(displaced, future, changed)
     n = len(future)
     context = {
@@ -144,21 +140,16 @@ def _ai_choice(prefix: list[dict], future: list[dict], displaced: dict, changed:
         "future_slots": n,
         "locked_positions": [i for i, x in enumerate(future) if x.get("workout_status") in ("completed", "in_progress", "abandoned")],
     }
-    body = {
-        "model": model, "temperature": 0,
-        "messages": [
-            {"role": "system", "content": "You reorder existing workout candidate indices to reduce repeated muscle training on adjacent days, preserve rest and existing completed slots. Reply ONLY with JSON {\"indices\":[...]} of distinct integer candidate indices matching future_slots. Never invent exercises."},
-            {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
-        ],
-    }
     try:
-        req = Request(base + "/chat/completions", data=json.dumps(body).encode(),
-                      headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"}, method="POST")
-        with urlopen(req, timeout=timeout) as response:
-            payload = json.loads(response.read(131072))
-        raw = payload["choices"][0]["message"]["content"].strip()
-        if raw.startswith("```"):
-            raw = raw.split("\n", 1)[1].rsplit("```", 1)[0]
+        raw = complete_with_ollama(
+            json.dumps(context, ensure_ascii=False),
+            system_prompt=(
+                "Reorder existing workout candidate indices to reduce repeated muscle use on adjacent days. "
+                "Preserve rest and completed workouts. Output only JSON {\"indices\":[...]} with distinct "
+                "integer candidate indices matching future_slots. Never invent exercises."
+            ),
+            max_tokens=120, context_window=4096, timeout=(2.0, timeout),
+        )
         indices = json.loads(raw)["indices"]
         if (not isinstance(indices, list) or len(indices) != n
                 or any(type(i) is not int or not 0 <= i < len(candidates) for i in indices)
@@ -171,7 +162,7 @@ def _ai_choice(prefix: list[dict], future: list[dict], displaced: dict, changed:
         if _score(prefix, trial, future) > _score(prefix, future, future):
             return None
         return trial
-    except (OSError, ValueError, KeyError, IndexError, TypeError):
+    except (ValueError, KeyError, IndexError, TypeError):
         return None
 
 

@@ -14,7 +14,7 @@ from src.weekly_plan_sync import start_planned_day
 from src.adaptive_weekly_plan import (start_actual_workout, recovery_warnings, DAYS)
 from src.weekly_plan_storage import load_week_state, save_week_state
 from src.planner_generation import DEFAULT_DAYS, generate_ai_schedule, profile_goal_id
-from src.school_ai import complete_with_school_ai
+from src.local_ai import complete_with_ollama
 from src.workout_planner import GOALS, WorkoutPlanError
 
 
@@ -319,7 +319,7 @@ def render_planner_view():
         if st.button("🔄 Tái lập Kế hoạch AI", disabled=goal is None, use_container_width=True):
             try:
                 with st.spinner("Đang tạo giáo án tuần bằng AI…"):
-                    generated = generate_ai_schedule(profile, goal, library, complete_with_school_ai)
+                    generated = generate_ai_schedule(profile, goal, library, complete_with_ollama)
             except WorkoutPlanError as error:
                 st.error(str(error))
             else:

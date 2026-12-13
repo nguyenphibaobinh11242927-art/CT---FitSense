@@ -31,7 +31,7 @@ from src.planner_generation import (
     planner_profile_filters,
     profile_goal_id,
 )
-from src.school_ai import FitAIServiceError, complete_with_school_ai
+from src.local_ai import LocalAIServiceError, complete_with_ollama
 from src.adaptive_weekly_plan import (
     DAYS,
     generate_next_week_schedule,
@@ -482,9 +482,9 @@ def generate_schedule(payload: PlanGenerationRequest, request: Request):
             profile=profile,
             goal=goal_key,
             library=catalog,
-            complete=complete_with_school_ai,
+            complete=complete_with_ollama,
         )
-    except FitAIServiceError as exc:
+    except LocalAIServiceError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except WorkoutPlanError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

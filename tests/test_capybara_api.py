@@ -31,7 +31,7 @@ def env(monkeypatch, tmp_path):
     plan = [{"day": day, "is_rest": i != 2, "exercises": []} for i, day in enumerate(DAYS)]
     plan[2]["exercises"] = [{"id": "squat", "name": "Squat", "sets": 3, "reps": 10}]
     monkeypatch.setattr(capybara, "date", TestDate)
-    def fit_ai_reply(prompt, **_options):
+    def ollama_reply(prompt, **_options):
         message = prompt
         context = {}
         if prompt.startswith("{"):
@@ -43,7 +43,7 @@ def env(monkeypatch, tmp_path):
         reply = capybara_agent.classify_intent(message, today=wednesday, **context)
         return reply.model_dump_json(include={"intent", "reply", "skill", "params"})
 
-    monkeypatch.setattr(capybara_agent, "complete_with_school_ai", fit_ai_reply)
+    monkeypatch.setattr(capybara_agent, "complete_with_ollama", ollama_reply)
     monkeypatch.setattr(weekly_action_storage, "STORE", tmp_path)
     monkeypatch.setattr(progress, "PROGRESS_STORE", tmp_path)
     monkeypatch.setattr(capybara, "_PENDING_PLANS", {})
@@ -285,7 +285,7 @@ def test_brief_and_weekly_review_use_auth_account_data(env):
     assert "Đùi trước" in reply["reply"]
 
 
-def test_fit_ai_can_route_an_unrecognized_request_to_a_draft(env, monkeypatch):
+def test_ollama_can_route_an_unrecognized_request_to_a_draft(env, monkeypatch):
     client, _plan, _history = env
     planner.USER_SCHEDULES[EMAIL_A] = deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)
     calls = []
@@ -299,20 +299,19 @@ def test_fit_ai_can_route_an_unrecognized_request_to_a_draft(env, monkeypatch):
             "params": {"rest_days": 1, "week": "next", "rest_day": "Chủ Nhật"},
         })
 
-    monkeypatch.setenv("FITAI_API_KEY", "test-only")
-    monkeypatch.setattr(capybara_agent, "complete_with_school_ai", complete)
+    monkeypatch.setattr(capybara_agent, "complete_with_ollama", complete)
     response = client.post(CHAT, headers=TOKEN_A, json={"message": "Sắp lại giáo án giúp mình"})
     assert response.status_code == 200
     reply = response.json()
-    assert calls == ["Sắp lại giáo án giúp mình"]
-    assert reply["response_mode"] == "fit_ai"
+    assert [json.loads(prompt)["message"] for prompt in calls] == ["Sắp lại giáo án giúp mình"]
+    assert reply["response_mode"] == "ollama"
     assert reply["preview"]
     assert reply["applied"] is False
     assert weekly_action_storage.read_plan(EMAIL_A, date.today() + timedelta(days=7)) is None
 
 
 def test_natural_chat_uses_the_provider_then_requires_confirmation(env, monkeypatch):
-    from src import school_ai
+    from src import local_ai
 
     client, _plan, _history = env
     calls = []
@@ -321,44 +320,46 @@ def test_natural_chat_uses_the_provider_then_requires_confirmation(env, monkeypa
         status_code = 200
 
         def json(self):
-            return {"choices": [{"message": {"content": json.dumps({
+            return {"message": {"content": json.dumps({
                 "intent": "INJURY_REPORT", "skill": "legs_today", "reply": "Capy sẽ xem lại các bài dùng chân.",
-            })}}]}
+            })}}
 
     def post(url, **kwargs):
-        calls.append((url, kwargs["json"]["messages"][-1]["content"]))
+        prompt = json.loads(kwargs["json"]["messages"][-1]["content"])
+        assert "Lịch tuần này" in prompt["fit_sense_context"]
+        calls.append((url, prompt["message"]))
         return Response()
 
-    monkeypatch.setenv("FITAI_API_KEY", "test-only")
-    monkeypatch.setattr(capybara_agent, "complete_with_school_ai", school_ai.complete_with_school_ai)
-    monkeypatch.setattr(school_ai.requests, "post", post)
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+    monkeypatch.setattr(capybara_agent, "complete_with_ollama", local_ai.complete_with_ollama)
+    monkeypatch.setattr(local_ai.requests, "post", post)
     natural = "Bữa nay cho hai chân nằm chơi, mình chỉ muốn tập phần còn lại"
     question = "Bỏ bài chân là gì?"
     wrong_day = "Tạm bỏ bài chân ngày mốt"
     for message in (question, wrong_day):
         assert client.post(CHAT, headers=TOKEN_A, json={"message": message}).json()["preview"] is None
     reply = client.post(CHAT, headers=TOKEN_A, json={"message": natural}).json()
-    assert calls == [(school_ai.FITAI_CHAT_URL, message) for message in (question, wrong_day, natural)]
-    assert reply["response_mode"] == "fit_ai"
+    assert calls == [(f"{local_ai.OLLAMA_BASE_URL}/api/chat", message) for message in (question, wrong_day, natural)]
+    assert reply["response_mode"] == "ollama"
     assert reply["diff"]["changes"][0]["old_exercise"]["id"] == "squat"
     assert weekly_action_storage.read_plan(EMAIL_A) is None
     assert confirm(client, reply).json()["applied"] is True
 
 
-def test_fit_ai_error_does_not_reply_save_history_or_discard_an_existing_preview(env, monkeypatch):
+def test_ollama_error_does_not_reply_save_history_or_discard_an_existing_preview(env, monkeypatch):
     client, _plan, history = env
     reply = client.post(CHAT, headers=TOKEN_A, json={"message": "Hãy gỡ các bài tập chân"}).json()
     calls = []
 
     def unavailable(message, **_options):
-        calls.append(message)
-        raise capybara_agent.FitAIServiceError("FIT-AI chưa phản hồi.")
+        calls.append(json.loads(message)["message"])
+        raise capybara_agent.LocalAIServiceError("Ollama chưa phản hồi.")
 
-    monkeypatch.setattr(capybara_agent, "complete_with_school_ai", unavailable)
+    monkeypatch.setattr(capybara_agent, "complete_with_ollama", unavailable)
     response = client.post(CHAT, headers=TOKEN_A, json={"message": "Giảm tải 30%"})
     assert calls == ["Giảm tải 30%"]
     assert response.status_code == 503
-    assert response.json() == {"detail": "FIT-AI chưa phản hồi."}
+    assert response.json() == {"detail": "Ollama chưa phản hồi."}
     assert len(history) == 1
     assert confirm(client, reply).json()["applied"] is True
 

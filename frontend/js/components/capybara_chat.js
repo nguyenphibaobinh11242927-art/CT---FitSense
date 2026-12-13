@@ -477,7 +477,7 @@ export const CapybaraChat = {
     this.modal.classList.add("active");
 
     // Lock companion wandering & speech bubble while chat is open
-    import("./capybara.js?v=3.0.8").then((m) => {
+    import("./capybara.js?v=3.0.9").then((m) => {
       m.Capybara?.setChatOpen?.(true);
     });
 
@@ -496,7 +496,7 @@ export const CapybaraChat = {
     this.stopVoice();
 
     // Unlock companion & restore speech bubble cycle cleanly
-    import("./capybara.js?v=3.0.8").then((m) => {
+    import("./capybara.js?v=3.0.9").then((m) => {
       m.Capybara?.setChatOpen?.(false);
     });
   },
@@ -783,6 +783,7 @@ export const CapybaraChat = {
       const timeEl = document.createElement("div");
       timeEl.className = "capy-msg-time";
       const modeLabel = {
+        ollama: "AI cục bộ",
         fit_ai: "FIT-AI",
         fit_ai_fallback: "Chế độ cơ bản · phản hồi FIT-AI không dùng được",
         offline: "Chế độ cơ bản",
@@ -955,7 +956,7 @@ export const CapybaraChat = {
         expectedUser: userKeySnapshot,
       });
       if (typeof res?.reply !== "string" || !res.reply.trim()) {
-        throw new Error("FIT-AI chưa có nội dung trả lời. Bạn thử gửi lại nhé.");
+        throw new Error("AI chưa có nội dung trả lời. Bạn thử gửi lại nhé.");
       }
       this.removeTypingIndicator();
 
@@ -1018,7 +1019,7 @@ export const CapybaraChat = {
       if (userKeySnapshot) {
         CapybaraStorage.setLocalDirty(userKeySnapshot, true);
       }
-      const msg = err?.message || "Không kết nối được FIT-AI. Bạn thử gửi lại nhé.";
+      const msg = err?.message || "Không kết nối được với máy chủ FitSense. Bạn thử gửi lại nhé.";
       this.setSyncWarning(msg);
       Toast.warning(msg);
       this.saveMessages(false);

@@ -20,7 +20,7 @@ from src.adaptive_weekly_plan import generate_next_week_schedule
 from src.capybara_agent import Action, CapybaraReply, IntentParams, respond_to_message
 from src.capybara_coaching import review_workout_exercises, schedule_rest_days, weekly_review, workout_brief
 from src.exercise_library import INJURIES
-from src.school_ai import FitAIServiceError
+from src.local_ai import LocalAIServiceError
 from src.capybara_history import (
     append_chat_exchange,
     clear_chat_history,
@@ -323,13 +323,14 @@ def _build_chat_user_context(email: str, today: date) -> str:
         parts.append(f"Hồ sơ: Mục tiêu={goal}; Trình độ={level}; Hạn chế={limits}; Dụng cụ={equip}.")
     try:
         schedule = planner.get_user_schedule(email)
-        today_day = schedule[today.weekday()]
-        if today_day.get("is_rest"):
-            parts.append(f"Lịch hôm nay ({today_day['day']}): Ngày nghỉ.")
-        else:
-            ex_names = ", ".join(ex.get("name") or ex.get("id") or "Bài tập" for ex in today_day.get("exercises", []))
-            status = "đã hoàn thành" if (today_day.get("is_completed") or today_day.get("workout_status") == "completed") else "chưa tập"
-            parts.append(f"Lịch hôm nay ({today_day['day']}, {status}): {ex_names or 'chưa có bài'}.")
+        week = []
+        for index, day in enumerate(schedule):
+            label = f"{day['day']} (hôm nay)" if index == today.weekday() else day["day"]
+            status = " (đã hoàn thành)" if day.get("is_completed") or day.get("workout_status") == "completed" else ""
+            exercises = ", ".join(ex.get("name") or ex.get("id") or "Bài tập" for ex in day.get("exercises", []))
+            agenda = "Nghỉ" if day.get("is_rest") else (exercises or "Chưa có bài")
+            week.append(f"{label}{status}: {agenda}")
+        parts.append("Lịch tuần này: " + " | ".join(week))
     except Exception:
         pass
     try:
@@ -367,10 +368,7 @@ def chat_with_capybara(
             _MOVE_CONTEXT.pop(token, None)
             pending_move = None
     user_context = _build_chat_user_context(email, today) if email else None
-    extra_kwargs: dict[str, Any] = {
-        "timeout": (3.0, 15.0),
-        "max_tokens": 500,
-    }
+    extra_kwargs: dict[str, Any] = {}
     if user_context:
         extra_kwargs["user_context"] = user_context
     if pending_rest:
@@ -379,7 +377,7 @@ def chat_with_capybara(
         extra_kwargs["move_context"] = pending_move[1]
     try:
         reply = respond_to_message(payload.message, today=today, **extra_kwargs)
-    except FitAIServiceError as exc:
+    except LocalAIServiceError as exc:
         raise HTTPException(503, str(exc)) from exc
     with weekly_action_storage.PLAN_LOCK:
         _PENDING_PLANS.pop(token, None)
