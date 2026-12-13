@@ -47,12 +47,17 @@ class RepCounterFSM:
             if angle >= self.up_thresh:
                 self.state = self.STATE_UP
         elif self.state == self.STATE_UP:
-            if angle < self.going_down_thresh: self.state = self.STATE_GOING_DOWN
+            if angle <= self.down_thresh: self.state = self.STATE_DOWN
+            elif angle < self.going_down_thresh: self.state = self.STATE_GOING_DOWN
         elif self.state == self.STATE_GOING_DOWN:
             if angle <= self.down_thresh: self.state = self.STATE_DOWN
             elif angle >= self.up_thresh: self.state = self.STATE_UP
         elif self.state == self.STATE_DOWN:
-            if angle > self.going_up_thresh: self.state = self.STATE_GOING_UP
+            if angle >= self.up_thresh:
+                self.state = self.STATE_UP
+                self.rep_count += 1
+                rep_incremented = True
+            elif angle > self.going_up_thresh: self.state = self.STATE_GOING_UP
         elif self.state == self.STATE_GOING_UP:
             if angle >= self.up_thresh:
                 self.state = self.STATE_UP

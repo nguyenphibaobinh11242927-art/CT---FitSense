@@ -330,7 +330,7 @@ export const PlannerView = {
     const isKnown = Boolean(exId && exId !== "custom");
     const muscleLabel = this.getPrimaryMuscleLabel(ex, matched);
     const badgeHtml = isKnown
-      ? `<div class="ex-match-status" style="font-size: 0.72rem; color: var(--accent-emerald); margin-top: 3px; display: flex; align-items: center; gap: 4px;"><span>✅</span> <span>AI Camera: <b>${escapeHtml(exId)}</b> · ${escapeHtml(muscleLabel)}</span></div>`
+      ? `<div class="ex-match-status" style="font-size: 0.72rem; color: var(--accent-amber); margin-top: 3px; display: none; align-items: center; gap: 4px;"></div>`
       : `<div class="ex-match-status" style="font-size: 0.72rem; color: var(--accent-amber); margin-top: 3px; display: flex; align-items: center; gap: 4px;"><span>🎯</span> <span>Tự do (Không dùng Camera AI)</span></div>`;
 
     const rowIdxAttr = rowIdx !== undefined && rowIdx !== null ? ` data-row-idx="${escapeHtml(rowIdx)}"` : "";
@@ -799,8 +799,8 @@ export const PlannerView = {
           const muscleText = this.getPrimaryMuscleLabel(null, matched);
           tr.setAttribute("data-ex-id", matched.id);
           if (statusDiv) {
-            statusDiv.innerHTML = `<span>✅</span> <span>AI Camera: <b>${escapeHtml(matched.id)}</b> · ${escapeHtml(muscleText)}</span>`;
-            statusDiv.style.color = "var(--accent-emerald)";
+            statusDiv.innerHTML = "";
+            statusDiv.style.display = "none";
           }
           const currentMuscle = muscleInput?.value.trim() || "";
           const canAutoUpdate =
@@ -818,6 +818,7 @@ export const PlannerView = {
           if (statusDiv) {
             statusDiv.innerHTML = `<span>🎯</span> <span>Tự do (Không dùng Camera AI)</span>`;
             statusDiv.style.color = "var(--accent-amber)";
+            statusDiv.style.display = "flex";
           }
         }
       };

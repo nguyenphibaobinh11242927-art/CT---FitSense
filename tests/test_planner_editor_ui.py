@@ -89,8 +89,13 @@ class TestPlannerEditorUI(unittest.TestCase):
             app_js = f.read()
 
         self.assertIn("/css/style.css?v=3.1.4", html)
-        self.assertIn("/js/app.js?v=3.1.12", html)
-        self.assertIn("./views/planner.js?v=3.0.11", app_js)
+        self.assertIn("/js/app.js?v=3.1.18", html)
+        self.assertIn("./views/planner.js?v=3.0.12", app_js)
+
+        with open(self.planner_js_path, "r", encoding="utf-8") as f:
+            planner_js = f.read()
+        self.assertNotIn("AI Camera:", planner_js)
+        self.assertIn("Tự do (Không dùng Camera AI)", planner_js)
 
     def test_cross_view_sync_contracts(self):
         with open(self.app_js_path, "r", encoding="utf-8") as f:

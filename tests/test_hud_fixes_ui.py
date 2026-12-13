@@ -47,7 +47,7 @@ class TestHudFixesUI(unittest.TestCase):
         with open(self.workout_js_path, "r", encoding="utf-8") as f:
             js = f.read()
 
-        self.assertIn("../workers/pose_landmarker.worker.js?v=3.0.5", js)
+        self.assertIn("../workers/pose_landmarker.worker.js?v=3.0.7", js)
         self.assertIn('{ type: "module", name: "fitsense-pose-landmarker" }', js)
         self.assertIn('if (this.videoSourceType !== "none")', js)
 
@@ -108,9 +108,9 @@ class TestHudFixesUI(unittest.TestCase):
         with open(self.app_js_path, "r", encoding="utf-8") as f:
             app_js = f.read()
 
-        self.assertIn("/css/workout.css?v=3.0.3", html)
-        self.assertIn("/js/app.js?v=3.1.12", html)
-        self.assertIn("./views/workout.js?v=3.0.17", app_js)
+        self.assertIn("/css/workout.css?v=3.0.7", html)
+        self.assertIn("/js/app.js?v=3.1.18", html)
+        self.assertIn("./views/workout.js?v=3.0.22", app_js)
         self.assertIn("./views/library.js?v=3.0.8", app_js)
         self.assertIn("./views/progress.js?v=3.0.10", app_js)
         self.assertIn("./components/space-bg.js?v=3.1.1", app_js)
@@ -129,7 +129,10 @@ class TestHudFixesUI(unittest.TestCase):
             "failIfMajorPerformanceCaveat: true",
             'powerPreference: "high-performance"',
             "prepareInferenceInput",
+            'if (activeDelegate === "GPU")',
+            "willReadFrequently: true",
             "SLOW_GPU_THRESHOLD_MS",
+            '"prefer-cpu"',
             "delegate-change",
         ):
             self.assertIn(token, worker_js)
@@ -138,6 +141,20 @@ class TestHudFixesUI(unittest.TestCase):
         self.assertIn("globalThis.__FitSenseSpaceBg = this;", space_bg_js)
         self.assertIn("globalThis.__FitSenseSpaceBg?.setPaused?.(true);", workout_js)
         self.assertIn("globalThis.__FitSenseSpaceBg?.setPaused?.(false);", workout_js)
+        self.assertIn("requestVideoFrameCallback", workout_js)
+        self.assertIn("transferToImageBitmap", workout_js)
+        self.assertIn("getVideoPlaybackQuality", workout_js)
+        self.assertIn("prefer-cpu", workout_js)
+        self.assertNotIn("ctx.drawImage(v, 0, 0, w, h)", workout_js)
+        self.assertIn("video_exercise_sync.mjs?v=3.0.2", workout_js)
+        self.assertIn('id="hud-video-review"', workout_js)
+        self.assertIn("handleAutoExerciseSync", workout_js)
+        self.assertIn("videoReviewInspectionMode", workout_js)
+        self.assertIn("../voice_commands.mjs?v=3.0.3", workout_js)
+        self.assertIn('id="voice-commands-guide"', workout_js)
+        self.assertIn('class="rest-voice-hint"', workout_js)
+        self.assertIn("handleVoiceQuery(", workout_js)
+        self.assertIn('case "skip_rest":', workout_js)
         self.assertIn("if (!data.skipped)", workout_js)
 
     def test_hud_canvas_preserves_video_aspect_ratio(self):
@@ -149,6 +166,11 @@ class TestHudFixesUI(unittest.TestCase):
         canvas_body = canvas_match.group(1)
         self.assertIn("object-fit: contain;", canvas_body)
         self.assertIn("object-position: center;", canvas_body)
+
+        for selector in (r"\.hud-gesture-badge\s*\{(.*?)\}", r"\.hud-coach-banner\s*\{(.*?)\}"):
+            match = re.search(selector, css, re.DOTALL)
+            self.assertIsNotNone(match)
+            self.assertNotIn("backdrop-filter", match.group(1))
 
         light_active_match = re.search(
             r'\[data-theme="light"\]\s*\.hud-stage\.active\s*\{(.*?)\}', css, re.DOTALL

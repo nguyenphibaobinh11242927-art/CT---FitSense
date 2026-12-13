@@ -128,6 +128,11 @@
 .hud-stage.active {
   border-color: var(--accent-cyan);
   box-shadow: 0 0 20px rgba(56, 189, 248, 0.25);
+  contain: layout paint style;
+}
+
+.hud-stage.active .hud-live-tag {
+  animation: none;
 }
 
 [data-theme="light"] .hud-stage.active {
@@ -137,14 +142,19 @@
 }
 
 .hud-video-el {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
+  display: block;
   object-fit: contain;
-  background: #000;
+  object-position: center;
+  background: #060b17;
+  transform: translateZ(0);
 }
 
 .hud-video-el.mirrored {
-  transform: scaleX(-1); /* Mirror camera for natural workout feel */
+  transform: scaleX(-1) translateZ(0); /* Mirror camera for natural workout feel */
 }
 
 .hud-canvas-el {
@@ -191,9 +201,8 @@
 }
 
 .hud-gesture-badge {
-  background: rgba(7, 10, 19, 0.75);
+  background: rgba(7, 10, 19, 0.90);
   border: 1px solid var(--border-glow);
-  backdrop-filter: blur(8px);
   padding: 0.3rem 0.75rem;
   border-radius: var(--radius-full);
   font-size: 0.78rem;
@@ -209,12 +218,11 @@
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  background: rgba(15, 23, 42, 0.92);
+  background: rgba(15, 23, 42, 0.94);
   border: 1.5px solid var(--accent-emerald);
   box-shadow: 0 0 20px rgba(74, 222, 128, 0.45);
   padding: 0.3rem 0.85rem;
   border-radius: var(--radius-full);
-  backdrop-filter: blur(10px);
   z-index: 12;
   pointer-events: auto;
 }
@@ -282,9 +290,8 @@
   bottom: 16px;
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(13, 21, 39, 0.9);
+  background: rgba(13, 21, 39, 0.92);
   border: 1px solid var(--border-glow);
-  backdrop-filter: blur(12px);
   padding: 0.65rem 1.25rem;
   border-radius: var(--radius-full);
   font-size: 0.95rem;
@@ -1245,4 +1252,231 @@
   padding: 0.25rem 0.65rem !important;
   border-radius: var(--radius-sm) !important;
   font-weight: 700 !important;
+}
+
+/* Uploaded Video Form Review & Auto-Sync Timeline */
+.hud-video-review-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 0.9rem 1.25rem;
+  margin-top: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+  box-shadow: var(--shadow-sm);
+}
+
+.video-review-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  border-bottom: 1px solid var(--border-color);
+  padding-bottom: 0.5rem;
+}
+
+.video-review-title-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.video-review-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.video-sync-pill {
+  background: rgba(148, 163, 184, 0.14);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+}
+
+.video-sync-pill.active {
+  background: rgba(34, 197, 94, 0.15);
+  color: #4ade80;
+  border-color: rgba(34, 197, 94, 0.45);
+}
+
+[data-theme="light"] .video-sync-pill.active {
+  background: #dcfce7;
+  color: #15803d;
+  border-color: #86efac;
+}
+
+.video-inspection-badge {
+  background: rgba(245, 158, 11, 0.18);
+  color: var(--accent-amber);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  font-size: 0.72rem;
+}
+
+.video-review-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.video-ex-chip {
+  font-size: 0.78rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: var(--radius-full);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+}
+
+.video-ex-chip b {
+  color: var(--accent-cyan);
+}
+
+.video-review-log {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  max-height: 210px;
+  overflow-y: auto;
+  padding-right: 0.2rem;
+}
+
+.video-review-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  padding: 0.5rem 0.7rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  font-size: 0.82rem;
+  line-height: 1.35;
+}
+
+.video-review-item.is-warn {
+  border-left: 3px solid var(--accent-amber);
+  background: rgba(245, 158, 11, 0.08);
+}
+
+.video-review-item.is-info {
+  border-left: 3px solid var(--accent-cyan);
+  background: rgba(56, 189, 248, 0.08);
+}
+
+[data-theme="light"] .video-review-item.is-warn {
+  background: #fffbeb;
+}
+
+[data-theme="light"] .video-review-item.is-info {
+  background: #f0f9ff;
+}
+
+.video-seek-btn {
+  flex-shrink: 0;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent-cyan);
+  border-radius: var(--radius-sm);
+  padding: 0.15rem 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 800;
+  font-family: monospace;
+  cursor: pointer;
+}
+
+.video-seek-btn:hover {
+  background: rgba(56, 189, 248, 0.28);
+}
+
+[data-theme="light"] .video-seek-btn {
+  background: #e0f2fe;
+  color: #0369a1;
+  border-color: #7dd3fc;
+}
+
+.video-review-icon {
+  flex-shrink: 0;
+  font-size: 0.9rem;
+}
+
+.video-review-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+}
+
+.video-review-ex {
+  font-weight: 700;
+  color: var(--text-primary);
+  font-size: 0.78rem;
+}
+
+.video-review-msg {
+  color: var(--text-secondary);
+}
+
+.video-review-empty {
+  font-size: 0.82rem;
+  color: var(--text-muted);
+  padding: 0.45rem 0.2rem;
+}
+
+/* Voice Command 1-1 Guide & Rest Screen Voice Hint */
+.rest-voice-hint {
+  margin-top: 0.55rem;
+  padding: 0.45rem 0.75rem;
+  border-radius: var(--radius-sm);
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px dashed rgba(56, 189, 248, 0.45);
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
+.rest-voice-hint b {
+  color: var(--accent-cyan);
+}
+
+[data-theme="light"] .rest-voice-hint {
+  background: #f0f9ff;
+  border-color: #7dd3fc;
+}
+
+[data-theme="light"] .rest-voice-hint b {
+  color: #0369a1;
+}
+
+.voice-commands-guide {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 0.45rem 0.65rem;
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+}
+
+.voice-commands-guide summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: var(--accent-cyan);
+  user-select: none;
+}
+
+[data-theme="light"] .voice-commands-guide summary {
+  color: #0284c7;
+}
+
+.voice-guide-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-top: 0.45rem;
+  line-height: 1.4;
+}
+
+.voice-guide-row strong {
+  color: var(--text-primary);
 }

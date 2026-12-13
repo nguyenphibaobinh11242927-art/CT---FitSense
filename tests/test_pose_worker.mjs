@@ -252,3 +252,210 @@ test("workout transfers scaled ImageBitmap frames to the worker at 20 FPS", asyn
   await flush();
   assert.equal(frameRequests.length, 2);
 });
+
+test("workout captures 256px bitmaps via OffscreenCanvas without createImageBitmap and honors adaptive cooldown", async () => {
+  const frameRequests = [];
+  const offscreenDims = [];
+  const drawCalls = [];
+  const rafQueue = [];
+  let createImageBitmapCalls = 0;
+  let now = 0;
+
+  const video = {
+    readyState: 2,
+    paused: false,
+    ended: false,
+    currentTime: 0,
+    videoWidth: 720,
+    videoHeight: 1280,
+  };
+
+  class MockOffscreenCanvas {
+    constructor(width, height) {
+      this.width = width;
+      this.height = height;
+      offscreenDims.push([width, height]);
+    }
+    getContext(kind, opts) {
+      if (kind !== "2d") return null;
+      this.ctxOpts = opts;
+      return {
+        imageSmoothingEnabled: true,
+        imageSmoothingQuality: "high",
+        drawImage(src, x, y, w, h) {
+          drawCalls.push([src, x, y, w, h]);
+        },
+      };
+    }
+    transferToImageBitmap() {
+      return { close() {}, viaOffscreen: true };
+    }
+  }
+
+  class PoseWorker {
+    postMessage(message, transfer = []) {
+      if (message.type === "init") {
+        queueMicrotask(() => this.onmessage({data: {type: "ready", delegate: "CPU"}}));
+      } else if (message.type === "frame") {
+        frameRequests.push({ message, bitmap: transfer[0] });
+        transfer[0].close();
+        queueMicrotask(() => this.onmessage({
+          data: {type: "result", id: message.id, landmarks: null, inferMs: 120},
+        }));
+      }
+    }
+    terminate() {}
+  }
+
+  const source = readFileSync(new URL("../frontend/js/views/workout.js", import.meta.url), "utf8")
+    .replace(/import\.meta\.url/g, '"http://localhost/js/views/workout.js"')
+    .replace(/^import .*;\r?$/gm, "")
+    .replace("export const WorkoutView", "const WorkoutView");
+  const view = runInNewContext(source + "\nWorkoutView", {
+    API: {session: {}},
+    Toast: {success() {}, error() {}, info() {}},
+    Worker: PoseWorker,
+    URL,
+    OffscreenCanvas: MockOffscreenCanvas,
+    createImageBitmap: async () => {
+      createImageBitmapCalls++;
+      return { close() {} };
+    },
+    fetch: async () => ({ok: true, arrayBuffer: async () => new ArrayBuffer(16)}),
+    navigator: {userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32", maxTouchPoints: 0},
+    window: {location: {origin: "http://localhost"}},
+    document: {getElementById: () => null},
+    performance: {now: () => now},
+    requestAnimationFrame(callback) { rafQueue.push(callback); return rafQueue.length; },
+    cancelAnimationFrame() {},
+    queueMicrotask,
+    setTimeout,
+    clearTimeout,
+    console,
+  });
+
+  view.videoSourceType = "file";
+  view.videoEl = video;
+  view.canvasEl = {width: 0, height: 0};
+  view.ctx = {drawImage() {}};
+  view.dispatchAngleToFSM = () => true;
+  view.evaluatePosePositioning = () => false;
+  view.resetXGesture = () => {};
+  view.startFrameAnalysisLoop();
+
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const tick = (time) => {
+    now = time;
+    video.currentTime += 1 / 25;
+    rafQueue.shift()();
+  };
+
+  await flush();
+  await flush();
+  tick(100);
+  await flush();
+  await flush();
+
+  assert.equal(createImageBitmapCalls, 0);
+  assert.deepEqual(offscreenDims[0], [144, 256]);
+  assert.equal(drawCalls.length, 1);
+  assert.equal(frameRequests.length, 1);
+  assert.equal(frameRequests[0].bitmap.viaOffscreen, true);
+
+  // inferMs = 120 -> adaptive cooldown = 60ms. At t=151, base 50ms passed but cooldown (51ms < 60ms) blocks.
+  tick(151);
+  await flush();
+  assert.equal(frameRequests.length, 1);
+
+  tick(165);
+  await flush();
+  await flush();
+  assert.equal(frameRequests.length, 2);
+});
+
+test("video frame drop watchdog sends prefer-cpu when GPU inference causes sustained dropped frames", async () => {
+  const sentMessages = [];
+  const rafQueue = [];
+  let now = 0;
+  let quality = { droppedVideoFrames: 0, totalVideoFrames: 0 };
+
+  const video = {
+    readyState: 2,
+    paused: false,
+    ended: false,
+    currentTime: 0,
+    videoWidth: 720,
+    videoHeight: 1280,
+    getVideoPlaybackQuality: () => quality,
+  };
+
+  class PoseWorker {
+    postMessage(message, transfer = []) {
+      sentMessages.push(message);
+      if (message.type === "init") {
+        queueMicrotask(() => this.onmessage({data: {type: "ready", delegate: "GPU"}}));
+      } else if (message.type === "frame") {
+        transfer[0].close();
+        queueMicrotask(() => this.onmessage({
+          data: {type: "result", id: message.id, landmarks: null, delegate: "GPU", inferMs: 18},
+        }));
+      }
+    }
+    terminate() {}
+  }
+
+  const source = readFileSync(new URL("../frontend/js/views/workout.js", import.meta.url), "utf8")
+    .replace(/import\.meta\.url/g, '"http://localhost/js/views/workout.js"')
+    .replace(/^import .*;\r?$/gm, "")
+    .replace("export const WorkoutView", "const WorkoutView");
+  const view = runInNewContext(source + "\nWorkoutView", {
+    API: {session: {}},
+    Toast: {success() {}, error() {}, info() {}},
+    Worker: PoseWorker,
+    URL,
+    OffscreenCanvas: class {},
+    createImageBitmap: async () => ({ close() {} }),
+    fetch: async () => ({ok: true, arrayBuffer: async () => new ArrayBuffer(16)}),
+    navigator: {userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32", maxTouchPoints: 0},
+    window: {location: {origin: "http://localhost"}},
+    document: {getElementById: () => null},
+    performance: {now: () => now},
+    requestAnimationFrame(callback) { rafQueue.push(callback); return rafQueue.length; },
+    cancelAnimationFrame() {},
+    queueMicrotask,
+    setTimeout,
+    clearTimeout,
+    console: {info() {}, warn() {}, error() {}, debug() {}, log() {}},
+  });
+
+  view.videoSourceType = "file";
+  view.videoEl = video;
+  view.canvasEl = {width: 0, height: 0};
+  view.ctx = {drawImage() {}};
+  view.dispatchAngleToFSM = () => true;
+  view.evaluatePosePositioning = () => false;
+  view.resetXGesture = () => {};
+  view.startFrameAnalysisLoop();
+
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const tick = (time) => {
+    now = time;
+    video.currentTime += 1 / 25;
+    rafQueue.shift()();
+  };
+
+  await flush();
+  await flush();
+
+  tick(1050);
+  await flush();
+  quality = { droppedVideoFrames: 5, totalVideoFrames: 25 };
+  tick(2100);
+  await flush();
+  assert.equal(sentMessages.some((m) => m.type === "prefer-cpu"), false);
+
+  quality = { droppedVideoFrames: 10, totalVideoFrames: 50 };
+  tick(3200);
+  await flush();
+  assert.equal(sentMessages.filter((m) => m.type === "prefer-cpu").length, 1);
+});

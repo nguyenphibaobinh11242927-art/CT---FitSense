@@ -1884,6 +1884,39 @@ def test_equipment_realignment_mixed_timed_manual_finish_and_dynamic_weekly_volu
         assert stats["personal_records"]["Squat Thể dục"] == "Chưa ghi nhận"
         assert stats["weekly_volume"][-1]["reps"] == 16
 
+    def test_pushup_session_counts_soft_lockout_and_fast_up_transitions(self):
+        with patch.dict(session.ACTIVE_SESSIONS, {}, clear=True):
+            start = self.client.post("/api/session/start", json={
+                "exercise_id": "push_up", "target_reps": 5, "total_sets": 1,
+            })
+            self.assertEqual(start.status_code, 200)
+            session_id = start.json()["session_id"]
+
+            frame_id = 0
+            # First 3 reps normal curve (150 -> 125 -> 92 -> 120 -> 150), last 2 reps jump straight 92 -> 150
+            sequences = [
+                (150, 125, 92, 120, 150),
+                (150, 125, 92, 120, 150),
+                (150, 125, 92, 120, 150),
+                (150, 92, 150),
+                (150, 92, 150),
+            ]
+            last = None
+            for seq in sequences:
+                for angle in seq:
+                    frame_id += 1
+                    res = self.client.post("/api/session/fsm-rep", json={
+                        "session_id": session_id,
+                        "angle": angle,
+                        "landmark_type": "elbow",
+                        "current_set": 1,
+                        "exercise_index": 0,
+                        "frame_id": frame_id,
+                    })
+                    self.assertEqual(res.status_code, 200, res.text)
+                    last = res.json()
+            self.assertEqual(last["rep_count"], 5)
+
 
 if __name__ == "__main__":
     unittest.main()

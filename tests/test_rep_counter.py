@@ -82,6 +82,26 @@ class TestScrum24Boundaries(unittest.TestCase):
             counter.update(angle)
         self.assertEqual(counter.rep_count, 1)
 
+    def test_fast_direct_up_down_up_transitions(self):
+        counter = RepCounterFSM()
+        for angle in (170, 88, 165):
+            result = counter.update(angle)
+        self.assertEqual(result["rep_count"], 1)
+        self.assertEqual(counter.state, RepCounterFSM.STATE_UP)
+
+    def test_pushup_elbow_thresholds_count_soft_lockout_reps(self):
+        counter = RepCounterFSM(
+            up_thresh=148.0,
+            going_down_thresh=145.5,
+            going_up_thresh=112.0,
+            down_thresh=98.0,
+        )
+        for _ in range(5):
+            for angle in (152, 128, 92, 125, 150):
+                result = counter.update(angle)
+        self.assertEqual(result["rep_count"], 5)
+        self.assertEqual(counter.state, RepCounterFSM.STATE_UP)
+
 
 if __name__ == "__main__":
     unittest.main()

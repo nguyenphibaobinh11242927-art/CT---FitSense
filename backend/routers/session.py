@@ -33,6 +33,26 @@ _FINISHED_SESSION_TTL_SECONDS = 3600.0
 MODEL_PATH = Path(__file__).resolve().parents[2] / "models" / "pose_landmarker_lite.task"
 _CACHED_MODEL_B64 = None
 
+_ELBOW_EXERCISE_RE = re.compile(
+    r"push_?up|dip|pull|row|chin|arm|chest|press|hit_dat|chong_day|tricep|bicep|curl|raise|shoulder_tap",
+    re.IGNORECASE,
+)
+
+
+def _uses_elbow_angle(exercise_id: str | None) -> bool:
+    return bool(_ELBOW_EXERCISE_RE.search(str(exercise_id or "")))
+
+
+def _create_fsm_for_exercise(exercise_id: str | None) -> RepCounterFSM:
+    if _uses_elbow_angle(exercise_id):
+        return RepCounterFSM(
+            up_thresh=148.0,
+            going_down_thresh=145.5,
+            going_up_thresh=112.0,
+            down_thresh=98.0,
+        )
+    return RepCounterFSM()
+
 
 @router.get("/model")
 def get_session_model():
@@ -138,7 +158,7 @@ def start_session(payload: SessionStartRequest, request: Request = None):
         "activity_angle": None,
         "set_reps": {},
         "lock": Lock(),
-        "fsm": RepCounterFSM(),
+        "fsm": _create_fsm_for_exercise(payload.exercise_id),
         "correction": SquatCorrection() if payload.exercise_id == "squat" else None,
     }
     return {
@@ -232,7 +252,7 @@ def _get_active_seconds(session: dict, now: float | None = None) -> float:
 
 
 def _open_set(session: dict) -> None:
-    session["fsm"] = RepCounterFSM()
+    session["fsm"] = _create_fsm_for_exercise(session["exercise_id"])
     session["fsm"].rep_count = session["set_reps"].get(_set_key(session), 0)
     session["correction"] = SquatCorrection() if session["exercise_id"] == "squat" else None
     _reset_tracking(session)
@@ -367,9 +387,9 @@ def _process_frame(session: dict, payload: FSMRepRequest):
         session["activity_angle"] = clamped_angle
         _record_active_signal(session)
     
-    # Calculate depth percentage (180deg = 0% depth; 90deg = 100% depth)
-    depth_pct = max(0.0, min(100.0, (180.0 - clamped_angle) / (180.0 - 90.0) * 100.0))
-    
+    # Calculate depth percentage relative to exercise FSM range
+    depth_pct = max(0.0, min(100.0, (fsm.up_thresh - clamped_angle) / max(1.0, fsm.up_thresh - fsm.down_thresh) * 100.0))
+
     voice_cue = None
     voice_event = None
     if result["rep_incremented"]:
@@ -382,7 +402,11 @@ def _process_frame(session: dict, payload: FSMRepRequest):
     elif result["state"] == "STATE_GOING_DOWN" and clamped_angle > 110:
         voice_cue = "Hạ thấp trọng tâm thêm một chút!"
     elif result["state"] == "STATE_DOWN":
-        voice_cue = "Độ sâu chuẩn! Đẩy người đứng thẳng lên!"
+        voice_cue = (
+            "Độ sâu chuẩn! Đẩy thẳng tay lên!"
+            if _uses_elbow_angle(session["exercise_id"])
+            else "Độ sâu chuẩn! Đẩy người đứng thẳng lên!"
+        )
         
     return {
         "rep_count": fsm.rep_count,

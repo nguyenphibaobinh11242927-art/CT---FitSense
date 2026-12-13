@@ -174,6 +174,22 @@ test("AI needs a visible in-frame joint chain even during the warning delay", ()
   assert.equal(view.measureTrackedAngle(pose, 640, 480, false), null);
 });
 
+test("measureTrackedAngle picks the higher-visibility camera-facing arm for upper-body exercises", () => {
+  const {view} = workoutView();
+  const pose = Array(33).fill(null);
+  // Left arm partially occluded (~110 deg, min visibility 0.62)
+  pose[11] = {x: 0.4, y: 0.3, visibility: 0.65};
+  pose[13] = {x: 0.4, y: 0.5, visibility: 0.62};
+  pose[15] = {x: 0.58, y: 0.43, visibility: 0.64};
+  // Right arm clearly facing camera (~180 deg, min visibility 0.96)
+  pose[12] = {x: 0.6, y: 0.3, visibility: 0.98};
+  pose[14] = {x: 0.6, y: 0.5, visibility: 0.96};
+  pose[16] = {x: 0.6, y: 0.7, visibility: 0.97};
+
+  const picked = view.measureTrackedAngle(pose, 640, 480, true);
+  assert.ok(picked !== null && picked > 175);
+});
+
 test("AI completion preview uses the server total across sets", async () => {
   const {view} = workoutView({sessionApi: {
     summary: async () => ({total_reps: 24}),
@@ -271,4 +287,81 @@ test("HUD blocks speech recognition through browser TTS and releases the mic on 
   assert.equal(blocks.at(-1), "");
   await view.leave();
   assert.equal(blocks.at(-1), "off");
+});
+
+test("Voice command start skips active rest immediately and HUD answers 1-1 hands-free queries", async () => {
+  const intervals = new Map();
+  let timerId = 0;
+  const {view, speech} = workoutView({
+    voices: [{lang: "vi-VN"}],
+    timers: {
+      setInterval(callback) { intervals.set(++timerId, callback); return timerId; },
+      clearInterval(id) { intervals.delete(id); },
+    },
+    sessionApi: {
+      async setPaused() { return {current_set: 1, exercise_index: 0, rep_count: 5}; },
+      async switchExercise() { return {rep_count: 0}; },
+    },
+  });
+  // Simulated hands-free state: Khẩu lệnh ON, HLV Giọng nói OFF
+  view.voiceCoach.enabled = false;
+  view.voiceCommands = {enabled: true, setBlocked() {}, stop() {}};
+  Object.assign(view, {
+    sessionId: "ai-session",
+    isWorkingOut: true,
+    repCount: 5,
+    targetReps: 12,
+    currentSet: 1,
+    totalSets: 3,
+    exerciseId: "squat",
+    exerciseName: "Squat thể dục",
+    exerciseList: [
+      {id: "squat", name: "Squat thể dục", sets: 3, reps: 12, rest_sec: 60, substitute: "Squat chạm ghế", substitute_id: "chair_squat", form_tip: "Giữ lưng thẳng."},
+      {id: "push_up", name: "Hít đất chuẩn", sets: 3, reps: 10, rest_sec: 60},
+    ],
+    updateSetsDisplay() {},
+    renderUpNextListUI() {},
+  });
+
+  // Start rest, adjust +15s / -15s by voice, then say "start" while resting -> skips rest immediately!
+  assert.equal(await view.runWorkoutAction("rest", true), true);
+  assert.equal(view.isResting, true);
+  speech.at(-1)?.onend?.();
+
+  assert.equal(await view.runWorkoutAction("rest_more", true), true);
+  assert.equal(view.restRemainingSec, 75);
+  speech.at(-1)?.onend?.();
+
+  assert.equal(await view.runWorkoutAction("rest_less", true), true);
+  assert.equal(view.restRemainingSec, 60);
+  speech.at(-1)?.onend?.();
+
+  assert.equal(await view.runWorkoutAction("start", true), true);
+  assert.equal(view.isResting, false);
+  assert.equal(intervals.size, 0);
+  speech.at(-1)?.onend?.();
+
+  // Conversational 1-1 queries reply visually + via spoken Vietnamese TTS
+  const statusReply = view.handleVoiceQuery("status");
+  assert.match(statusReply, /5 trên 12 reps/);
+  speech.at(-1)?.onend?.();
+
+  const nextReply = view.handleVoiceQuery("next_info");
+  assert.match(nextReply, /Hít đất chuẩn/);
+  speech.at(-1)?.onend?.();
+
+  const formReply = view.handleVoiceQuery("form_tip");
+  assert.match(formReply, /Giữ lưng thẳng/);
+  speech.at(-1)?.onend?.();
+
+  // prev & swap by voice
+  assert.equal(await view.runWorkoutAction("next", true), true);
+  assert.equal(view.currentExerciseIdx, 1);
+  speech.at(-1)?.onend?.();
+  assert.equal(await view.runWorkoutAction("prev", true), true);
+  assert.equal(view.currentExerciseIdx, 0);
+  speech.at(-1)?.onend?.();
+  assert.equal(await view.runWorkoutAction("swap", true), true);
+  assert.equal(view.exerciseId, "chair_squat");
+  speech.at(-1)?.onend?.();
 });

@@ -12,9 +12,9 @@ let cachedModelBytes = null;
 let resizeCanvas = null;
 let resizeCtx = null;
 
-const WARMUP_FRAMES = 3;
-const BENCHMARK_FRAMES = 6;
-const SLOW_GPU_THRESHOLD_MS = 75;
+const WARMUP_FRAMES = 2;
+const BENCHMARK_FRAMES = 5;
+const SLOW_GPU_THRESHOLD_MS = 28;
 let benchmarkDone = false;
 let warmupFrames = 0;
 let samples = [];
@@ -80,9 +80,13 @@ async function createDetector(useGPU) {
 }
 
 function prepareInferenceInput(bitmap) {
+  if (activeDelegate === "GPU") {
+    // Zero-copy ImageBitmap passthrough for WebGL2 GPU inference.
+    return bitmap;
+  }
   const bw = bitmap.width || 0;
   const bh = bitmap.height || 0;
-  const maxDim = activeDelegate === "GPU" ? 320 : 256;
+  const maxDim = 256;
   if (!bw || !bh || (bw <= maxDim && bh <= maxDim)) {
     return bitmap;
   }
@@ -91,7 +95,7 @@ function prepareInferenceInput(bitmap) {
   const th = Math.max(2, Math.round(bh * scale));
   if (!resizeCanvas || resizeCanvas.width !== tw || resizeCanvas.height !== th) {
     resizeCanvas = new OffscreenCanvas(tw, th);
-    resizeCtx = resizeCanvas.getContext("2d", { alpha: false, desynchronized: true });
+    resizeCtx = resizeCanvas.getContext("2d", { alpha: false, willReadFrequently: true });
     if (resizeCtx) {
       resizeCtx.imageSmoothingEnabled = true;
       resizeCtx.imageSmoothingQuality = "low";
@@ -191,6 +195,20 @@ self.onmessage = async ({ data }) => {
     return;
   }
 
+  if (data?.type === "prefer-cpu") {
+    benchmarkDone = true;
+    if (activeDelegate !== "CPU" && !switchingDelegate && cachedModelBytes) {
+      try {
+        await switchDelegate(false);
+      } catch (cpuErr) {
+        console.warn("Prefer-CPU switch failed:", cpuErr);
+      } finally {
+        cachedModelBytes = null;
+      }
+    }
+    return;
+  }
+
   if (data?.type !== "frame" || !data.bitmap) return;
   if (switchingDelegate) {
     data.bitmap.close();
@@ -244,7 +262,6 @@ self.onmessage = async ({ data }) => {
         if (activeDelegate === "GPU") {
           if (avgMs <= SLOW_GPU_THRESHOLD_MS) {
             benchmarkDone = true;
-            cachedModelBytes = null;
           } else {
             gpuAvgMs = avgMs;
             console.warn(
@@ -259,22 +276,23 @@ self.onmessage = async ({ data }) => {
             }
           }
         } else if (gpuAvgMs !== null) {
-          if (avgMs > gpuAvgMs * 1.1) {
+          if (avgMs > gpuAvgMs * 1.35) {
             console.info(
-              `GPU (${gpuAvgMs.toFixed(1)} ms) outperformed CPU (${avgMs.toFixed(1)} ms); restoring GPU delegate.`
+              `GPU (${gpuAvgMs.toFixed(1)} ms) significantly outperformed CPU (${avgMs.toFixed(1)} ms); restoring GPU delegate.`
             );
             try {
               await switchDelegate(true);
             } catch (gpuErr) {
               console.warn("GPU restore failed; keeping CPU:", gpuErr);
+              cachedModelBytes = null;
             }
           } else {
             console.info(
-              `Using faster CPU delegate (${avgMs.toFixed(1)} ms vs GPU ${gpuAvgMs.toFixed(1)} ms).`
+              `Using CPU delegate (${avgMs.toFixed(1)} ms vs GPU ${gpuAvgMs.toFixed(1)} ms) to avoid video decode contention.`
             );
+            cachedModelBytes = null;
           }
           benchmarkDone = true;
-          cachedModelBytes = null;
         } else {
           benchmarkDone = true;
           cachedModelBytes = null;

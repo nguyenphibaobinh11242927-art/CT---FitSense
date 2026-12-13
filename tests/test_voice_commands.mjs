@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {createVoiceCommands, matchVoiceCommand} from "../frontend/js/voice_commands.mjs";
+import {createVoiceCommands, matchVoiceCommand, matchVoiceQuery} from "../frontend/js/voice_commands.mjs";
 
 test("recognizes natural Vietnamese requests with accents, without accents, and with polite phrasing", () => {
   const phrases = {
@@ -131,4 +131,64 @@ test("whenIdle waits for the active workout recognizer to finish after blocking"
   attempts[0].onend();
   await wait;
   assert.equal(idle, true);
+});
+
+test("recognizes expanded hands-free HUD commands including immediate rest skip and keeps queries separate", () => {
+  const commandPhrases = {
+    start: ["Bắt đầu ngay", "Bắt đầu ngay lập tức", "Tập ngay đi", "Tập luôn", "Vào bài"],
+    skip_rest: ["Vào hiệp ngay", "Bỏ qua nghỉ", "Bỏ qua thời gian nghỉ giữa hiệp", "Hết nghỉ rồi", "Không nghỉ nữa"],
+    rest_more: ["Thêm 15 giây", "Nghỉ thêm 15 giây nữa nha", "Tăng thời gian nghỉ", "Nghỉ thêm chút"],
+    rest_less: ["Giảm 15 giây", "Bớt 15 giây nghỉ đi", "Nghỉ ít lại"],
+    finish_set: ["Hoàn thành hiệp", "Xong hiệp này rồi", "Chốt hiệp"],
+    prev: ["Bài trước", "Quay lại bài tập trước", "Lùi bài"],
+    swap: ["Đổi sang bài thay thế", "Bài dễ hơn", "Chuyển sang bài nhẹ hơn"],
+    camera_on: ["Bật camera", "Mở máy quay giúp mình"],
+    camera_off: ["Tắt camera", "Dừng video"],
+    finish_workout: ["Hoàn thành buổi tập", "Kết thúc buổi tập hôm nay"],
+  };
+  for (const [expected, variants] of Object.entries(commandPhrases)) {
+    for (const phrase of variants) {
+      assert.equal(matchVoiceCommand(phrase), expected, phrase);
+    }
+  }
+
+  const queryPhrases = {
+    next_info: ["Bài tiếp theo là gì?", "Sắp tới tập gì", "Còn mấy bài nữa?"],
+    status: ["Được mấy rep rồi?", "Đang ở hiệp mấy?", "Còn bao nhiêu rep nữa", "Đang tập bài gì?", "Tiến độ thế nào?"],
+    form_tip: ["Tập sao cho đúng?", "Hướng dẫn kỹ thuật", "Cách tập bài này", "Góc quay thế nào?"],
+    help: ["Có những khẩu lệnh nào?", "Mình nói gì được?"],
+  };
+  for (const [expected, variants] of Object.entries(queryPhrases)) {
+    for (const phrase of variants) {
+      assert.equal(matchVoiceCommand(phrase), undefined, `query should not match command: ${phrase}`);
+      assert.equal(matchVoiceQuery(phrase), expected, phrase);
+    }
+  }
+});
+
+test("createVoiceCommands routes final speech queries to onQuery when no command matches", () => {
+  const attempts = [];
+  const commands = [];
+  const queries = [];
+  const transcripts = [];
+  const controller = createVoiceCommands({
+    SpeechRecognition: class {
+      constructor() { attempts.push(this); }
+      start() { this.onstart(); }
+      abort() {}
+    },
+    onCommand: cmd => commands.push(cmd),
+    onQuery: q => queries.push(q),
+    onTranscript: t => transcripts.push(t),
+    onStatus() {},
+    onEnabledChange() {},
+  });
+  controller.toggle();
+  attempts[0].onresult({
+    resultIndex: 0,
+    results: [{ isFinal: true, 0: { transcript: "Được mấy rep rồi?" } }],
+  });
+  assert.deepEqual(commands, []);
+  assert.deepEqual(queries, ["status"]);
+  assert.deepEqual(transcripts, ["Được mấy rep rồi?"]);
 });
