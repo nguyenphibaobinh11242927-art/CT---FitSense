@@ -7,13 +7,13 @@ import { API } from "./api.js?v=3.0.2";
 import { Store } from "./state.js?v=3.0.0";
 import { Toast } from "./components/toast.js?v=3.0.1";
 import { Capybara } from "./components/capybara.js?v=3.0.4";
-import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.4";
-import { SpaceBg } from "./components/space-bg.js?v=3.1.1";
+import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.5";
+import { SpaceBg } from "./components/space-bg.js?v=3.1.2";
 
 import { DashboardView } from "./views/dashboard.js?v=3.0.4";
 import { PlannerView } from "./views/planner.js?v=3.0.12";
 import { LibraryView } from "./views/library.js?v=3.0.8";
-import { WorkoutView } from "./views/workout.js?v=3.0.22";
+import { WorkoutView } from "./views/workout.js?v=3.0.24";
 import { ProgressView } from "./views/progress.js?v=3.0.10";
 import { ProfileView } from "./views/profile.js?v=3.0.7";
 
@@ -395,6 +395,7 @@ class FitSenseApp {
 
     if (this.currentView === "workout" && viewName !== "workout") WorkoutView.leave();
     this.currentView = viewName;
+    SpaceBg.setPaused(viewName === "workout" || Boolean(document.body?.classList?.contains("hud-media-active")));
     if (updateHash && window.location.hash !== `#${viewName}`) {
       history.replaceState(null, "", `#${viewName}`);
     }

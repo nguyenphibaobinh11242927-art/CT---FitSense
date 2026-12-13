@@ -79,18 +79,18 @@ async function createDetector(useGPU) {
   });
 }
 
-function prepareInferenceInput(bitmap) {
+function prepareInferenceInput(source, isVideoFrame = false) {
   if (activeDelegate === "GPU") {
     // Zero-copy ImageBitmap passthrough for WebGL2 GPU inference.
-    return bitmap;
+    if (!isVideoFrame) return source;
   }
-  const bw = bitmap.width || 0;
-  const bh = bitmap.height || 0;
-  const maxDim = 256;
-  if (!bw || !bh || (bw <= maxDim && bh <= maxDim)) {
-    return bitmap;
+  const bw = source.displayWidth || source.codedWidth || source.width || 0;
+  const bh = source.displayHeight || source.codedHeight || source.height || 0;
+  const maxDim = 384;
+  if (!bw || !bh || (!isVideoFrame && bw <= maxDim && bh <= maxDim)) {
+    return source;
   }
-  const scale = maxDim / Math.max(bw, bh);
+  const scale = Math.min(1, maxDim / Math.max(bw, bh));
   const tw = Math.max(2, Math.round(bw * scale));
   const th = Math.max(2, Math.round(bh * scale));
   if (!resizeCanvas || resizeCanvas.width !== tw || resizeCanvas.height !== th) {
@@ -101,8 +101,8 @@ function prepareInferenceInput(bitmap) {
       resizeCtx.imageSmoothingQuality = "low";
     }
   }
-  if (!resizeCtx) return bitmap;
-  resizeCtx.drawImage(bitmap, 0, 0, tw, th);
+  if (!resizeCtx) return source;
+  resizeCtx.drawImage(source, 0, 0, tw, th);
   return resizeCanvas;
 }
 
@@ -154,8 +154,8 @@ self.onmessage = async ({ data }) => {
       samples = [];
       gpuAvgMs = null;
 
-      if (data.forceCPU) {
-        console.info("Using CPU delegate for mobile pose inference.");
+      if (data.forceCPU || data.preferCPU) {
+        console.info(data.forceCPU ? "Using CPU delegate for mobile pose inference." : "Using CPU delegate for smooth video playback.");
         detector = await createDetector(false);
         activeDelegate = "CPU";
         benchmarkDone = true;
@@ -209,9 +209,9 @@ self.onmessage = async ({ data }) => {
     return;
   }
 
-  if (data?.type !== "frame" || !data.bitmap) return;
+  if (data?.type !== "frame" || (!data.bitmap && !data.videoFrame)) return;
   if (switchingDelegate) {
-    data.bitmap.close();
+    (data.videoFrame || data.bitmap).close();
     self.postMessage({
       type: "result",
       id: data.id,
@@ -221,17 +221,32 @@ self.onmessage = async ({ data }) => {
     });
     return;
   }
+  if (data.videoFrame && !detector) {
+    data.videoFrame.close();
+    return;
+  }
   if (!detector) {
     data.bitmap.close();
     return;
   }
+
+  const isVideoFrame = Boolean(data.videoFrame);
+  const frameSource = isVideoFrame ? data.videoFrame : data.bitmap;
+  let closed = false;
+  const closeSource = () => {
+    if (closed) return;
+    closed = true;
+    try { frameSource.close(); } catch {}
+  };
 
   let inferMs = 0;
   try {
     const ts = Math.max(lastTimestamp + 1, Math.floor(data.timestamp || 0));
     lastTimestamp = ts;
     const t0 = performance.now();
-    const input = prepareInferenceInput(data.bitmap);
+    const input = prepareInferenceInput(frameSource, isVideoFrame);
+    // Release VideoFrame immediately once copied to resizeCanvas so hardware decoder surfaces never back up.
+    if (isVideoFrame && input !== frameSource) closeSource();
     const result = detector.detectForVideo(input, ts);
     inferMs = performance.now() - t0;
     self.postMessage({
@@ -249,7 +264,7 @@ self.onmessage = async ({ data }) => {
     });
     return;
   } finally {
-    data.bitmap.close();
+    closeSource();
   }
 
   if (!benchmarkDone && !switchingDelegate) {

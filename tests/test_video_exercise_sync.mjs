@@ -374,12 +374,16 @@ test("createShallowRepTracker flags incomplete Squat and Push-up attempts and sk
     assert.equal(tracker.update({ angle, repCount: count, isTimed: false }), null);
   }
 
-  // Shallow push-up to 112 deg
-  for (const angle of [170, 128, 112, 134]) {
-    assert.equal(tracker.update({ angle, repCount: 1, isTimed: false }), null);
+  // Shallow push-up to 122 deg triggers warn, while deep enough 104 deg does not
+  for (const angle of [146, 128, 122, 130]) {
+    assert.equal(tracker.update({ angle, repCount: 1, isTimed: false, isUpper: true }), null);
   }
-  const shallowPush = tracker.update({ angle: 164, repCount: 1, isTimed: false });
-  assert.deepEqual(shallowPush, { shallow: true, minAngle: 112, targetAngle: 90 });
+  const shallowPush = tracker.update({ angle: 144, repCount: 1, isTimed: false, isUpper: true });
+  assert.deepEqual(shallowPush, { shallow: true, minAngle: 122, targetAngle: 110 });
+
+  for (const angle of [144, 125, 104, 126, 145]) {
+    assert.equal(tracker.update({ angle, repCount: 1, isTimed: false, isUpper: true }), null);
+  }
 
   // Timed exercise (Plank) never logs shallow rep
   for (const angle of [165, 115, 165]) {

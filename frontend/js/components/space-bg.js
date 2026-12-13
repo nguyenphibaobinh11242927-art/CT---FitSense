@@ -67,6 +67,7 @@ export const SpaceBg = {
   dpr: 1,
   rafId: null,
   lastTs: 0,
+  lastDrawTs: 0,
   elapsed: 0,
   reduceMotion: false,
   pausedByView: false,
@@ -139,6 +140,7 @@ export const SpaceBg = {
 
     const onResize = () => this.resize();
     const onPointerMove = (e) => {
+      if (this.pausedByView) return;
       this.pointer.targetX = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
       this.pointer.targetY = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
     };
@@ -203,41 +205,50 @@ export const SpaceBg = {
     if (!this.canvas || !this.ctx) return;
     this.width = Math.max(320, window.innerWidth || 1280);
     this.height = Math.max(320, window.innerHeight || 720);
-    this.dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.dpr = 1;
     this.canvas.width = Math.round(this.width * this.dpr);
     this.canvas.height = Math.round(this.height * this.dpr);
     this.ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    this.drawFrame(this.elapsed);
+    if (!this.pausedByView) this.drawFrame(this.elapsed);
   },
 
   setPaused(paused) {
     this.pausedByView = Boolean(paused);
+    if (this.canvas) {
+      this.canvas.style.visibility = this.pausedByView ? "hidden" : "visible";
+    }
     if (this.pausedByView) {
       this.stopLoop();
-    } else if (!document.hidden && !this.reduceMotion) {
-      this.startLoop();
+    } else if (!document.hidden) {
+      this.drawFrame(this.elapsed);
+      if (!this.reduceMotion) this.startLoop();
     }
   },
 
   startLoop() {
     if (this.rafId !== null || !this.ctx || this.pausedByView) return;
     this.lastTs = performance.now();
+    this.lastDrawTs = 0;
     if (this.reduceMotion) {
       this.drawFrame(this.elapsed);
       return;
     }
+    const FRAME_INTERVAL_MS = 1000 / 24;
     const tick = (now) => {
-      const dt = Math.min(0.05, Math.max(0, (now - this.lastTs) / 1000));
-      this.lastTs = now;
-      this.elapsed += dt;
+      if (this.lastDrawTs === 0 || now - this.lastDrawTs >= FRAME_INTERVAL_MS) {
+        const dt = Math.min(0.08, Math.max(0, (now - this.lastTs) / 1000));
+        this.lastTs = now;
+        this.lastDrawTs = now;
+        this.elapsed += dt;
 
-      for (const st of this.shootingStars) {
-        st.x += st.vx * dt;
-        st.y += st.vy * dt;
-        st.life += dt;
+        for (const st of this.shootingStars) {
+          st.x += st.vx * dt;
+          st.y += st.vy * dt;
+          st.life += dt;
+        }
+
+        this.drawFrame(this.elapsed);
       }
-
-      this.drawFrame(this.elapsed);
       if (!document.hidden && !this.reduceMotion && !this.pausedByView) {
         this.rafId = requestAnimationFrame(tick);
       } else {

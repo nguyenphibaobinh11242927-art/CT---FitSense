@@ -719,11 +719,11 @@ export function createShallowRepTracker(options = {}) {
       return null;
     }
 
-    const effUp = isUpper ? Math.min(upThresh, 148) : upThresh;
-    const effGoingDown = isUpper ? Math.min(goingDownThresh, 138) : goingDownThresh;
-    const effDown = isUpper ? Math.max(downThresh, 98) : downThresh;
-    const effCeiling = isUpper ? Math.min(shallowCeiling, 136) : shallowCeiling;
-    const targetAngle = isUpper ? 98 : 90;
+    const effUp = isUpper ? Math.min(upThresh, 142) : upThresh;
+    const effGoingDown = isUpper ? Math.min(goingDownThresh, 135) : goingDownThresh;
+    const effDown = isUpper ? Math.max(downThresh, 110) : downThresh;
+    const effCeiling = isUpper ? Math.min(shallowCeiling, 132) : shallowCeiling;
+    const targetAngle = isUpper ? 110 : 90;
 
     if (angle >= effUp) {
       const lowest = minAngle;

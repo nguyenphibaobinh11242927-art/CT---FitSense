@@ -365,3 +365,181 @@ test("Voice command start skips active rest immediately and HUD answers 1-1 hand
   assert.equal(view.exerciseId, "chair_squat");
   speech.at(-1)?.onend?.();
 });
+
+test("Voice transcript falls back to 1-1 AI coach for natural questions, toggles voiceCoach, and chimes without English TTS", async () => {
+  const chats = [];
+  let oscCreated = 0;
+  const source = readFileSync(new URL("../frontend/js/views/workout.js", import.meta.url), "utf8")
+    .replace(/import\.meta\.url/g, '"http://localhost/js/views/workout.js"')
+    .replace(/^import .*;\r?$/gm, "").replace("export const WorkoutView", "const WorkoutView");
+  const speech = [];
+  const fakeAudioCtx = {
+    state: "running",
+    currentTime: 0,
+    destination: {},
+    createOscillator() {
+      oscCreated++;
+      return {
+        type: "sine",
+        frequency: {setValueAtTime() {}},
+        connect() {},
+        start() {},
+        stop() {},
+        disconnect() {},
+        set onended(fn) { this._onended = fn; },
+      };
+    },
+    createGain() {
+      return {
+        gain: {setValueAtTime() {}, exponentialRampToValueAtTime() {}},
+        connect() { return this; },
+        disconnect() {},
+      };
+    },
+  };
+  const view = runInNewContext(source + "\nWorkoutView", {
+    API: {
+      session: {},
+      capybara: {
+        chat: async (msg) => {
+          chats.push(msg);
+          return {reply: "**Giữ gối** thẳng hàng với mũi chân và hít sâu trước khi xuống!"};
+        },
+      },
+    },
+    Toast: {success() {}, error() {}, info() {}},
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    structuredClone,
+    document: {getElementById: () => null},
+    window: {
+      AudioContext: class { constructor() { return fakeAudioCtx; } },
+      speechSynthesis: {
+        getVoices: () => [{lang: "en-US", default: true}],
+        cancel() {},
+        speak(u) { speech.push(u); },
+      },
+    },
+    SpeechSynthesisUtterance: class { constructor(text) { this.text = text; } },
+  });
+
+  let coachEnabled = false;
+  view.voiceCoach = {
+    enabled: false,
+    supported: true,
+    toggle() { coachEnabled = !coachEnabled; this.enabled = coachEnabled; },
+    stop() {},
+  };
+  view.voiceCommands = {enabled: true, setBlocked() {}, stop() {}};
+  view.exerciseName = "Squat thể dục";
+  view.currentSet = 2;
+  view.totalSets = 3;
+  view.repCount = 4;
+  view.targetReps = 12;
+
+  assert.equal(await view.runWorkoutAction("voice_on", true), true);
+  assert.equal(coachEnabled, true);
+  assert.equal(await view.runWorkoutAction("voice_off", true), true);
+  assert.equal(coachEnabled, false);
+
+  // Conversational question asks AI coach, cleans reply, never falls back to en-US TTS, plays chime instead
+  const reply = await view.askHudVoiceCoach("Mình hơi mỏi gối thì chỉnh tư thế sao?");
+  assert.equal(chats.length, 1);
+  assert.match(chats[0], /Squat thể dục, hiệp 2\/3, 4\/12 reps/);
+  assert.equal(reply, "Giữ gối thẳng hàng với mũi chân và hít sâu trước khi xuống!");
+  assert.equal(speech.length, 0);
+  assert.ok(oscCreated >= 2);
+});
+
+test("SPA caps rep count at targetReps, prevents rep 6, and completes set on resume after pause", async () => {
+  const sendCalls = [];
+  const restCalls = [];
+  const {view} = workoutView({
+    sendAngle: async (...args) => {
+      sendCalls.push(args);
+      return {rep_count: 5, rep_incremented: true, set_target_reached: true, angle: 150, state: "STATE_UP", depth_pct: 0};
+    },
+    sessionApi: {
+      setPaused: async () => ({current_set: 1, exercise_index: 0, rep_count: 5}),
+    },
+  });
+  Object.assign(view, {
+    isWorkingOut: true,
+    sessionId: "cap-sess",
+    exerciseId: "push_up",
+    exerciseName: "Hít đất chuẩn",
+    targetReps: 5,
+    currentSet: 1,
+    totalSets: 3,
+    repCount: 4,
+    updateHUDDisplay() {},
+    updateSetsDisplay() {},
+    renderUpNextListUI() {},
+    renderManualBulkList() {},
+    startRestTimer(sec, info) {
+      this.isResting = true;
+      restCalls.push({sec, info});
+    },
+  });
+
+  assert.equal(view.dispatchAngleToFSM(150, 100, "elbow"), true);
+  await view.poseRequest;
+  assert.equal(view.repCount, 5);
+  assert.equal(view.setCompletionPending, true);
+
+  // Attempt to dispatch a 6th rep while pending -> strictly blocked
+  assert.equal(view.dispatchAngleToFSM(95, 200, "elbow"), false);
+  assert.equal(sendCalls.length, 1);
+
+  // User pauses during the 500ms settle window -> resuming completes set immediately instead of allowing rep 6
+  await view.pauseWorkout();
+  clearTimeout(view.setCompletionTimer);
+  view.setCompletionTimer = null;
+  await view.startWorkout();
+  clearInterval(view.sessionTimerInterval);
+  view.sessionTimerInterval = null;
+  assert.equal(restCalls.length, 1);
+  assert.equal(view.currentSet, 2);
+  assert.equal(view.setCompletionPending, false);
+});
+
+test("measureTrackedAngle rejects upright standing posture for floor push-ups while accepting horizontal push-ups and wall push-ups", () => {
+  const {view} = workoutView();
+
+  // Upright standing person waving / bending arm in front of camera
+  const standingPose = Array(33).fill(null);
+  standingPose[11] = {x: 0.45, y: 0.22, visibility: 0.95, presence: 0.95};
+  standingPose[12] = {x: 0.55, y: 0.22, visibility: 0.95, presence: 0.95};
+  standingPose[13] = {x: 0.43, y: 0.34, visibility: 0.95, presence: 0.95};
+  standingPose[14] = {x: 0.57, y: 0.34, visibility: 0.95, presence: 0.95};
+  standingPose[15] = {x: 0.46, y: 0.24, visibility: 0.95, presence: 0.95};
+  standingPose[16] = {x: 0.58, y: 0.25, visibility: 0.95, presence: 0.95};
+  standingPose[23] = {x: 0.46, y: 0.52, visibility: 0.95, presence: 0.95};
+  standingPose[24] = {x: 0.54, y: 0.52, visibility: 0.95, presence: 0.95};
+  standingPose[25] = {x: 0.46, y: 0.72, visibility: 0.95, presence: 0.95};
+  standingPose[26] = {x: 0.54, y: 0.72, visibility: 0.95, presence: 0.95};
+  standingPose[27] = {x: 0.46, y: 0.90, visibility: 0.95, presence: 0.95};
+  standingPose[28] = {x: 0.54, y: 0.90, visibility: 0.95, presence: 0.95};
+
+  assert.equal(view.measureTrackedAngle(standingPose, 640, 480, true, "push_up"), null);
+  assert.equal(view.postureGateBlocked, true);
+
+  // Wall push-up IS upright -> still tracks elbow angle
+  const wallAngle = view.measureTrackedAngle(standingPose, 640, 480, true, "wall_push_up");
+  assert.ok(Number.isFinite(wallAngle));
+  assert.equal(view.postureGateBlocked, false);
+
+  // Horizontal push-up pose -> tracks elbow angle cleanly
+  const pushupPose = Array(33).fill(null);
+  pushupPose[11] = {x: 0.62, y: 0.58, visibility: 0.95, presence: 0.95};
+  pushupPose[13] = {x: 0.66, y: 0.68, visibility: 0.95, presence: 0.95};
+  pushupPose[15] = {x: 0.62, y: 0.78, visibility: 0.95, presence: 0.95};
+  pushupPose[23] = {x: 0.36, y: 0.56, visibility: 0.95, presence: 0.95};
+  pushupPose[27] = {x: 0.14, y: 0.64, visibility: 0.95, presence: 0.95};
+
+  const pushAngle = view.measureTrackedAngle(pushupPose, 640, 480, true, "push_up");
+  assert.ok(Number.isFinite(pushAngle) && pushAngle < 140);
+  assert.equal(view.postureGateBlocked, false);
+});

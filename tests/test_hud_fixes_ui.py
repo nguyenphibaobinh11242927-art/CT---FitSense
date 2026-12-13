@@ -47,7 +47,7 @@ class TestHudFixesUI(unittest.TestCase):
         with open(self.workout_js_path, "r", encoding="utf-8") as f:
             js = f.read()
 
-        self.assertIn("../workers/pose_landmarker.worker.js?v=3.0.7", js)
+        self.assertIn("../workers/pose_landmarker.worker.js?v=3.0.9", js)
         self.assertIn('{ type: "module", name: "fitsense-pose-landmarker" }', js)
         self.assertIn('if (this.videoSourceType !== "none")', js)
 
@@ -108,12 +108,19 @@ class TestHudFixesUI(unittest.TestCase):
         with open(self.app_js_path, "r", encoding="utf-8") as f:
             app_js = f.read()
 
-        self.assertIn("/css/workout.css?v=3.0.7", html)
-        self.assertIn("/js/app.js?v=3.1.18", html)
-        self.assertIn("./views/workout.js?v=3.0.22", app_js)
+        self.assertIn("/css/style.css?v=3.1.6", html)
+        self.assertIn("/css/workout.css?v=3.0.8", html)
+        self.assertIn("/js/app.js?v=3.1.20", html)
+        self.assertIn("./views/workout.js?v=3.0.24", app_js)
+        self.assertIn("./components/capybara_chat.js?v=3.0.5", app_js)
         self.assertIn("./views/library.js?v=3.0.8", app_js)
         self.assertIn("./views/progress.js?v=3.0.10", app_js)
-        self.assertIn("./components/space-bg.js?v=3.1.1", app_js)
+        self.assertIn("./components/space-bg.js?v=3.1.2", app_js)
+
+        style_css = open(os.path.join(self.base_dir, "frontend", "css", "style.css"), "r", encoding="utf-8").read()
+        self.assertIn("body.hud-media-active #space-bg-canvas", style_css)
+        self.assertIn("isFloorPushupExercise(", open(self.workout_js_path, "r", encoding="utf-8").read())
+        self.assertIn("setCompletionPending", open(self.workout_js_path, "r", encoding="utf-8").read())
 
     def test_pose_worker_optimizations_and_space_bg_pause(self):
         with open(self.worker_js_path, "r", encoding="utf-8") as f:
@@ -146,12 +153,18 @@ class TestHudFixesUI(unittest.TestCase):
         self.assertIn("getVideoPlaybackQuality", workout_js)
         self.assertIn("prefer-cpu", workout_js)
         self.assertNotIn("ctx.drawImage(v, 0, 0, w, h)", workout_js)
-        self.assertIn("video_exercise_sync.mjs?v=3.0.2", workout_js)
+        self.assertIn("video_exercise_sync.mjs?v=3.0.3", workout_js)
         self.assertIn('id="hud-video-review"', workout_js)
         self.assertIn("handleAutoExerciseSync", workout_js)
         self.assertIn("videoReviewInspectionMode", workout_js)
-        self.assertIn("../voice_commands.mjs?v=3.0.3", workout_js)
+        self.assertIn("../voice_commands.mjs?v=3.0.4", workout_js)
         self.assertIn('id="voice-commands-guide"', workout_js)
+        self.assertIn('id="hud-voice-bar"', workout_js)
+        self.assertIn('id="btn-rest-voice-toggle"', workout_js)
+        self.assertIn("handleVoiceTranscript(", workout_js)
+        self.assertIn("askHudVoiceCoach(", workout_js)
+        self.assertIn("new VideoFrame(", workout_js)
+        self.assertIn("hud-media-active", workout_js)
         self.assertIn('class="rest-voice-hint"', workout_js)
         self.assertIn("handleVoiceQuery(", workout_js)
         self.assertIn('case "skip_rest":', workout_js)

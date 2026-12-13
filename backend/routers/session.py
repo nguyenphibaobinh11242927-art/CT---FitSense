@@ -46,10 +46,10 @@ def _uses_elbow_angle(exercise_id: str | None) -> bool:
 def _create_fsm_for_exercise(exercise_id: str | None) -> RepCounterFSM:
     if _uses_elbow_angle(exercise_id):
         return RepCounterFSM(
-            up_thresh=148.0,
-            going_down_thresh=145.5,
-            going_up_thresh=112.0,
-            down_thresh=98.0,
+            up_thresh=142.0,
+            going_down_thresh=135.0,
+            going_up_thresh=118.0,
+            down_thresh=110.0,
         )
     return RepCounterFSM()
 
@@ -374,6 +374,21 @@ def _process_frame(session: dict, payload: FSMRepRequest):
     
     # Clamp angle to [0, 180]
     clamped_angle = max(0.0, min(180.0, float(angle)))
+    target_reps = int(session.get("target_reps") or 0)
+    if target_reps > 0 and fsm.rep_count >= target_reps:
+        session["status"] = "active"
+        return {
+            "rep_count": fsm.rep_count,
+            "state": RepCounterFSM.STATE_UP,
+            "rep_incremented": False,
+            "set_target_reached": True,
+            "angle": clamped_angle,
+            "depth_pct": 0.0,
+            "cue": None,
+            "voice_event": None,
+            "status": session["status"],
+        }
+
     result = fsm.update(clamped_angle)
     shallow = correction is not None and correction.update(clamped_angle, fsm)
     session["status"] = "paused" if fsm.state == fsm.WAITING_FOR_UP else "active"
@@ -412,6 +427,7 @@ def _process_frame(session: dict, payload: FSMRepRequest):
         "rep_count": fsm.rep_count,
         "state": result["state"],
         "rep_incremented": result["rep_incremented"],
+        "set_target_reached": target_reps > 0 and fsm.rep_count >= target_reps,
         "angle": clamped_angle,
         "depth_pct": round(depth_pct, 1),
         "cue": voice_cue,

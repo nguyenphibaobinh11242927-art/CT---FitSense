@@ -65,6 +65,7 @@ export const CapybaraChat = {
   _voiceLocks: new Set(),
   _micStartPending: false,
   _speechLockPending: false,
+  _speechLockTimer: null,
   _speechRequest: 0,
   audioCtx: null,
   isOpen: false,
@@ -260,6 +261,10 @@ export const CapybaraChat = {
     this.muteBtn?.addEventListener("click", () => {
       const muted = this.voiceAssistant?.toggleMute();
       if (muted) {
+        if (this._speechLockTimer) {
+          clearTimeout(this._speechLockTimer);
+          this._speechLockTimer = null;
+        }
         this._speechRequest += 1;
         this._speechLockPending = false;
         void this._setVoiceLock("speech", false);
@@ -321,6 +326,10 @@ export const CapybaraChat = {
       },
       onSpeakingChange: (speaking) => {
         if (speaking || !this._speechLockPending) return;
+        if (this._speechLockTimer) {
+          clearTimeout(this._speechLockTimer);
+          this._speechLockTimer = null;
+        }
         this._speechLockPending = false;
         void this._setVoiceLock("speech", false);
       },
@@ -353,6 +362,10 @@ export const CapybaraChat = {
 
   stopVoice() {
     this.voiceCapture = null;
+    if (this._speechLockTimer) {
+      clearTimeout(this._speechLockTimer);
+      this._speechLockTimer = null;
+    }
     this._speechRequest += 1;
     this._speechLockPending = false;
     if (this.voiceAssistant?.listening) this.voiceAssistant.cancelListening();
@@ -401,6 +414,10 @@ export const CapybaraChat = {
   async speakReply(text) {
     if (!this.voiceAssistant || this.voiceAssistant.muted) return;
     const request = ++this._speechRequest;
+    if (this._speechLockTimer) {
+      clearTimeout(this._speechLockTimer);
+      this._speechLockTimer = null;
+    }
     this._speechLockPending = true;
     try {
       await this._setVoiceLock("speech", true);
@@ -418,7 +435,17 @@ export const CapybaraChat = {
     if (!this.voiceAssistant.speak(text)) {
       this._speechLockPending = false;
       await this._setVoiceLock("speech", false);
+      return;
     }
+    const maxSpeechMs = Math.min(14000, Math.max(4000, String(text || "").length * 120));
+    this._speechLockTimer = setTimeout(() => {
+      this._speechLockTimer = null;
+      if (request === this._speechRequest && this._speechLockPending) {
+        this._speechLockPending = false;
+        void this._setVoiceLock("speech", false);
+      }
+    }, maxSpeechMs);
+    this._speechLockTimer?.unref?.();
   },
 
   open() {

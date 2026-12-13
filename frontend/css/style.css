@@ -214,6 +214,26 @@ input, select, textarea {
   box-shadow: 0 4px 20px rgba(56, 189, 248, 0.08);
 }
 
+/* Suspend global blur filters & decorative animations while HUD video/camera is running to preserve smooth playback */
+body.hud-media-active #space-bg-canvas {
+  display: none !important;
+}
+
+body.hud-media-active .app-header,
+body.hud-media-active .capy-speech-bubble,
+body.hud-media-active .toast,
+body.hud-media-active .hud-rest-overlay,
+body.hud-media-active .camera-guide-item {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+body.hud-media-active .tb-item,
+body.hud-media-active .capy-speech-bubble,
+body.hud-media-active .capy-avatar-wrap {
+  animation-play-state: paused !important;
+}
+
 /* Toolbar Floating Fitness Micro-Icons */
 .toolbar-fitness-decorations {
   position: absolute;

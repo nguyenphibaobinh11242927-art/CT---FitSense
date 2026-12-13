@@ -1480,3 +1480,106 @@
 .voice-guide-row strong {
   color: var(--text-primary);
 }
+
+/* Prominent 1-1 Hands-Free Voice Control & Live Transcript Bar */
+.hud-voice-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 0.55rem 0.9rem;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.hud-voice-bar.is-active {
+  border-color: rgba(74, 222, 128, 0.55);
+  box-shadow: 0 0 14px rgba(74, 222, 128, 0.16);
+}
+
+.hud-voice-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-weight: 800;
+  border-radius: var(--radius-full);
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent-cyan);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  padding: 0.35rem 0.85rem;
+  cursor: pointer;
+}
+
+.hud-voice-quick-btn.is-active {
+  background: rgba(34, 197, 94, 0.2);
+  color: #4ade80;
+  border-color: rgba(74, 222, 128, 0.6);
+}
+
+.hud-voice-live-area {
+  flex: 1 1 260px;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.hud-voice-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-muted);
+  opacity: 0.55;
+}
+
+.hud-voice-bar.is-active .hud-voice-dot {
+  background: #4ade80;
+  opacity: 1;
+  box-shadow: 0 0 8px rgba(74, 222, 128, 0.75);
+}
+
+.hud-voice-live-text {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.rest-voice-hint-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.rest-voice-toggle-btn {
+  flex-shrink: 0;
+  border-color: rgba(56, 189, 248, 0.55);
+  color: var(--accent-cyan);
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.rest-voice-toggle-btn.is-active {
+  border-color: rgba(74, 222, 128, 0.65);
+  color: #4ade80;
+  background: rgba(34, 197, 94, 0.18);
+}
+
+[data-theme="light"] .hud-voice-quick-btn {
+  background: #e0f2fe;
+  color: #0369a1;
+  border-color: #7dd3fc;
+}
+
+[data-theme="light"] .hud-voice-quick-btn.is-active,
+[data-theme="light"] .rest-voice-toggle-btn.is-active {
+  background: #dcfce7;
+  color: #15803d;
+  border-color: #86efac;
+}

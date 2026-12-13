@@ -1352,7 +1352,7 @@ def test_frontend_modules_use_single_api_module_specifier():
     expected_versions = {
         "api.js": "api.js?v=3.0.2",
         "capybara.js": "capybara.js?v=3.0.4",
-        "capybara_chat.js": "capybara_chat.js?v=3.0.4",
+        "capybara_chat.js": "capybara_chat.js?v=3.0.5",
         "toast.js": "toast.js?v=3.0.1",
     }
     import_re = re.compile(r"""(?:from\s+|import\()\s*["']([^"']*(?:api|capybara|capybara_chat|toast)\.js[^"']*)["']""")
@@ -1893,13 +1893,13 @@ def test_equipment_realignment_mixed_timed_manual_finish_and_dynamic_weekly_volu
             session_id = start.json()["session_id"]
 
             frame_id = 0
-            # First 3 reps normal curve (150 -> 125 -> 92 -> 120 -> 150), last 2 reps jump straight 92 -> 150
+            # First 3 reps realistic 2D curve (144 -> 125 -> 105 -> 120 -> 144), last 2 reps fast bounce 105 -> 144
             sequences = [
-                (150, 125, 92, 120, 150),
-                (150, 125, 92, 120, 150),
-                (150, 125, 92, 120, 150),
-                (150, 92, 150),
-                (150, 92, 150),
+                (144, 125, 105, 120, 144),
+                (144, 125, 105, 120, 144),
+                (144, 125, 105, 120, 144),
+                (144, 105, 144),
+                (144, 105, 144),
             ]
             last = None
             for seq in sequences:
@@ -1916,6 +1916,24 @@ def test_equipment_realignment_mixed_timed_manual_finish_and_dynamic_weekly_volu
                     self.assertEqual(res.status_code, 200, res.text)
                     last = res.json()
             self.assertEqual(last["rep_count"], 5)
+            self.assertTrue(last["set_target_reached"])
+
+            # A 6th push-up cycle after target_reps=5 is reached must never increment to 6
+            for angle in (144, 120, 92, 125, 148):
+                frame_id += 1
+                extra = self.client.post("/api/session/fsm-rep", json={
+                    "session_id": session_id,
+                    "angle": angle,
+                    "landmark_type": "elbow",
+                    "current_set": 1,
+                    "exercise_index": 0,
+                    "frame_id": frame_id,
+                })
+                self.assertEqual(extra.status_code, 200, extra.text)
+                body = extra.json()
+                self.assertEqual(body["rep_count"], 5)
+                self.assertFalse(body["rep_incremented"])
+                self.assertTrue(body["set_target_reached"])
 
 
 if __name__ == "__main__":

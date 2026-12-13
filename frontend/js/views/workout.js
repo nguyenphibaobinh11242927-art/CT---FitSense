@@ -7,8 +7,8 @@ import { API } from "../api.js?v=3.0.2";
 import { Toast } from "../components/toast.js?v=3.0.1";
 import { createVoiceCoach } from "/assets/webcam/voice_coach.mjs?v=voice-feedback-3";
 import { createCameraPositionMonitor, POSITION_MESSAGES } from "../camera_position.mjs?v=3.0.1";
-import { createVoiceCommands, VOICE_COMMAND_GUIDE } from "../voice_commands.mjs?v=3.0.3";
-import { createVideoExerciseSync, createShallowRepTracker, formatVideoTime } from "../video_exercise_sync.mjs?v=3.0.2";
+import { createVoiceCommands, VOICE_COMMAND_GUIDE } from "../voice_commands.mjs?v=3.0.4";
+import { createVideoExerciseSync, createShallowRepTracker, formatVideoTime } from "../video_exercise_sync.mjs?v=3.0.3";
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -32,6 +32,48 @@ function usesElbowAngle(exerciseId) {
   return /push_?up|dip|pull|row|chin|arm|chest|press|hit_dat|chong_day|tricep|bicep|curl|raise|shoulder_tap/.test(
     (exerciseId || "").toLowerCase()
   );
+}
+
+function isFloorPushupExercise(exerciseId) {
+  const id = (exerciseId || "").toLowerCase().trim();
+  if (!id || /wall_?push|incline_?push|tuong|diem_tua|dip|curl|row|raise|pull/.test(id)) {
+    return false;
+  }
+  return /(?:^|_)(?:standard_)?push_?up$|knee_push_?up|diamond_push_?up|hit_dat|chong_day/.test(id);
+}
+
+function isUprightStandingPose(pose, width = 640, height = 480) {
+  if (!Array.isArray(pose) || pose.length < 25) return false;
+  const pt = (idx) => {
+    const p = pose[idx];
+    if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) return null;
+    if ((p.visibility ?? 1) < 0.45 || (p.presence ?? 1) < 0.45) return null;
+    if (p.x < 0 || p.x > 1 || p.y < 0 || p.y > 1) return null;
+    return { x: p.x * width, y: p.y * height };
+  };
+  const ls = pt(11);
+  const rs = pt(12);
+  const lh = pt(23);
+  const rh = pt(24);
+  const shoulder = ls && rs ? { x: (ls.x + rs.x) / 2, y: (ls.y + rs.y) / 2 } : (ls || rs);
+  const hip = lh && rh ? { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 } : (lh || rh);
+  if (!shoulder || !hip || hip.y <= shoulder.y) return false;
+
+  const torsoDx = Math.abs(shoulder.x - hip.x);
+  const torsoDy = hip.y - shoulder.y;
+  const torsoAngleDeg = Math.atan2(torsoDy, Math.max(1e-3, torsoDx)) * (180 / Math.PI);
+  const torsoHeightRatio = torsoDy / Math.max(1, height);
+  if (torsoAngleDeg <= 52 || torsoHeightRatio <= 0.13) return false;
+
+  const legCandidates = [pt(27), pt(28), pt(25), pt(26)].filter(Boolean);
+  if (legCandidates.length > 0) {
+    const lowest = legCandidates.reduce((best, cur) => (cur.y > best.y ? cur : best), legCandidates[0]);
+    const bodyDx = Math.abs(shoulder.x - lowest.x);
+    const bodyDy = lowest.y - shoulder.y;
+    const bodyAngleDeg = Math.atan2(bodyDy, Math.max(1e-3, bodyDx)) * (180 / Math.PI);
+    if (bodyDy <= 0 || bodyAngleDeg <= 48) return false;
+  }
+  return true;
 }
 
 // MediaPipe Pose Connections (33 standard landmark bones)
@@ -156,9 +198,9 @@ async function loadModelBuffer() {
   return null;
 }
 
-async function createWorkerDetector(modelBytes) {
+async function createWorkerDetector(modelBytes, { preferCPU = Boolean(WorkoutView?._preferCpuDetector) } = {}) {
   const worker = new Worker(
-    new URL("../workers/pose_landmarker.worker.js?v=3.0.7", import.meta.url),
+    new URL("../workers/pose_landmarker.worker.js?v=3.0.9", import.meta.url),
     { type: "module", name: "fitsense-pose-landmarker" }
   );
   const modelBuffer = modelBytes.slice().buffer;
@@ -179,6 +221,7 @@ async function createWorkerDetector(modelBytes) {
       delegate: null,
       pending: false,
       latestResult: null,
+      onResult: null,
       nextFrameId: 0,
       lastInferMs: 0,
       lastResultAt: 0,
@@ -230,6 +273,7 @@ async function createWorkerDetector(modelBytes) {
             id: data.id,
             landmarks: data.landmarks,
           };
+          detector.onResult?.(detector.latestResult);
         }
       } else if (data?.type === "frame-error") {
         void detector.fallback(new Error(data.message || "Pose worker inference failed."));
@@ -248,7 +292,7 @@ async function createWorkerDetector(modelBytes) {
     };
 
     try {
-      worker.postMessage({ type: "init", modelBuffer, wasmUrl, forceCPU }, [modelBuffer]);
+      worker.postMessage({ type: "init", modelBuffer, wasmUrl, forceCPU, preferCPU }, [modelBuffer]);
     } catch (error) {
       settled = true;
       clearTimeout(initTimer);
@@ -333,6 +377,10 @@ export const WorkoutView = {
   isResting: false,
   restTimerInterval: null,
   setCompletionTimer: null,
+  setCompletionPending: false,
+  _videoPausedByRest: false,
+  postureGateBlocked: false,
+  _lastMeasuredSide: null,
   restSoundPlayed: { 3: false, 2: false, 1: false, 0: false },
   audioCtx: null,
   onRestFinishCallback: null,
@@ -345,12 +393,16 @@ export const WorkoutView = {
   isCameraRunning: false,
   videoSourceType: "none", // 'none' | 'camera' | 'file'
   videoFileName: "",
+  _preferCpuDetector: false,
   voiceCoach: null,
   voiceCommands: null,
   capyVoiceLocked: false,
   _voiceLockListenerBound: false,
   voiceCommandStatus: "Bật micro để ra lệnh rảnh tay hoặc hỏi tiến độ, kỹ thuật trực tiếp.",
   voiceCommandFeedback: "",
+  voiceLastTranscript: "",
+  _hudVoiceChatPending: false,
+  _voicesListenerBound: false,
   hudActionPending: false,
   activeRestBeeps: 0,
   statusSpeech: null,
@@ -438,14 +490,48 @@ export const WorkoutView = {
       osc.stop(ctx.currentTime + duration);
       if (ctx.state === "running") {
         this.activeRestBeeps++;
-        osc.onended = () => {
-          this.activeRestBeeps--;
+        let ended = false;
+        const finish = () => {
+          if (ended) return;
+          ended = true;
+          this.activeRestBeeps = Math.max(0, this.activeRestBeeps - 1);
           this.syncVoiceCommandBlock();
         };
+        osc.onended = finish;
+        const guard = setTimeout(finish, Math.ceil((duration + 0.35) * 1000));
+        guard?.unref?.();
         this.syncVoiceCommandBlock();
       }
     } catch (e) {
       console.debug("Audio beep error:", e);
+    }
+  },
+
+  playVoiceAckTone(kind = "ok") {
+    try {
+      const ctx = this.getAudioContext();
+      if (!ctx) return false;
+      const notes = kind === "miss" ? [440, 340] : [660, 880];
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const startAt = ctx.currentTime + idx * 0.085;
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(freq, startAt);
+        gain.gain.setValueAtTime(0.001, startAt);
+        gain.gain.exponentialRampToValueAtTime(0.14, startAt + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.001, startAt + 0.09);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.onended = () => {
+          try { osc.disconnect(); gain.disconnect(); } catch {}
+        };
+        osc.start(startAt);
+        osc.stop(startAt + 0.1);
+      });
+      return true;
+    } catch {
+      return false;
     }
   },
 
@@ -477,6 +563,7 @@ export const WorkoutView = {
         SpeechRecognition: window.SpeechRecognition ?? window.webkitSpeechRecognition,
         onCommand: action => { void this.runWorkoutAction(action, true); },
         onQuery: query => { this.handleVoiceQuery(query); },
+        onTranscript: (text, meta) => { this.handleVoiceTranscript(text, meta); },
         onStatus: text => {
           this.voiceCommandStatus = text;
           this.updateVoiceCommandUI();
@@ -484,6 +571,17 @@ export const WorkoutView = {
         onEnabledChange: () => this.updateVoiceCommandUI(),
       });
       window.addEventListener("pagehide", () => this.voiceCommands.stop());
+    }
+    if (typeof window !== "undefined" && window.speechSynthesis) {
+      try {
+        window.speechSynthesis.getVoices?.();
+        if (!this._voicesListenerBound && typeof window.speechSynthesis.addEventListener === "function") {
+          this._voicesListenerBound = true;
+          window.speechSynthesis.addEventListener("voiceschanged", () => {
+            window.speechSynthesis?.getVoices?.();
+          });
+        }
+      } catch {}
     }
     if (!this._voiceLockListenerBound) {
       document.addEventListener("capy:voice-assistant-lock", (event) => {
@@ -575,6 +673,16 @@ export const WorkoutView = {
             <div class="hud-metric-box"><span class="label">Góc đo</span><span class="val" id="hud-angle-val">175°</span></div>
           </div>
         </div>
+        <div class="hud-voice-bar" id="hud-voice-bar">
+          <button type="button" class="btn btn-sm hud-voice-quick-btn" id="btn-hud-voice-quick" aria-pressed="false">🎙️ Bật Khẩu lệnh 1-1</button>
+          <div class="hud-voice-live-area">
+            <span class="hud-voice-dot" id="hud-voice-dot" aria-hidden="true"></span>
+            <span class="hud-voice-live-text" id="hud-voice-live-text" role="status" aria-live="polite">
+              Bấm để điều khiển rảnh tay &amp; hỏi đáp 1-1 (VD: “Bắt đầu”, “Vào hiệp ngay”, “Nghỉ hiệp”, “Được mấy rep rồi?”)
+            </span>
+          </div>
+          <button type="button" class="btn btn-outline btn-xs" id="btn-hud-voice-guide-jump">📖 Khẩu lệnh</button>
+        </div>
         <div class="hud-viewport-grid">
           <div class="hud-main-column" style="display: flex; flex-direction: column; width: 100%;">
             <p id="camera-position-warning" role="status" hidden style="color:var(--accent-amber); padding:0.75rem 1rem;"></p>
@@ -641,7 +749,12 @@ export const WorkoutView = {
             <button class="btn btn-outline btn-sm rest-adj-btn" id="btn-rest-plus-15" title="Nghỉ thêm 15 giây">+15s</button>
           </div>
           <div class="rest-actions-row"><button class="btn btn-emerald btn-skip-rest" id="btn-skip-rest-now">⏭️ Vào hiệp ngay</button></div>
-          <div class="rest-voice-hint">🎙️ Rảnh tay: Nói <b>“Bắt đầu”</b> / <b>“Vào hiệp ngay”</b> để tập luôn, hoặc <b>“Thêm 15 giây”</b> / <b>“Bài tiếp theo”</b></div>
+          <div class="rest-voice-hint">
+            <div class="rest-voice-hint-row">
+              <span>🎙️ Rảnh tay: Nói <b>“Bắt đầu”</b> / <b>“Vào hiệp ngay”</b> để tập luôn, hoặc <b>“Thêm 15 giây”</b> / <b>“Bài tiếp theo”</b></span>
+              <button type="button" class="btn btn-xs btn-outline rest-voice-toggle-btn" id="btn-rest-voice-toggle">🎙️ Bật Khẩu lệnh</button>
+            </div>
+          </div>
           <div class="rest-tip-note">💧 <b>Mẹo phục hồi:</b> Hít sâu bằng mũi, thở chậm bằng miệng, uống từng ngụm nước nhỏ.</div>
         </div>
       </div>
@@ -815,13 +928,29 @@ export const WorkoutView = {
       this.voiceCoach.toggle();
     });
     this.updateVoiceCommandUI();
-    container.querySelector("#btn-toggle-voice-commands")?.addEventListener("click", () => {
+    const handleVoiceCommandToggle = () => {
+      if (!this.voiceCommands) return;
       this.voiceCommandFeedback = "";
+      this.voiceLastTranscript = "";
       this.syncVoiceCommandBlock();
       this.voiceCommands.toggle();
       if (this.voiceCommands.enabled) {
-        // Unlock the rest chime during a user gesture, before the first spoken command.
-        try { this.getAudioContext(); } catch (e) { console.debug("Audio setup error:", e); }
+        // Unlock WebAudio during a user gesture, before the first spoken confirmation or chime.
+        try {
+          this.getAudioContext();
+          this.playVoiceAckTone("ok");
+        } catch (e) { console.debug("Audio setup error:", e); }
+      }
+      this.updateVoiceCommandUI();
+    };
+    container.querySelector("#btn-toggle-voice-commands")?.addEventListener("click", handleVoiceCommandToggle);
+    container.querySelector("#btn-hud-voice-quick")?.addEventListener("click", handleVoiceCommandToggle);
+    container.querySelector("#btn-rest-voice-toggle")?.addEventListener("click", handleVoiceCommandToggle);
+    container.querySelector("#btn-hud-voice-guide-jump")?.addEventListener("click", () => {
+      const guide = document.getElementById("voice-commands-guide");
+      if (guide) {
+        guide.open = true;
+        guide.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
       }
     });
 
@@ -1151,6 +1280,8 @@ export const WorkoutView = {
     this.sessionClosed = false;
     this.isWorkingOut = false;
     this.isResting = false;
+    this.setCompletionPending = false;
+    this.postureGateBlocked = false;
     this.repCount = 0;
     this.sessionStartTime = 0;
     this.activeDurationMs = 0;
@@ -1207,6 +1338,10 @@ export const WorkoutView = {
     this.currentSet = 1;
     this.totalSets = 3;
     this.isResting = false;
+    this.setCompletionPending = false;
+    this._videoPausedByRest = false;
+    this.postureGateBlocked = false;
+    this._lastMeasuredSide = null;
     this.videoSourceType = "none";
 
     // Initialize exercise list
@@ -1336,6 +1471,7 @@ export const WorkoutView = {
       this.repCount = 0;
       this.frameId = 0;
       this.isResting = false;
+      this.setCompletionPending = false;
       this.onRestFinishCallback = null;
       this.sessionStartTime = 0;
       this.activeDurationMs = 0;
@@ -1633,6 +1769,10 @@ export const WorkoutView = {
   startRestTimer(seconds = null, nextInfo = "", onFinishCallback = null, resumeExisting = false) {
     this.isResting = true;
     this.syncActiveTimer();
+    if (this.videoSourceType === "file" && this.videoEl && !this.videoEl.paused && !this.videoEl.ended) {
+      this.videoEl.pause();
+      this._videoPausedByRest = true;
+    }
     if (!resumeExisting) {
       if (this.sessionId && typeof API.session?.recordActivity === "function") {
         if (this.workoutMode === "manual") {
@@ -1755,6 +1895,12 @@ export const WorkoutView = {
     if (overlay) {
       overlay.style.display = "none";
     }
+    if (this._videoPausedByRest) {
+      this._videoPausedByRest = false;
+      if (this.videoSourceType === "file" && this.videoEl && this.videoEl.paused && !this.videoEl.ended && this.isWorkingOut) {
+        this.videoEl.play?.().catch?.(() => {});
+      }
+    }
 
     const manualRestBtn = document.getElementById("btn-manual-trigger-rest");
     if (manualRestBtn) {
@@ -1814,6 +1960,7 @@ export const WorkoutView = {
       this.stopVoice();
       const finishedSet = this.currentSet;
       this.currentSet++;
+      this.setCompletionPending = false;
       this.repCount = this.workoutMode === "manual" ? this.manualSetReps.get(this.manualSetKey()) ?? 0 : 0;
       this.updateSetsDisplay();
       this.renderUpNextListUI();
@@ -1866,6 +2013,9 @@ export const WorkoutView = {
     if (overlay) overlay.style.display = "none";
 
     this.currentExerciseIdx = targetIdx;
+    this.setCompletionPending = false;
+    this.postureGateBlocked = false;
+    this._lastMeasuredSide = null;
     this.onRestFinishCallback = null;
     this.exerciseId = exerciseId;
     this.exerciseName = exerciseName;
@@ -1943,6 +2093,24 @@ export const WorkoutView = {
     return true;
   },
 
+  getVideoReviewChipsHtml() {
+    return this.videoExerciseReps instanceof Map && this.videoExerciseReps.size > 0
+      ? [...this.videoExerciseReps.values()]
+          .map((item) => `<span class="video-ex-chip">${escapeHtml(item.name)}: <b>${item.reps}/${item.target}</b> reps</span>`)
+          .join("")
+      : `<span class="video-ex-chip">${escapeHtml(this.exerciseName)}: <b>${this.repCount || 0}/${this.targetReps || 12}</b> reps</span>`;
+  },
+
+  updateVideoReviewChips() {
+    if (typeof document === "undefined" || this.videoSourceType !== "file") return;
+    const chipsEl = document.getElementById("video-review-chips");
+    if (!chipsEl) {
+      this.renderVideoReviewPanel();
+      return;
+    }
+    chipsEl.innerHTML = this.getVideoReviewChipsHtml();
+  },
+
   renderVideoReviewPanel(ended = false) {
     if (typeof document === "undefined") return;
     const panel = document.getElementById("hud-video-review");
@@ -1961,11 +2129,7 @@ export const WorkoutView = {
     const durStr = Number.isFinite(v?.duration) && v.duration > 0 ? ` / ${formatSec(v.duration)}` : "";
     const playLabel = !v || v.paused || v.ended || ended ? "▶️ Phát" : "⏸️ Tạm dừng";
     const syncLabel = this.videoAutoSyncEnabled ? "🤖 Tự chuyển bài: Bật" : "⏸️ Tự chuyển bài: Tắt";
-    const chipsHtml = this.videoExerciseReps instanceof Map && this.videoExerciseReps.size > 0
-      ? [...this.videoExerciseReps.values()]
-          .map((item) => `<span class="video-ex-chip">${escapeHtml(item.name)}: <b>${item.reps}/${item.target}</b> reps</span>`)
-          .join("")
-      : `<span class="video-ex-chip">${escapeHtml(this.exerciseName)}: <b>${this.repCount || 0}/${this.targetReps || 12}</b> reps</span>`;
+    const chipsHtml = this.getVideoReviewChipsHtml();
 
     const events = Array.isArray(this.videoReviewEvents) ? this.videoReviewEvents : [];
     const listHtml = events.length > 0
@@ -2005,7 +2169,7 @@ export const WorkoutView = {
           <button type="button" class="btn btn-xs video-sync-pill ${this.videoAutoSyncEnabled ? "active" : ""}" id="btn-toggle-auto-sync">${syncLabel}</button>
         </div>
       </div>
-      <div class="video-review-chips">${chipsHtml}</div>
+      <div class="video-review-chips" id="video-review-chips">${chipsHtml}</div>
       <div class="video-review-log" id="video-review-log">${listHtml}</div>
     `;
   },
@@ -2337,6 +2501,10 @@ export const WorkoutView = {
     if (this.isResting && this.restTimerInterval === null) {
       this.startRestTimer(null, "", null, true);
     }
+    if (this.workoutMode === "ai" && !this.isResting &&
+        (this.setCompletionPending || (this.targetReps > 0 && this.repCount >= this.targetReps))) {
+      this.completeCurrentSet();
+    }
     const btn = document.getElementById("btn-toggle-workout");
     if (btn) {
       btn.innerHTML = "⏸️ Tạm dừng tập";
@@ -2425,6 +2593,7 @@ export const WorkoutView = {
       this.videoSourceType = "camera";
       this.isCameraRunning = true;
       globalThis.__FitSenseSpaceBg?.setPaused?.(true);
+      if (typeof document !== "undefined") document.body?.classList?.add("hud-media-active");
 
       // Mirror video & canvas overlay for webcam mode
       if (this.canvasEl) this.canvasEl.style.transform = "scaleX(-1)";
@@ -2497,11 +2666,12 @@ export const WorkoutView = {
     });
     this.renderVideoReviewPanel();
     globalThis.__FitSenseSpaceBg?.setPaused?.(true);
+    if (typeof document !== "undefined") document.body?.classList?.add("hud-media-active");
 
     // Do NOT mirror uploaded video file
     if (this.videoEl) {
       this.videoEl.style.display = "block";
-      this.videoEl.style.transform = "scaleX(1)";
+      this.videoEl.style.transform = "";
       this.videoEl.classList.remove("mirrored");
     }
     if (this.canvasEl) this.canvasEl.style.transform = "scaleX(1)";
@@ -2586,7 +2756,14 @@ export const WorkoutView = {
       }
     }
 
-    const detector = await getPoseDetector();
+    this._preferCpuDetector = true;
+    let detector = null;
+    try {
+      detector = await getPoseDetector();
+    } finally {
+      this._preferCpuDetector = false;
+    }
+    if (detector?.delegate === "GPU") detector.preferCPU?.();
     if (this.activeVideoUrl !== videoUrl || this.videoSourceType !== "file") return;
     if (!detector) {
       Toast.error("Không khởi tạo được AI Pose để phân tích video.");
@@ -2656,7 +2833,15 @@ export const WorkoutView = {
     }
 
     cancelAnimationFrame(this.animationLoopId);
-    globalThis.__FitSenseSpaceBg?.setPaused?.(false);
+    const isWorkoutActive = typeof document !== "undefined" && document.getElementById("view-workout")?.classList?.contains("active");
+    if (!isWorkoutActive) {
+      globalThis.__FitSenseSpaceBg?.setPaused?.(false);
+    }
+    if (typeof document !== "undefined") document.body?.classList?.remove("hud-media-active");
+    this.setCompletionPending = false;
+    this._videoPausedByRest = false;
+    this.postureGateBlocked = false;
+    this._lastMeasuredSide = null;
     this.videoSourceType = "none";
     this.resetVideoReviewState();
     this.isCameraRunning = false;
@@ -2745,10 +2930,12 @@ export const WorkoutView = {
     let lastDroppedFrames = null;
     let lastTotalFrames = null;
     let gpuDropStrikes = 0;
+    let fileDropBackoffMs = 0;
+    let cleanDropSeconds = 0;
 
-    const captureInferenceBitmap = (videoEl, sourceWidth, sourceHeight, fallbackW, fallbackH, fallbackScale) => {
+    const captureInferenceFrame = (videoEl, sourceWidth, sourceHeight, fallbackW, fallbackH, fallbackScale) => {
       if (typeof OffscreenCanvas === "function") {
-        const inferScale = Math.min(1, 256 / Math.max(sourceWidth, sourceHeight));
+        const inferScale = Math.min(1, 384 / Math.max(sourceWidth, sourceHeight));
         const iw = Math.max(2, Math.round(sourceWidth * inferScale));
         const ih = Math.max(2, Math.round(sourceHeight * inferScale));
         try {
@@ -2769,36 +2956,31 @@ export const WorkoutView = {
           }
           if (captureCanvas && captureCtx) {
             captureCtx.drawImage(videoEl, 0, 0, iw, ih);
-            return Promise.resolve(captureCanvas.transferToImageBitmap());
+            return Promise.resolve({ bitmap: captureCanvas.transferToImageBitmap() });
           }
         } catch {
           captureCanvas = null;
           captureCtx = null;
         }
       }
+      if (typeof VideoFrame === "function") {
+        try {
+          return Promise.resolve({ videoFrame: new VideoFrame(videoEl) });
+        } catch {
+          // Fallback to createImageBitmap if frame isn't readable as VideoFrame yet.
+        }
+      }
       const bitmapOptions = fallbackScale < 1
         ? { resizeWidth: fallbackW, resizeHeight: fallbackH, resizeQuality: "medium" }
         : undefined;
-      return bitmapOptions
+      return (bitmapOptions
         ? createImageBitmap(videoEl, bitmapOptions).catch(() => createImageBitmap(videoEl))
-        : createImageBitmap(videoEl);
+        : createImageBitmap(videoEl)).then((bitmap) => ({ bitmap }));
     };
     const activeVideo = this.videoEl;
     const usesVideoFrameCallback = typeof activeVideo?.requestVideoFrameCallback === "function";
     if (usesVideoFrameCallback && activeVideo.readyState >= 2 && !activeVideo.paused && !activeVideo.ended) {
       hasNewVideoFrame = true;
-    }
-    if (usesVideoFrameCallback) {
-      const onVideoFrame = () => {
-        if (this.videoSourceType === "none" || this.videoEl !== activeVideo || this._videoFrameLoopGen !== videoLoopGen) {
-          return;
-        }
-        hasNewVideoFrame = true;
-        this.frameCount++;
-        lastVideoFrameAt = performance.now();
-        this.videoFrameCallbackId = activeVideo.requestVideoFrameCallback(onVideoFrame);
-      };
-      this.videoFrameCallbackId = activeVideo.requestVideoFrameCallback(onVideoFrame);
     }
     const fpsBadge = document.getElementById("tech-fps-badge");
     const cameraModeButton = document.getElementById("btn-mode-camera");
@@ -2816,7 +2998,13 @@ export const WorkoutView = {
 
     const initializePoseDetector = () => {
       this.poseInitTimer = null;
-      getPoseDetector().catch((error) => {
+      getPoseDetector().then((det) => {
+        if (det && usesVideoFrameCallback && this._videoFrameLoopGen === videoLoopGen) {
+          det.onResult = () => {
+            if (this._videoFrameLoopGen === videoLoopGen) step(true);
+          };
+        }
+      }).catch((error) => {
         console.error("PoseLandmarker initialization failed:", error);
         const status = document.getElementById("tech-ai-status");
         if (status) status.textContent = "Không khởi tạo được AI Pose. Hãy tải lại trang hoặc kiểm tra trình duyệt.";
@@ -2828,11 +3016,13 @@ export const WorkoutView = {
       initializePoseDetector();
     }
 
+    let lastSentAngle = null;
     const sendTrackedAngle = (angle, now, landmarkType, forceInterrupt = false) => {
       if (angle === null) {
         if ((forceInterrupt || now - lastValidAngleAt >= 350) && !trackingLossSent) {
           pendingTrackingLoss = true;
           pendingAngle = null;
+          lastSentAngle = null;
         }
       } else {
         lastValidAngleAt = now;
@@ -2851,16 +3041,24 @@ export const WorkoutView = {
           pendingTrackingLoss = false;
           trackingLossSent = true;
           pendingAngle = null;
+          lastSentAngle = null;
           lastDispatchTime = now;
         }
-      } else if (pendingAngle !== null && now - lastDispatchTime >= DISPATCH_INTERVAL_MS &&
-                 this.dispatchAngleToFSM(pendingAngle, now, landmarkType)) {
-        lastDispatchTime = now;
-        pendingAngle = null;
+      } else if (pendingAngle !== null && now - lastDispatchTime >= DISPATCH_INTERVAL_MS) {
+        const shouldSend = lastSentAngle === null ||
+          Math.abs(pendingAngle - lastSentAngle) >= 3.0 ||
+          pendingAngle <= 118 ||
+          pendingAngle >= 140 ||
+          (now - lastDispatchTime) >= 250;
+        if (shouldSend && this.dispatchAngleToFSM(pendingAngle, now, landmarkType)) {
+          lastSentAngle = pendingAngle;
+          lastDispatchTime = now;
+          pendingAngle = null;
+        }
       }
     };
 
-    const step = () => {
+    const step = (fromWorkerResult = false) => {
       if (this.videoSourceType === "none" || !this.videoEl || !this.canvasEl || !this.ctx) return;
 
       const v = this.videoEl;
@@ -2869,7 +3067,7 @@ export const WorkoutView = {
       const now = performance.now();
       if (v.readyState < 2 || v.paused || v.ended) {
         if (v.ended || now - lastVideoFrameAt >= 250) sendTrackedAngle(null, now, "knee", true);
-        this.animationLoopId = requestAnimationFrame(step);
+        if (!usesVideoFrameCallback) this.animationLoopId = requestAnimationFrame(step);
         return;
       }
 
@@ -2893,46 +3091,52 @@ export const WorkoutView = {
         canvasResized = true;
       }
 
-      // Inference is capped at 20 FPS on desktop (gentler ~12.5 FPS base for uploaded video) and 15 FPS on mobile.
       const detector = poseDetectorInstance;
       let poseResult = null;
       let hasPoseResult = false;
       if (detector?.kind === "worker") {
+        if (usesVideoFrameCallback && !detector.onResult) {
+          detector.onResult = () => {
+            if (this._videoFrameLoopGen === videoLoopGen) step(true);
+          };
+        }
         const result = detector.latestResult;
         if (result && result.id > lastProcessedResultId) {
           lastProcessedResultId = result.id;
           poseResult = result.landmarks;
           hasPoseResult = true;
         }
-        const effectiveIntervalMs = (this.videoSourceType === "file" && usesVideoFrameCallback)
-          ? Math.max(INFERENCE_INTERVAL_MS, 80)
+        const isFileVfc = this.videoSourceType === "file" && usesVideoFrameCallback;
+        const effectiveIntervalMs = isFileVfc
+          ? Math.max(INFERENCE_INTERVAL_MS, 125 + fileDropBackoffMs)
           : INFERENCE_INTERVAL_MS;
         const adaptiveCooldownMs = detector.lastInferMs > 0
-          ? Math.min(90, Math.max(16, Math.round(detector.lastInferMs * 0.5)))
+          ? (isFileVfc
+              ? Math.min(180, Math.max(30, Math.round(detector.lastInferMs * 1.1)))
+              : Math.min(90, Math.max(16, Math.round(detector.lastInferMs * 0.5))))
           : 0;
-        if (hasNewVideoFrame && !detector.failed && !detector.pending &&
+        if (!fromWorkerResult && hasNewVideoFrame && !detector.failed && !detector.pending &&
             now - lastInferenceAt >= effectiveIntervalMs &&
             (adaptiveCooldownMs === 0 || now - (detector.lastResultAt || 0) >= adaptiveCooldownMs)) {
           hasNewVideoFrame = false;
           detector.pending = true;
           lastInferenceAt = now;
           const id = ++detector.nextFrameId;
-          const bitmapPromise = captureInferenceBitmap(v, sourceWidth, sourceHeight, w, h, scale);
-          bitmapPromise.then((bitmap) => {
-            if (poseDetectorInstance !== detector || detector.failed) {
-              bitmap.close();
+          const framePromise = captureInferenceFrame(v, sourceWidth, sourceHeight, w, h, scale);
+          framePromise.then((payload) => {
+            const transferable = payload?.videoFrame || payload?.bitmap;
+            if (!transferable || poseDetectorInstance !== detector || detector.failed) {
+              transferable?.close?.();
               detector.pending = false;
               return;
             }
             try {
-              detector.worker.postMessage({
-                type: "frame",
-                id,
-                timestamp: now,
-                bitmap,
-              }, [bitmap]);
+              const message = payload.videoFrame
+                ? { type: "frame", id, timestamp: now, videoFrame: payload.videoFrame }
+                : { type: "frame", id, timestamp: now, bitmap: payload.bitmap };
+              detector.worker.postMessage(message, [transferable]);
             } catch (error) {
-              bitmap.close();
+              transferable?.close?.();
               void detector.fallback(error);
             }
           }).catch((error) => {
@@ -2956,7 +3160,7 @@ export const WorkoutView = {
               if (!np) return null;
               const cp = cachedPoints[idx];
               if (!cp) return np;
-              return { x: 0.75 * np.x + 0.25 * cp.x, y: 0.75 * np.y + 0.25 * cp.y };
+              return { x: 0.85 * np.x + 0.15 * cp.x, y: 0.85 * np.y + 0.15 * cp.y };
             });
           } else {
             cachedPoints = newPoints;
@@ -3100,7 +3304,9 @@ export const WorkoutView = {
             this.checkXGesture(points, now, ui);
 
             // Draw joint angle text overlay right on active joint
-            const activeJoint = isUpper ? (points[13] || points[14]) : (points[25] || points[26]);
+            const activeJoint = isUpper
+              ? (this._lastMeasuredSide === "right" ? (points[14] || points[13]) : (points[13] || points[14]))
+              : (this._lastMeasuredSide === "right" ? (points[26] || points[25]) : (points[25] || points[26]));
             if (activeJoint && detectedAngle !== null && isPositionValid) {
               ctx.save();
               // If canvas is mirrored, flip text context so angle reads naturally
@@ -3134,48 +3340,82 @@ export const WorkoutView = {
         }
       }
 
-      const fpsElapsed = now - this.lastFpsTime;
-      if (fpsElapsed >= 1000) {
-        if (this.videoSourceType === "file" && typeof v.getVideoPlaybackQuality === "function") {
-          const quality = v.getVideoPlaybackQuality();
-          const curDropped = quality?.droppedVideoFrames || 0;
-          const curTotal = quality?.totalVideoFrames || 0;
-          if (lastDroppedFrames !== null && poseDetectorInstance?.delegate === "GPU") {
-            const droppedDelta = Math.max(0, curDropped - lastDroppedFrames);
-            const totalDelta = Math.max(0, curTotal - lastTotalFrames);
-            if (droppedDelta >= 3 || (totalDelta >= 10 && droppedDelta / totalDelta >= 0.12)) {
-              gpuDropStrikes++;
-              if (gpuDropStrikes >= 2) {
-                poseDetectorInstance.preferCPU?.();
-                console.info(
-                  `Video frame drops detected on GPU (${droppedDelta}/${totalDelta}); switching pose inference to CPU.`
-                );
+      if (!fromWorkerResult) {
+        const fpsElapsed = now - this.lastFpsTime;
+        if (fpsElapsed >= 1000) {
+          if (this.videoSourceType === "file" && typeof v.getVideoPlaybackQuality === "function") {
+            const quality = v.getVideoPlaybackQuality();
+            const curDropped = quality?.droppedVideoFrames || 0;
+            const curTotal = quality?.totalVideoFrames || 0;
+            if (lastDroppedFrames !== null) {
+              const droppedDelta = Math.max(0, curDropped - lastDroppedFrames);
+              const totalDelta = Math.max(0, curTotal - lastTotalFrames);
+              if (poseDetectorInstance?.delegate === "GPU") {
+                if (droppedDelta >= 3 || (totalDelta >= 10 && droppedDelta / totalDelta >= 0.12)) {
+                  gpuDropStrikes++;
+                  if (gpuDropStrikes >= 2) {
+                    poseDetectorInstance.preferCPU?.();
+                    console.info(
+                      `Video frame drops detected on GPU (${droppedDelta}/${totalDelta}); switching pose inference to CPU.`
+                    );
+                  }
+                } else {
+                  gpuDropStrikes = Math.max(0, gpuDropStrikes - 1);
+                }
+              } else if (droppedDelta >= 2 || (totalDelta >= 10 && droppedDelta / totalDelta >= 0.08)) {
+                fileDropBackoffMs = Math.min(120, fileDropBackoffMs + 40);
+                cleanDropSeconds = 0;
+              } else if (droppedDelta === 0) {
+                cleanDropSeconds++;
+                if (cleanDropSeconds >= 2 && fileDropBackoffMs > 0) {
+                  fileDropBackoffMs = Math.max(0, fileDropBackoffMs - 15);
+                }
               }
-            } else {
-              gpuDropStrikes = Math.max(0, gpuDropStrikes - 1);
             }
+            lastDroppedFrames = curDropped;
+            lastTotalFrames = curTotal;
           }
-          lastDroppedFrames = curDropped;
-          lastTotalFrames = curTotal;
+          const videoFps = (this.frameCount * 1000 / fpsElapsed).toFixed(1);
+          const inferenceFps = (inferenceFrameCount * 1000 / fpsElapsed).toFixed(1);
+          const delegateTag = poseDetectorInstance?.delegate ? ` (${poseDetectorInstance.delegate})` : "";
+          setTextIfChanged(fpsBadge, `Video: ${videoFps} FPS · AI: ${inferenceFps} FPS${delegateTag}`);
+          this.frameCount = 0;
+          inferenceFrameCount = 0;
+          this.lastFpsTime = now;
         }
-        const videoFps = (this.frameCount * 1000 / fpsElapsed).toFixed(1);
-        const inferenceFps = (inferenceFrameCount * 1000 / fpsElapsed).toFixed(1);
-        const delegateTag = poseDetectorInstance?.delegate ? ` (${poseDetectorInstance.delegate})` : "";
-        setTextIfChanged(fpsBadge, `Video: ${videoFps} FPS · AI: ${inferenceFps} FPS${delegateTag}`);
-        this.frameCount = 0;
-        inferenceFrameCount = 0;
-        this.lastFpsTime = now;
       }
 
-      this.animationLoopId = requestAnimationFrame(step);
+      if (!usesVideoFrameCallback && !fromWorkerResult) {
+        this.animationLoopId = requestAnimationFrame(step);
+      }
     };
 
-    this.animationLoopId = requestAnimationFrame(step);
+    if (usesVideoFrameCallback) {
+      const onVideoFrame = () => {
+        if (this.videoSourceType === "none" || this.videoEl !== activeVideo || this._videoFrameLoopGen !== videoLoopGen) {
+          return;
+        }
+        hasNewVideoFrame = true;
+        this.frameCount++;
+        lastVideoFrameAt = performance.now();
+        this.videoFrameCallbackId = activeVideo.requestVideoFrameCallback(onVideoFrame);
+        step(false);
+      };
+      this.videoFrameCallbackId = activeVideo.requestVideoFrameCallback(onVideoFrame);
+    } else {
+      this.animationLoopId = requestAnimationFrame(step);
+    }
   },
 
-  measureTrackedAngle(pose, width, height, isUpper) {
+  measureTrackedAngle(pose, width, height, isUpper, exerciseId = this.exerciseId) {
+    this.postureGateBlocked = false;
+    this._lastMeasuredSide = null;
+    if (isUpper && isFloorPushupExercise(exerciseId) && isUprightStandingPose(pose, width, height)) {
+      this.postureGateBlocked = true;
+      return null;
+    }
     const chains = isUpper ? [[11, 13, 15], [12, 14, 16]] : [[23, 25, 27], [24, 26, 28]];
-    const minVis = isUpper ? 0.5 : 0.6;
+    const minVis = isUpper ? 0.42 : 0.6;
     const trackedPoint = index => {
       const point = pose[index];
       if (!point || (point.visibility ?? 0) < minVis || (point.presence ?? 1) < minVis ||
@@ -3188,17 +3428,22 @@ export const WorkoutView = {
     };
     let bestAngle = null;
     let bestScore = -1;
-    for (const chain of chains) {
+    let bestSide = -1;
+    chains.forEach((chain, sideIdx) => {
       const pts = chain.map(trackedPoint);
       const angle = angleAt(...pts);
-      if (!Number.isFinite(angle)) continue;
+      if (!Number.isFinite(angle)) return;
       const minChainVis = Math.min(pts[0].vis, pts[1].vis, pts[2].vis);
       const avgChainVis = (pts[0].vis + pts[1].vis + pts[2].vis) / 3;
       const score = minChainVis + 0.1 * avgChainVis;
       if (score > bestScore) {
         bestScore = score;
         bestAngle = angle;
+        bestSide = sideIdx;
       }
+    });
+    if (bestSide !== -1) {
+      this._lastMeasuredSide = bestSide === 0 ? "left" : "right";
     }
     return bestAngle;
   },
@@ -3233,7 +3478,7 @@ export const WorkoutView = {
         }
       } else {
         // Bài tập thân trên (Push-up, Dip, Tay):
-        if (hasValidArmChain) {
+        if (hasValidArmChain || this.postureGateBlocked) {
           detectedWarning = null;
         } else {
           const hasUpper = Boolean(points[11] || points[12]);
@@ -3340,9 +3585,13 @@ export const WorkoutView = {
       // Normal state: CÁC KHỚP ĐÃ ĐỦ VÀ CHUẨN XÁC -> KHÔI PHỤC GIAO DIỆN BÌNH THƯỜNG
       setStyleIfChanged(statusEl, "color", "var(--accent-cyan)");
       const activeAngle = (detectedAngle !== undefined && detectedAngle !== null) ? detectedAngle : null;
-      setTextIfChanged(statusEl, activeAngle !== null
-        ? `🎯 Đã nhận diện toàn thân · Góc đo rep (${isUpper ? 'Khuỷu tay' : 'Khớp gối'}): ${Math.round(activeAngle)}°`
-        : "🎯 Đã nhận diện toàn thân · Sẵn sàng vào bài tập");
+      if (isUpper && this.postureGateBlocked) {
+        setTextIfChanged(statusEl, "💡 Vào tư thế chống đẩy ngang sàn để AI bắt đầu đếm rep.");
+      } else {
+        setTextIfChanged(statusEl, activeAngle !== null
+          ? `🎯 Đã nhận diện toàn thân · Góc đo rep (${isUpper ? 'Khuỷu tay' : 'Khớp gối'}): ${Math.round(activeAngle)}°`
+          : "🎯 Đã nhận diện toàn thân · Sẵn sàng vào bài tập");
+      }
       if (banner && banner.classList.contains("warn")) {
         setClassNameIfChanged(banner, "hud-coach-banner");
         setTextIfChanged(banner, "🎯 Chuẩn bị sẵn sàng: Đứng thẳng trước camera để bắt đầu");
@@ -3450,14 +3699,16 @@ export const WorkoutView = {
 
   dispatchAngleToFSM(angle, capturedAt, landmarkType = "knee", trackingInterrupted = false) {
     if (this.workoutMode !== "ai" || !this.isWorkingOut || this.isResting || !this.sessionId ||
-        this.poseRequest || this.setCompletionTimer) return false;
+        this.poseRequest || this.setCompletionTimer || this.setCompletionPending ||
+        (this.targetReps > 0 && this.repCount >= this.targetReps)) return false;
     const sessionId = this.sessionId, epoch = this.poseEpoch, currentSet = this.currentSet;
     const request = API.session.sendAngle(
       sessionId, angle, landmarkType, trackingInterrupted, currentSet, this.currentExerciseIdx, ++this.frameId,
     ).then(data => {
       if (sessionId !== this.sessionId || epoch !== this.poseEpoch || currentSet !== this.currentSet ||
-          !this.isWorkingOut || this.isResting) return;
-      this.repCount = data.rep_count;
+          !this.isWorkingOut || this.isResting || this.setCompletionPending) return;
+      const cappedCount = this.targetReps > 0 ? Math.min(this.targetReps, data.rep_count) : data.rep_count;
+      this.repCount = cappedCount;
       this.updateHUDDisplay(data.angle, data.state, data.depth_pct, data.cue);
       const trackingLost = data.status === "paused" || data.tracking_lost === true;
       if (trackingLost && !this.poseTrackingLost) this.stopVoice();
@@ -3485,7 +3736,7 @@ export const WorkoutView = {
             reps: this.repCount,
             target: this.targetReps,
           });
-          this.renderVideoReviewPanel();
+          this.updateVideoReviewChips();
         } else if (data.voice_event?.kind === "shallow_squat") {
           this.recordVideoReviewEvent({
             kind: "shallow_rep",
@@ -3497,7 +3748,9 @@ export const WorkoutView = {
           });
         }
       }
-      if (data.rep_incremented) this.onRepCounted();
+      if (data.rep_incremented || (data.set_target_reached && this.targetReps > 0 && this.repCount >= this.targetReps)) {
+        this.onRepCounted();
+      }
     }).catch(() => {}).finally(() => {
       if (this.poseRequest === request) this.poseRequest = null;
     });
@@ -3509,6 +3762,7 @@ export const WorkoutView = {
     if (this.poseSwitchRequest) return false;
     clearTimeout(this.setCompletionTimer);
     this.setCompletionTimer = null;
+    this.setCompletionPending = false;
     const sessionId = this.sessionId, epoch = ++this.poseEpoch;
     this.stopVoice();
     if (!sessionId) return true;
@@ -3580,47 +3834,45 @@ export const WorkoutView = {
     this.currentState = state;
     this.currentDepthPct = depthPct;
 
-    const angleEl = document.getElementById("hud-angle-val");
-    if (angleEl) angleEl.textContent = Number.isFinite(angle) ? `${Math.round(angle)}°` : "—";
-
-    const fsmEl = document.getElementById("hud-fsm-badge");
-    if (fsmEl) fsmEl.textContent = state;
+    setTextIfChanged(document.getElementById("hud-angle-val"), Number.isFinite(angle) ? `${Math.round(angle)}°` : "—");
+    setTextIfChanged(document.getElementById("hud-fsm-badge"), state);
 
     const bar = document.getElementById("hud-depth-bar");
     const barPct = document.getElementById("hud-depth-percent");
-    if (bar) bar.style.width = `${depthPct}%`;
-    if (barPct) barPct.textContent = `${Math.round(depthPct)}%`;
+    setStyleIfChanged(bar, "width", `${depthPct}%`);
+    setTextIfChanged(barPct, `${Math.round(depthPct)}%`);
 
     const circle = document.getElementById("rep-progress-circle");
     if (circle && this.workoutMode !== "manual") {
       const pct = Math.min(1, this.repCount / this.targetReps);
-      circle.style.strokeDashoffset = `${440 - 440 * pct}`;
+      setStyleIfChanged(circle, "strokeDashoffset", `${440 - 440 * pct}`);
     }
 
     const countEl = document.getElementById("hud-rep-count");
-    if (countEl && this.workoutMode !== "manual") countEl.textContent = this.repCount;
+    if (countEl && this.workoutMode !== "manual") setTextIfChanged(countEl, String(this.repCount));
 
     const banner = document.getElementById("hud-coach-banner");
     if (banner) {
       if (cue) {
-        banner.textContent = `📢 ${cue}`;
-        banner.className = "hud-coach-banner perfect";
+        setTextIfChanged(banner, `📢 ${cue}`);
+        setClassNameIfChanged(banner, "hud-coach-banner perfect");
       } else if (state === "STATE_DOWN") {
-        banner.textContent = "✨ Độ sâu rất chuẩn! Đẩy thẳng người lên!";
-        banner.className = "hud-coach-banner perfect";
+        setTextIfChanged(banner, "✨ Độ sâu rất chuẩn! Đẩy thẳng người lên!");
+        setClassNameIfChanged(banner, "hud-coach-banner perfect");
       } else if (state === "STATE_GOING_DOWN") {
-        banner.textContent = "🔻 Hạ thấp người thêm nữa nào!";
-        banner.className = "hud-coach-banner warn";
+        setTextIfChanged(banner, "🔻 Hạ thấp người thêm nữa nào!");
+        setClassNameIfChanged(banner, "hud-coach-banner warn");
       } else {
-        banner.textContent = "";
+        setTextIfChanged(banner, "");
       }
     }
   },
 
   onRepCounted() {
+    if (this.setCompletionPending) return;
     Toast.success(`+1 Rep! Hoàn thành rep thứ ${this.repCount}! 🔥`);
 
-    const repDial = document.querySelector(".rep-dial-card");
+    const repDial = typeof document !== "undefined" ? document.querySelector?.(".rep-dial-card") : null;
     if (repDial) {
       repDial.style.transform = "scale(1.05)";
       repDial.style.borderColor = "var(--accent-emerald)";
@@ -3630,7 +3882,8 @@ export const WorkoutView = {
       }, 250);
     }
 
-    if (this.repCount >= this.targetReps && !this.setCompletionTimer) {
+    if (this.targetReps > 0 && this.repCount >= this.targetReps && !this.setCompletionTimer) {
+      this.setCompletionPending = true;
       if (this.currentSet < this.totalSets) {
         this.speak(`Tuyệt vời! Đã hoàn thành hiệp ${this.currentSet}. Hãy nghỉ ngơi phục hồi.`);
         Toast.success(`Chúc mừng bạn đã đạt chỉ tiêu hiệp ${this.currentSet}/${this.totalSets}!`);
@@ -3641,7 +3894,7 @@ export const WorkoutView = {
       this.setCompletionTimer = setTimeout(() => {
         this.setCompletionTimer = null;
         if (!this.isResting && this.isWorkingOut) this.completeCurrentSet();
-      }, 1200);
+      }, 500);
     }
   },
 
@@ -3650,8 +3903,9 @@ export const WorkoutView = {
       if (fromVoice && this.voiceCommands?.enabled) {
         this.voiceCommandFeedback = message;
         this.updateVoiceCommandUI();
+        Toast.info(`🎙️ ${message}`);
         if (!this.statusSpeech && !this.voiceCoach?.busy) {
-          this.speak(message, { allowWithVoiceCommands: true });
+          this.speak(message, { allowWithVoiceCommands: true, tone: succeeded ? "ok" : "miss" });
         }
       } else if (!fromVoice && !succeeded) {
         Toast.info(message);
@@ -3671,6 +3925,10 @@ export const WorkoutView = {
           if (this.isWorkingOut && this.isResting) {
             this.skipRestTimer();
             return report("Đã bỏ qua nghỉ, bắt đầu hiệp ngay!", true);
+          }
+          if (this.isWorkingOut && this.videoSourceType === "file" && this.videoEl?.paused && !this.videoEl?.ended) {
+            this.videoEl.play?.().catch?.(() => {});
+            return report("Đã tiếp tục phát video bài tập!", true);
           }
           if (this.isWorkingOut) return report("Buổi tập đang chạy.");
           return await this.startWorkout()
@@ -3748,6 +4006,13 @@ export const WorkoutView = {
           if (this.videoSourceType === "none") return report("Camera và video đang tắt.");
           this.stopVideoSource();
           return report("Đã tắt camera.", true);
+        case "voice_on":
+          if (this.voiceCoach?.supported === false) return report("Trình duyệt không hỗ trợ HLV giọng nói.");
+          if (!this.voiceCoach?.enabled) this.voiceCoach?.toggle?.();
+          return report("Đã bật HLV giọng nói tiếng Việt.", true);
+        case "voice_off":
+          if (this.voiceCoach?.enabled) this.voiceCoach.toggle();
+          return report("Đã tắt HLV giọng nói.", true);
         case "finish_workout":
           if (!this.sessionId) return report("Buổi tập chưa bắt đầu.");
           void this.finishWorkout("completed");
@@ -3809,6 +4074,67 @@ export const WorkoutView = {
     return reply;
   },
 
+  isConversationalCoachPrompt(text) {
+    const clean = String(text || "").trim();
+    if (!clean) return false;
+    const folded = clean.toLocaleLowerCase("vi-VN").normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d");
+    if (/(?:^|\s)(?:dung|khong muon|chua muon)(?:\s|$)/.test(folded)) return false;
+    const words = folded.split(/\s+/).filter(Boolean);
+    return /\?/.test(clean) ||
+      words.length >= 4 ||
+      /\b(?:dau|met|khoi dong|tho|an|uong|tu van|hoi|sao|bao lau|co nen|tai sao|luu y|ky thuat|giup|the nao)\b/.test(folded);
+  },
+
+  handleVoiceTranscript(text, meta = {}) {
+    const spoken = typeof text === "string" ? text.trim() : "";
+    if (!spoken) return;
+    this.voiceLastTranscript = spoken;
+    this.updateVoiceCommandUI();
+    if (meta?.matched) return;
+    if (this.isConversationalCoachPrompt(spoken) && typeof API?.capybara?.chat === "function") {
+      if (!this._hudVoiceChatPending) {
+        void this.askHudVoiceCoach(spoken);
+      }
+      return;
+    }
+    this.voiceCommandFeedback = `Chưa khớp khẩu lệnh cho “${spoken}”. Hãy thử: “Bắt đầu”, “Vào hiệp ngay”, “Nghỉ hiệp”, “Bài tiếp theo”, “Được mấy rep rồi?”.`;
+    this.updateVoiceCommandUI();
+    Toast.info(`🎙️ ${this.voiceCommandFeedback}`);
+    this.playVoiceAckTone("miss");
+  },
+
+  async askHudVoiceCoach(text) {
+    if (this._hudVoiceChatPending || typeof API?.capybara?.chat !== "function") return "";
+    this._hudVoiceChatPending = true;
+    this.voiceCommandFeedback = "🤖 Đang hỏi HLV AI…";
+    this.updateVoiceCommandUI();
+    try {
+      const contextMsg = `[Đang tập HUD: ${this.exerciseName}, hiệp ${this.currentSet}/${this.totalSets}, ${this.repCount}/${this.targetReps} reps${this.isResting ? `, đang nghỉ còn ${this.restRemainingSec}s` : ""}] ${text}`;
+      const res = await API.capybara.chat(contextMsg);
+      const raw = String(res?.reply || res?.message || "").trim();
+      const concise = raw
+        .replace(/```[\s\S]*?```/g, " ")
+        .replace(/[*_`#>]+/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 240);
+      const reply = concise || "Mình đã ghi nhận câu hỏi, hãy giữ đúng tư thế và nhịp thở đều nhé!";
+      this.voiceCommandFeedback = reply;
+      this.updateVoiceCommandUI();
+      Toast.info(`🤖 ${reply}`);
+      this.speak(reply, { allowWithVoiceCommands: true, force: true });
+      return reply;
+    } catch {
+      const fallback = `Chưa kết nối được HLV AI lúc này. Bạn có thể hỏi nhanh “Được mấy rep rồi?” hoặc “Bài tiếp theo là gì?”.`;
+      this.voiceCommandFeedback = fallback;
+      this.updateVoiceCommandUI();
+      this.playVoiceAckTone("miss");
+      return fallback;
+    } finally {
+      this._hudVoiceChatPending = false;
+    }
+  },
+
   updateVoiceCommandUI() {
     const {supported = false, enabled = false} = this.voiceCommands ?? {};
     const button = document.getElementById("btn-toggle-voice-commands");
@@ -3821,14 +4147,44 @@ export const WorkoutView = {
       tag.textContent = enabled ? "BẬT" : "TẮT";
       tag.classList.toggle("badge-beginner", enabled);
     }
+    const statusText = supported
+      ? this.voiceCommandStatus
+      : "Trình duyệt này chưa hỗ trợ khẩu lệnh. Bạn có thể dùng các nút điều khiển.";
     const status = document.getElementById("voice-commands-status");
-    if (status) {
-      status.textContent = supported
-        ? this.voiceCommandStatus
-        : "Trình duyệt này chưa hỗ trợ khẩu lệnh. Bạn có thể dùng các nút điều khiển.";
-    }
+    if (status) status.textContent = statusText;
     const feedback = document.getElementById("voice-commands-feedback");
     if (feedback) feedback.textContent = this.voiceCommandFeedback;
+
+    const bar = document.getElementById("hud-voice-bar");
+    if (bar) bar.classList.toggle("is-active", enabled);
+    const quickBtn = document.getElementById("btn-hud-voice-quick");
+    if (quickBtn) {
+      quickBtn.disabled = !supported;
+      quickBtn.setAttribute("aria-pressed", String(enabled));
+      quickBtn.classList.toggle("is-active", enabled);
+      quickBtn.textContent = enabled ? "🎙️ Khẩu lệnh: ĐANG NGHE" : "🎙️ Bật Khẩu lệnh 1-1";
+    }
+    const restBtn = document.getElementById("btn-rest-voice-toggle");
+    if (restBtn) {
+      restBtn.disabled = !supported;
+      restBtn.setAttribute("aria-pressed", String(enabled));
+      restBtn.classList.toggle("is-active", enabled);
+      restBtn.textContent = enabled ? "🎙️ Đang nghe (Tắt)" : "🎙️ Bật Khẩu lệnh";
+    }
+    const liveText = document.getElementById("hud-voice-live-text");
+    if (liveText) {
+      if (!supported) {
+        liveText.textContent = "Trình duyệt hiện tại chưa hỗ trợ Web Speech. Hãy dùng Chrome/Edge hoặc nút bấm.";
+      } else if (this.voiceLastTranscript || this.voiceCommandFeedback) {
+        const heard = this.voiceLastTranscript ? `🗣️ Bạn nói: “${this.voiceLastTranscript}”` : "";
+        const reply = this.voiceCommandFeedback ? `🤖 ${this.voiceCommandFeedback}` : statusText;
+        liveText.textContent = [heard, reply].filter(Boolean).join(" · ");
+      } else if (enabled) {
+        liveText.textContent = statusText || "Đang nghe khẩu lệnh tiếng Việt…";
+      } else {
+        liveText.textContent = "Bấm để điều khiển rảnh tay & hỏi đáp 1-1 (VD: “Bắt đầu”, “Vào hiệp ngay”, “Nghỉ hiệp”, “Được mấy rep rồi?”)";
+      }
+    }
   },
 
   syncVoiceCommandBlock() {
@@ -3879,6 +4235,7 @@ export const WorkoutView = {
   async leave({keepVoiceCommands = false} = {}) {
     if (!keepVoiceCommands) {
       this.voiceCommandFeedback = "";
+      this.voiceLastTranscript = "";
       this.voiceCommands?.stop();
     }
     this.isWorkingOut = false;
@@ -3887,6 +4244,10 @@ export const WorkoutView = {
     this.poseEpoch++;
     clearTimeout(this.setCompletionTimer);
     this.setCompletionTimer = null;
+    this.setCompletionPending = false;
+    this._videoPausedByRest = false;
+    this.postureGateBlocked = false;
+    this._lastMeasuredSide = null;
     this.poseSwitchRequest = null;
     clearInterval(this.sessionTimerInterval);
     clearInterval(this.restCountdownTimer);
@@ -3909,8 +4270,11 @@ export const WorkoutView = {
     if (!canSpeak || this.voiceCoach?.busy || !synth) return;
     if (options.force) this.stopStatusSpeech();
     if (this.statusSpeech) return;
-    const voice = synth.getVoices().find(candidate => /^vi(?:-|$)/i.test(candidate.lang));
-    if (!voice) return;
+    const voice = synth.getVoices().find(candidate => /^vi(?:[-_]|$)/i.test(candidate.lang));
+    if (!voice) {
+      if (options.allowWithVoiceCommands) this.playVoiceAckTone(options.tone || "ok");
+      return;
+    }
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = voice.lang;
     utterance.voice = voice;
@@ -3927,7 +4291,8 @@ export const WorkoutView = {
     utterance.onend = utterance.onerror = clearPending;
     this.statusSpeech = utterance;
     this.syncVoiceCommandBlock();
-    const fallbackTimer = setTimeout(clearPending, 15000);
+    const timeoutMs = Math.min(10000, Math.max(2500, String(text || "").length * 115));
+    const fallbackTimer = setTimeout(clearPending, timeoutMs);
     fallbackTimer?.unref?.();
     this.statusSpeechTimer = fallbackTimer;
     try {

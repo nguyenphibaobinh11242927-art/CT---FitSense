@@ -192,3 +192,55 @@ test("createVoiceCommands routes final speech queries to onQuery when no command
   assert.deepEqual(queries, ["status"]);
   assert.deepEqual(transcripts, ["Được mấy rep rồi?"]);
 });
+
+test("abort watchdog recovers from missing onend and transient aborted/network errors keep listening", async () => {
+  const {controller, attempts, commands, statuses, runTimers} = recognitionHarness();
+  controller.toggle();
+  assert.equal(attempts.length, 1);
+
+  // Spurious "aborted" error does NOT disable voice commands; onend restarts cleanly.
+  attempts[0].onerror({error: "aborted"});
+  assert.equal(controller.enabled, true);
+  attempts[0].onend();
+  runTimers();
+  assert.equal(attempts.length, 2);
+
+  // Transient "network" retries up to twice before giving up.
+  attempts[1].onerror({error: "network"});
+  assert.equal(controller.enabled, true);
+  assert.match(statuses.at(-1), /tự kết nối lại/);
+  attempts[1].onend();
+  runTimers();
+  assert.equal(attempts.length, 3);
+
+  // If Chrome drops onend after abort(), abort watchdog resolves whenIdle() and restarts once unblocked.
+  let idle = false;
+  const idlePromise = controller.whenIdle().then(() => { idle = true; });
+  controller.setBlocked("Đang phát âm thanh");
+  assert.equal(attempts[2].aborted, true);
+  assert.equal(idle, false);
+  runTimers(); // Fires abort watchdog without onend ever arriving.
+  await idlePromise;
+  assert.equal(idle, true);
+
+  controller.setBlocked("");
+  runTimers();
+  assert.equal(attempts.length, 4);
+
+  // Multi-alternative match + new natural phrases
+  attempts[3].onresult({
+    resultIndex: 0,
+    results: [Object.assign(
+      [{transcript: "bắt đều ngay"}, {transcript: "Bắt đầu ngay"}],
+      {isFinal: true},
+    )],
+  });
+  assert.deepEqual(commands, ["start"]);
+  assert.equal(matchVoiceCommand("Bỏ nghỉ"), "skip_rest");
+  assert.equal(matchVoiceCommand("Nghỉ đi"), "rest");
+  assert.equal(matchVoiceCommand("Bật giọng nói"), "voice_on");
+  assert.equal(matchVoiceCommand("Tắt loa"), "voice_off");
+  assert.equal(matchVoiceQuery("Hôm nay tập gì?"), "next_info");
+  assert.equal(matchVoiceQuery("Còn mấy giây?"), "status");
+  assert.equal(matchVoiceQuery("Mấy rép rồi?"), "status");
+});

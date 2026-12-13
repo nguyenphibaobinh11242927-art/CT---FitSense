@@ -253,7 +253,7 @@ test("workout transfers scaled ImageBitmap frames to the worker at 20 FPS", asyn
   assert.equal(frameRequests.length, 2);
 });
 
-test("workout captures 256px bitmaps via OffscreenCanvas without createImageBitmap and honors adaptive cooldown", async () => {
+test("workout captures 384px bitmaps via OffscreenCanvas without createImageBitmap and honors adaptive cooldown", async () => {
   const frameRequests = [];
   const offscreenDims = [];
   const drawCalls = [];
@@ -357,7 +357,7 @@ test("workout captures 256px bitmaps via OffscreenCanvas without createImageBitm
   await flush();
 
   assert.equal(createImageBitmapCalls, 0);
-  assert.deepEqual(offscreenDims[0], [144, 256]);
+  assert.deepEqual(offscreenDims[0], [216, 384]);
   assert.equal(drawCalls.length, 1);
   assert.equal(frameRequests.length, 1);
   assert.equal(frameRequests[0].bitmap.viaOffscreen, true);
@@ -458,4 +458,195 @@ test("video frame drop watchdog sends prefer-cpu when GPU inference causes susta
   tick(3200);
   await flush();
   assert.equal(sentMessages.filter((m) => m.type === "prefer-cpu").length, 1);
+});
+
+test("workout prefers zero-copy VideoFrame transfer when VideoFrame is supported and honors preferCPU for video files", async () => {
+  const initRequests = [];
+  const frameMessages = [];
+  const rafQueue = [];
+  let now = 0;
+  let videoFrameClosed = false;
+
+  class MockVideoFrame {
+    constructor(src) {
+      this.src = src;
+      this.displayWidth = src.videoWidth;
+      this.displayHeight = src.videoHeight;
+    }
+    close() {
+      videoFrameClosed = true;
+    }
+  }
+
+  const video = {
+    readyState: 2,
+    paused: false,
+    ended: false,
+    currentTime: 0,
+    videoWidth: 720,
+    videoHeight: 1280,
+  };
+
+  class PoseWorker {
+    postMessage(message, transfer = []) {
+      if (message.type === "init") {
+        initRequests.push(message);
+        queueMicrotask(() => this.onmessage({data: {type: "ready", delegate: "CPU"}}));
+      } else if (message.type === "frame") {
+        frameMessages.push({message, transfer});
+        transfer[0].close();
+        queueMicrotask(() => this.onmessage({
+          data: {type: "result", id: message.id, landmarks: null, delegate: "CPU", inferMs: 18},
+        }));
+      }
+    }
+    terminate() {}
+  }
+
+  const source = readFileSync(new URL("../frontend/js/views/workout.js", import.meta.url), "utf8")
+    .replace(/import\.meta\.url/g, '"http://localhost/js/views/workout.js"')
+    .replace(/^import .*;\r?$/gm, "")
+    .replace("export const WorkoutView", "const WorkoutView");
+  const view = runInNewContext(source + "\nWorkoutView", {
+    API: {session: {}},
+    Toast: {success() {}, error() {}, info() {}},
+    Worker: PoseWorker,
+    URL,
+    VideoFrame: MockVideoFrame,
+    OffscreenCanvas: class {},
+    createImageBitmap: async () => { throw new Error("Should not call createImageBitmap when VideoFrame succeeds"); },
+    fetch: async () => ({ok: true, arrayBuffer: async () => new ArrayBuffer(16)}),
+    navigator: {userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32", maxTouchPoints: 0},
+    window: {location: {origin: "http://localhost"}},
+    document: {getElementById: () => null},
+    performance: {now: () => now},
+    requestAnimationFrame(callback) { rafQueue.push(callback); return rafQueue.length; },
+    cancelAnimationFrame() {},
+    queueMicrotask,
+    setTimeout,
+    clearTimeout,
+    console: {info() {}, warn() {}, error() {}, debug() {}, log() {}},
+  });
+
+  view._preferCpuDetector = true;
+  view.videoSourceType = "file";
+  view.videoEl = video;
+  view.canvasEl = {width: 0, height: 0};
+  view.ctx = {drawImage() {}};
+  view.dispatchAngleToFSM = () => true;
+  view.evaluatePosePositioning = () => false;
+  view.resetXGesture = () => {};
+  view.startFrameAnalysisLoop();
+
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  await flush();
+  await flush();
+
+  assert.equal(initRequests[0].forceCPU, false);
+  assert.equal(initRequests[0].preferCPU, true);
+
+  now = 100;
+  video.currentTime += 1 / 25;
+  rafQueue.shift()();
+  await flush();
+  await flush();
+
+  assert.equal(frameMessages.length, 1);
+  assert.ok(frameMessages[0].message.videoFrame instanceof MockVideoFrame);
+  assert.equal(frameMessages[0].message.bitmap, undefined);
+  assert.equal(videoFrameClosed, true);
+});
+
+test("requestVideoFrameCallback uses event-driven pacing without scheduling busy requestAnimationFrame loops", async () => {
+  let rafCalls = 0;
+  let vfcCallback = null;
+  let frameSent = 0;
+  let now = 0;
+
+  const video = {
+    readyState: 2,
+    paused: false,
+    ended: false,
+    currentTime: 0,
+    videoWidth: 720,
+    videoHeight: 1280,
+    requestVideoFrameCallback(cb) {
+      vfcCallback = cb;
+      return 1;
+    },
+    cancelVideoFrameCallback() {},
+  };
+
+  class PoseWorker {
+    postMessage(message, transfer = []) {
+      if (message.type === "init") {
+        queueMicrotask(() => this.onmessage({data: {type: "ready", delegate: "CPU"}}));
+      } else if (message.type === "frame") {
+        frameSent++;
+        transfer[0].close();
+        queueMicrotask(() => this.onmessage({
+          data: {type: "result", id: message.id, landmarks: null, delegate: "CPU", inferMs: 100},
+        }));
+      }
+    }
+    terminate() {}
+  }
+
+  const source = readFileSync(new URL("../frontend/js/views/workout.js", import.meta.url), "utf8")
+    .replace(/import\.meta\.url/g, '"http://localhost/js/views/workout.js"')
+    .replace(/^import .*;\r?$/gm, "")
+    .replace("export const WorkoutView", "const WorkoutView");
+  const view = runInNewContext(source + "\nWorkoutView", {
+    API: {session: {}},
+    Toast: {success() {}, error() {}, info() {}},
+    Worker: PoseWorker,
+    URL,
+    OffscreenCanvas: class {},
+    createImageBitmap: async () => ({ close() {} }),
+    fetch: async () => ({ok: true, arrayBuffer: async () => new ArrayBuffer(16)}),
+    navigator: {userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32", maxTouchPoints: 0},
+    window: {location: {origin: "http://localhost"}},
+    document: {getElementById: () => null},
+    performance: {now: () => now},
+    requestAnimationFrame() { rafCalls++; return rafCalls; },
+    cancelAnimationFrame() {},
+    queueMicrotask,
+    setTimeout,
+    clearTimeout,
+    console: {info() {}, warn() {}, error() {}, debug() {}, log() {}},
+  });
+
+  view.videoSourceType = "file";
+  view.videoEl = video;
+  view.canvasEl = {width: 0, height: 0};
+  view.ctx = {drawImage() {}, clearRect() {}};
+  view.dispatchAngleToFSM = () => true;
+  view.evaluatePosePositioning = () => false;
+  view.resetXGesture = () => {};
+  view.startFrameAnalysisLoop();
+
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  await flush();
+  await flush();
+
+  assert.equal(rafCalls, 0);
+  assert.equal(typeof vfcCallback, "function");
+
+  now = 150;
+  vfcCallback();
+  await flush();
+  await flush();
+  assert.equal(rafCalls, 0);
+  assert.equal(frameSent, 1);
+
+  // Adaptive CPU cooldown for file+VFC (1.1 * 100ms = 110ms) and base 125ms gate blocks too-frequent frames
+  now = 240;
+  vfcCallback();
+  await flush();
+  assert.equal(frameSent, 1);
+
+  now = 280;
+  vfcCallback();
+  await flush();
+  assert.equal(frameSent, 2);
 });
