@@ -47,7 +47,7 @@ class TestHudFixesUI(unittest.TestCase):
         with open(self.workout_js_path, "r", encoding="utf-8") as f:
             js = f.read()
 
-        self.assertIn("../workers/pose_landmarker.worker.js?v=3.0.9", js)
+        self.assertIn("../workers/pose_landmarker.worker.js?v=3.0.10", js)
         self.assertIn('{ type: "module", name: "fitsense-pose-landmarker" }', js)
         self.assertIn('if (this.videoSourceType !== "none")', js)
 
@@ -110,11 +110,11 @@ class TestHudFixesUI(unittest.TestCase):
 
         self.assertIn("/css/style.css?v=3.1.6", html)
         self.assertIn("/css/workout.css?v=3.0.8", html)
-        self.assertIn("/js/app.js?v=3.1.20", html)
-        self.assertIn("./views/workout.js?v=3.0.24", app_js)
-        self.assertIn("./components/capybara_chat.js?v=3.0.5", app_js)
+        self.assertIn("/js/app.js?v=3.1.25", html)
+        self.assertIn("./views/workout.js?v=3.0.27", app_js)
+        self.assertIn("./components/capybara_chat.js?v=3.0.6", app_js)
         self.assertIn("./views/library.js?v=3.0.8", app_js)
-        self.assertIn("./views/progress.js?v=3.0.10", app_js)
+        self.assertIn("./views/progress.js?v=3.0.11", app_js)
         self.assertIn("./components/space-bg.js?v=3.1.2", app_js)
 
         style_css = open(os.path.join(self.base_dir, "frontend", "css", "style.css"), "r", encoding="utf-8").read()
@@ -153,7 +153,7 @@ class TestHudFixesUI(unittest.TestCase):
         self.assertIn("getVideoPlaybackQuality", workout_js)
         self.assertIn("prefer-cpu", workout_js)
         self.assertNotIn("ctx.drawImage(v, 0, 0, w, h)", workout_js)
-        self.assertIn("video_exercise_sync.mjs?v=3.0.3", workout_js)
+        self.assertIn("video_exercise_sync.mjs?v=3.0.4", workout_js)
         self.assertIn('id="hud-video-review"', workout_js)
         self.assertIn("handleAutoExerciseSync", workout_js)
         self.assertIn("videoReviewInspectionMode", workout_js)
@@ -227,6 +227,43 @@ class TestHudFixesUI(unittest.TestCase):
             self.assertIn(token, workout_src)
 
         self.assertIn('this.switchGateAuthTab("login");', open(self.app_js_path, "r", encoding="utf-8").read())
+
+    def test_workout_hud_advances_set_after_rest_and_preserves_progress(self):
+        with open(self.workout_js_path, "r", encoding="utf-8") as f:
+            workout_src = f.read()
+        with open(os.path.join(self.base_dir, "frontend", "js", "video_exercise_sync.mjs"), "r", encoding="utf-8") as f:
+            sync_src = f.read()
+
+        for token in (
+            "completedExercises",
+            "exerciseNextSet",
+            "advanceToNextExerciseAfterRest(",
+            "recordCurrentExerciseProgressBeforeLeave(",
+            "suppressFor?.(",
+        ):
+            self.assertIn(token, workout_src)
+        self.assertIn("suppressFor(", sync_src)
+
+    def test_live_camera_latency_optimizations_and_extremum_flush(self):
+        with open(self.workout_js_path, "r", encoding="utf-8") as f:
+            workout_src = f.read()
+        with open(self.worker_js_path, "r", encoding="utf-8") as f:
+            worker_src = f.read()
+
+        for token in (
+            "getExerciseFsmThresholds(",
+            "_onPoseRequestSettled",
+            "preferGPU",
+            "capturedAt",
+            "LIVE_CAMERA_SLOW_GPU_MS",
+            '"prefer-gpu"',
+            "createLocalRepFsm(",
+            "getFsmContextKey(",
+        ):
+            self.assertTrue(
+                token in workout_src or token in worker_src,
+                f"Expected live-camera optimization token missing: {token}",
+            )
 
 
 if __name__ == "__main__":

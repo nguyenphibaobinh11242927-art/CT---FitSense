@@ -12,12 +12,16 @@ import math
 import os
 import re
 from pathlib import Path
+import shutil
 import tempfile
+import threading
+import time
 from typing import Any
 
 PROFILE_DIR = Path(__file__).resolve().parents[1] / "data" / "private" / "profiles"
 NO_RESTRICTIONS = "Không có hạn chế nào (Thể trạng hoàn toàn khỏe mạnh)"
 NO_EQUIPMENT = "Không có dụng cụ (Chỉ tập Bodyweight)"
+_PROFILE_LOCK = threading.RLock()
 
 
 def validate_profile(profile: dict[str, Any]) -> list[str]:
@@ -95,19 +99,31 @@ def profile_path(identifier: str, directory: Path | None = None) -> Path:
     return target_dir / f"{digest}.json"
 
 
+def quarantine_corrupt_profile(identifier: str, directory: Path | None = None) -> Path | None:
+    """Move a corrupted profile file to a timestamped backup instead of silently erasing it."""
+    with _PROFILE_LOCK:
+        path = profile_path(identifier, directory)
+        if not path.exists():
+            return None
+        backup = path.with_name(f"{path.name}.corrupt.{int(time.time())}.bak")
+        shutil.move(str(path), str(backup))
+        return backup
+
+
 def load_profile(identifier: str, directory: Path | None = None) -> dict[str, Any] | None:
     """Read a previously saved profile; raise a descriptive error for corrupt JSON."""
-    path = profile_path(identifier, directory)
-    if not path.exists():
-        return None
-    try:
-        with path.open("r", encoding="utf-8") as stream:
-            data = json.load(stream)
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValueError("Không thể đọc hồ sơ JSON đã lưu.") from exc
-    if not isinstance(data, dict) or validate_profile(data):
-        raise ValueError("Hồ sơ JSON chứa dữ liệu không hợp lệ.")
-    return data
+    with _PROFILE_LOCK:
+        path = profile_path(identifier, directory)
+        if not path.exists():
+            return None
+        try:
+            with path.open("r", encoding="utf-8") as stream:
+                data = json.load(stream)
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError("Không thể đọc hồ sơ JSON đã lưu.") from exc
+        if not isinstance(data, dict) or validate_profile(data):
+            raise ValueError("Hồ sơ JSON chứa dữ liệu không hợp lệ.")
+        return data
 
 
 def save_profile(identifier: str, profile: dict[str, Any], directory: Path | None = None) -> Path:
@@ -115,17 +131,20 @@ def save_profile(identifier: str, profile: dict[str, Any], directory: Path | Non
     errors = validate_profile(profile)
     if errors:
         raise ValueError(" ".join(errors))
-    destination = profile_path(identifier, directory)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temp_name = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=destination.parent, suffix=".tmp", delete=False
-        ) as stream:
-            temp_name = stream.name
-            json.dump(profile, stream, ensure_ascii=False, indent=2)
-        os.replace(temp_name, destination)
-    finally:
-        if temp_name and os.path.exists(temp_name):
-            os.unlink(temp_name)
-    return destination
+    with _PROFILE_LOCK:
+        destination = profile_path(identifier, directory)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        temp_name = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", dir=destination.parent, suffix=".tmp", delete=False
+            ) as stream:
+                temp_name = stream.name
+                json.dump(profile, stream, ensure_ascii=False, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temp_name, destination)
+        finally:
+            if temp_name and os.path.exists(temp_name):
+                os.unlink(temp_name)
+        return destination

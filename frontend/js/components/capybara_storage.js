@@ -8,6 +8,7 @@
  */
 
 export const STORAGE_KEY_PREFIX = "fitsense_capy_chat_history";
+const DIRTY_KEY_PREFIX = "fitsense_capy_chat_dirty";
 const MAX_LOCAL_MESSAGES = 100;
 
 let pendingSyncTimer = null;
@@ -65,8 +66,35 @@ export const CapybaraStorage = {
     }
   },
 
+  getDirtyKey(userKey) {
+    if (!userKey) return null;
+    return `${DIRTY_KEY_PREFIX}::${userKey}`;
+  },
+
+  isLocalDirty(userKey) {
+    const key = this.getDirtyKey(userKey);
+    if (!key) return false;
+    try {
+      return localStorage.getItem(key) === "1";
+    } catch (_) {
+      return false;
+    }
+  },
+
+  setLocalDirty(userKey, dirty = true) {
+    const key = this.getDirtyKey(userKey);
+    if (!key) return;
+    try {
+      if (dirty) localStorage.setItem(key, "1");
+      else localStorage.removeItem(key);
+    } catch (_) {
+      // Ignore storage restrictions
+    }
+  },
+
   removeLocalHistory(userKey) {
     const key = this.getStorageKey(userKey);
+    this.setLocalDirty(userKey, false);
     if (!key) return;
     try {
       localStorage.removeItem(key);

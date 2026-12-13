@@ -15,10 +15,14 @@ let resizeCtx = null;
 const WARMUP_FRAMES = 2;
 const BENCHMARK_FRAMES = 5;
 const SLOW_GPU_THRESHOLD_MS = 28;
+const LIVE_CAMERA_SLOW_GPU_MS = 45;
 let benchmarkDone = false;
 let warmupFrames = 0;
 let samples = [];
 let gpuAvgMs = null;
+let forceCpuMode = false;
+let preferCpuMode = false;
+let gpuBenchmarkedSlow = false;
 
 async function loadWasmModuleFactory(loaderUrl) {
   const response = await fetch(loaderUrl);
@@ -79,18 +83,18 @@ async function createDetector(useGPU) {
   });
 }
 
-function prepareInferenceInput(source, isVideoFrame = false) {
+function prepareInferenceInput(source, isVideoFrame = false, maxDim = 384) {
   if (activeDelegate === "GPU") {
     // Zero-copy ImageBitmap passthrough for WebGL2 GPU inference.
     if (!isVideoFrame) return source;
   }
   const bw = source.displayWidth || source.codedWidth || source.width || 0;
   const bh = source.displayHeight || source.codedHeight || source.height || 0;
-  const maxDim = 384;
-  if (!bw || !bh || (!isVideoFrame && bw <= maxDim && bh <= maxDim)) {
+  const targetMaxDim = Math.max(128, Number(maxDim) || 384);
+  if (!bw || !bh || (!isVideoFrame && bw <= targetMaxDim && bh <= targetMaxDim)) {
     return source;
   }
-  const scale = Math.min(1, maxDim / Math.max(bw, bh));
+  const scale = Math.min(1, targetMaxDim / Math.max(bw, bh));
   const tw = Math.max(2, Math.round(bw * scale));
   const th = Math.max(2, Math.round(bh * scale));
   if (!resizeCanvas || resizeCanvas.width !== tw || resizeCanvas.height !== th) {
@@ -153,13 +157,15 @@ self.onmessage = async ({ data }) => {
       warmupFrames = 0;
       samples = [];
       gpuAvgMs = null;
+      forceCpuMode = Boolean(data.forceCPU);
+      preferCpuMode = Boolean(data.forceCPU || data.preferCPU);
+      gpuBenchmarkedSlow = false;
 
       if (data.forceCPU || data.preferCPU) {
         console.info(data.forceCPU ? "Using CPU delegate for mobile pose inference." : "Using CPU delegate for smooth video playback.");
         detector = await createDetector(false);
         activeDelegate = "CPU";
         benchmarkDone = true;
-        cachedModelBytes = null;
       } else {
         const probe = probeHardwareWebGL();
         if (!probe.ok) {
@@ -167,7 +173,7 @@ self.onmessage = async ({ data }) => {
           detector = await createDetector(false);
           activeDelegate = "CPU";
           benchmarkDone = true;
-          cachedModelBytes = null;
+          gpuBenchmarkedSlow = true;
         } else {
           try {
             detector = await createDetector(true);
@@ -177,7 +183,7 @@ self.onmessage = async ({ data }) => {
             detector = await createDetector(false);
             activeDelegate = "CPU";
             benchmarkDone = true;
-            cachedModelBytes = null;
+            gpuBenchmarkedSlow = true;
           }
         }
       }
@@ -197,13 +203,35 @@ self.onmessage = async ({ data }) => {
 
   if (data?.type === "prefer-cpu") {
     benchmarkDone = true;
+    preferCpuMode = true;
     if (activeDelegate !== "CPU" && !switchingDelegate && cachedModelBytes) {
       try {
         await switchDelegate(false);
       } catch (cpuErr) {
         console.warn("Prefer-CPU switch failed:", cpuErr);
-      } finally {
-        cachedModelBytes = null;
+      }
+    }
+    return;
+  }
+
+  if (data?.type === "prefer-gpu") {
+    preferCpuMode = false;
+    if (!forceCpuMode && !gpuBenchmarkedSlow && activeDelegate !== "GPU" && !switchingDelegate && cachedModelBytes) {
+      const probe = probeHardwareWebGL();
+      if (probe.ok) {
+        benchmarkDone = false;
+        warmupFrames = 0;
+        samples = [];
+        gpuAvgMs = null;
+        try {
+          await switchDelegate(true);
+        } catch (gpuErr) {
+          console.warn("Prefer-GPU switch failed:", gpuErr);
+          benchmarkDone = true;
+          gpuBenchmarkedSlow = true;
+        }
+      } else {
+        gpuBenchmarkedSlow = true;
       }
     }
     return;
@@ -244,7 +272,7 @@ self.onmessage = async ({ data }) => {
     const ts = Math.max(lastTimestamp + 1, Math.floor(data.timestamp || 0));
     lastTimestamp = ts;
     const t0 = performance.now();
-    const input = prepareInferenceInput(frameSource, isVideoFrame);
+    const input = prepareInferenceInput(frameSource, isVideoFrame, data.maxDim || 384);
     // Release VideoFrame immediately once copied to resizeCanvas so hardware decoder surfaces never back up.
     if (isVideoFrame && input !== frameSource) closeSource();
     const result = detector.detectForVideo(input, ts);
@@ -252,6 +280,7 @@ self.onmessage = async ({ data }) => {
     self.postMessage({
       type: "result",
       id: data.id,
+      capturedAt: data.timestamp,
       landmarks: result?.landmarks?.[0] || null,
       delegate: activeDelegate,
       inferMs: Math.round(inferMs),
@@ -275,7 +304,8 @@ self.onmessage = async ({ data }) => {
       if (samples.length >= BENCHMARK_FRAMES) {
         const avgMs = samples.reduce((sum, val) => sum + val, 0) / samples.length;
         if (activeDelegate === "GPU") {
-          if (avgMs <= SLOW_GPU_THRESHOLD_MS) {
+          const slowThresholdMs = preferCpuMode ? SLOW_GPU_THRESHOLD_MS : LIVE_CAMERA_SLOW_GPU_MS;
+          if (avgMs <= slowThresholdMs) {
             benchmarkDone = true;
           } else {
             gpuAvgMs = avgMs;
@@ -287,30 +317,30 @@ self.onmessage = async ({ data }) => {
             } catch (cpuErr) {
               console.warn("CPU benchmark switch failed:", cpuErr);
               benchmarkDone = true;
-              cachedModelBytes = null;
+              gpuBenchmarkedSlow = true;
             }
           }
         } else if (gpuAvgMs !== null) {
-          if (avgMs > gpuAvgMs * 1.35) {
+          const restoreRatio = preferCpuMode ? 1.35 : 1.05;
+          if (avgMs > gpuAvgMs * restoreRatio) {
             console.info(
-              `GPU (${gpuAvgMs.toFixed(1)} ms) significantly outperformed CPU (${avgMs.toFixed(1)} ms); restoring GPU delegate.`
+              `GPU (${gpuAvgMs.toFixed(1)} ms) outperformed CPU (${avgMs.toFixed(1)} ms); restoring GPU delegate.`
             );
             try {
               await switchDelegate(true);
             } catch (gpuErr) {
               console.warn("GPU restore failed; keeping CPU:", gpuErr);
-              cachedModelBytes = null;
+              gpuBenchmarkedSlow = true;
             }
           } else {
             console.info(
-              `Using CPU delegate (${avgMs.toFixed(1)} ms vs GPU ${gpuAvgMs.toFixed(1)} ms) to avoid video decode contention.`
+              `Using CPU delegate (${avgMs.toFixed(1)} ms vs GPU ${gpuAvgMs.toFixed(1)} ms) for optimal responsiveness.`
             );
-            cachedModelBytes = null;
+            gpuBenchmarkedSlow = true;
           }
           benchmarkDone = true;
         } else {
           benchmarkDone = true;
-          cachedModelBytes = null;
         }
       }
     }

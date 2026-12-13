@@ -1,10 +1,17 @@
 """Smart Weekly Planner API Router."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+import logging
 import re
 from typing import Any
 from copy import deepcopy
 from fastapi import APIRouter, HTTPException, Request
+
+logger = logging.getLogger("fitsense.planner")
+
+
+def _today() -> date:
+    return action_storage.date.today()
 
 from backend.schemas import (
     DayUpdateRequest,
@@ -13,7 +20,7 @@ from backend.schemas import (
     PlanUploadRequest,
     StartDayWorkoutRequest,
 )
-from backend.routers.auth import resolve_request_user_email
+from backend.routers.auth import DEMO_EMAIL, resolve_request_user_email
 from backend import weekly_action_storage as action_storage
 from backend.routers.exercises import get_catalog
 from src.profile import load_profile
@@ -25,7 +32,13 @@ from src.planner_generation import (
     profile_goal_id,
 )
 from src.school_ai import FitAIServiceError, complete_with_school_ai
-from src.adaptive_weekly_plan import DAYS, generate_next_week_schedule, recovery_warnings, start_actual_workout
+from src.adaptive_weekly_plan import (
+    DAYS,
+    generate_next_week_schedule,
+    recovery_warnings,
+    restructure_schedule_for_new_week,
+    start_actual_workout,
+)
 from src.exercise_library import EQUIPMENT, MUSCLES, compatible_replacements, resolve_exercise
 from src.planner_view import parse_uploaded_plan
 from src.workout_planner import WorkoutPlanError
@@ -221,38 +234,180 @@ USER_WEEK_NUMBERS: dict[str, int] = {}
 _LOADED_PLAN_WEEKS: dict[str, str] = {}
 
 
+_DAY_ALIASES = {
+    "thứ 2": "Thứ 2",
+    "thứ hai": "Thứ 2",
+    "thu 2": "Thứ 2",
+    "monday": "Thứ 2",
+    "mon": "Thứ 2",
+    "thứ 3": "Thứ 3",
+    "thứ ba": "Thứ 3",
+    "thu 3": "Thứ 3",
+    "tuesday": "Thứ 3",
+    "tue": "Thứ 3",
+    "thứ 4": "Thứ 4",
+    "thứ tư": "Thứ 4",
+    "thu 4": "Thứ 4",
+    "wednesday": "Thứ 4",
+    "wed": "Thứ 4",
+    "thứ 5": "Thứ 5",
+    "thứ năm": "Thứ 5",
+    "thu 5": "Thứ 5",
+    "thursday": "Thứ 5",
+    "thu": "Thứ 5",
+    "thứ 6": "Thứ 6",
+    "thứ sáu": "Thứ 6",
+    "thu 6": "Thứ 6",
+    "friday": "Thứ 6",
+    "fri": "Thứ 6",
+    "thứ 7": "Thứ 7",
+    "thứ bảy": "Thứ 7",
+    "thu 7": "Thứ 7",
+    "saturday": "Thứ 7",
+    "sat": "Thứ 7",
+    "chủ nhật": "Chủ Nhật",
+    "chu nhat": "Chủ Nhật",
+    "cn": "Chủ Nhật",
+    "sunday": "Chủ Nhật",
+    "sun": "Chủ Nhật",
+}
+
+
+def _safe_load_profile(email: str) -> dict[str, Any] | None:
+    try:
+        return load_profile(email)
+    except ValueError:
+        logger.warning("Corrupt profile JSON encountered in planner for %s; falling back.", email)
+        return None
+
+
+def _normalize_canonical_schedule(raw_days: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_day: dict[str, dict[str, Any]] = {}
+    for entry in raw_days or []:
+        if not isinstance(entry, dict):
+            continue
+        raw_name = str(entry.get("day") or "").strip()
+        canonical = _DAY_ALIASES.get(raw_name.lower())
+        if canonical is None:
+            canonical = next((d for d in DEFAULT_DAYS if d.lower() == raw_name.lower()), None)
+        if canonical is None:
+            continue
+        exercises = entry.get("exercises")
+        normalized_ex = [dict(e) for e in exercises if isinstance(e, dict)] if isinstance(exercises, list) else []
+        is_rest = bool(entry.get("is_rest")) or len(normalized_ex) == 0
+        by_day[canonical] = {
+            **entry,
+            "day": canonical,
+            "focus": entry.get("focus") or ("Nghỉ ngơi phục hồi (Rest Day)" if is_rest else "Kế hoạch Tự chọn"),
+            "is_rest": is_rest,
+            "is_completed": bool(entry.get("is_completed", False)),
+            "ai_reason": entry.get("ai_reason") or "Nhập từ file kế hoạch cá nhân.",
+            "exercises": [] if is_rest else normalized_ex,
+        }
+    canonical_plan: list[dict[str, Any]] = []
+    for day_name in DEFAULT_DAYS:
+        if day_name in by_day:
+            canonical_plan.append(by_day[day_name])
+        else:
+            canonical_plan.append({
+                "day": day_name,
+                "focus": "Nghỉ ngơi phục hồi (Rest Day)",
+                "is_rest": True,
+                "is_completed": False,
+                "ai_reason": "Ngày nghỉ phục hồi tự động bổ sung.",
+                "exercises": [],
+            })
+    return canonical_plan
+
+
 @action_storage.synchronized_plan
-def get_user_schedule(email: str) -> list[dict[str, Any]]:
-    week = action_storage.plan_path(email).stem
+def get_user_schedule(email: str, *, today: date | None = None) -> list[dict[str, Any]]:
+    ref_today = today or _today()
+    current_monday = ref_today - timedelta(days=ref_today.weekday())
+    week = action_storage.plan_path(email, ref_today).stem
     previous = _LOADED_PLAN_WEEKS.get(email)
     if email not in USER_SCHEDULES or (previous is not None and previous != week):
-        try:
-            stored = action_storage.read_plan(email) if email != "guest" else None
-        except (OSError, ValueError) as exc:
-            raise HTTPException(500, "Không thể đọc lịch tuần đã lưu.") from exc
-        if stored is not None:
-            USER_SCHEDULES[email] = stored
-        elif email not in USER_SCHEDULES:
-            USER_SCHEDULES[email] = deepcopy(DEFAULT_WEEKLY_SCHEDULE)
-        if email != "guest" and email not in USER_WEEK_NUMBERS:
-            stored_week = action_storage.read_week_number(email)
-            if stored_week is not None:
-                USER_WEEK_NUMBERS[email] = stored_week
+        if email == "guest":
+            if email not in USER_SCHEDULES:
+                USER_SCHEDULES[email] = deepcopy(DEFAULT_WEEKLY_SCHEDULE)
+        else:
+            try:
+                exact_plan = action_storage.read_plan(email, ref_today)
+            except (OSError, ValueError) as exc:
+                raise HTTPException(500, "Không thể đọc lịch tuần đã lưu.") from exc
+
+            if exact_plan is not None:
+                USER_SCHEDULES[email] = exact_plan
+                stored_week = action_storage.read_latest_week_number(email, ref_today)
+                if stored_week is not None:
+                    USER_WEEK_NUMBERS[email] = stored_week
+            else:
+                prev_plan, prev_monday = action_storage.read_latest_plan_with_monday(email, ref_today)
+                workouts: list[dict[str, Any]] | None = None
+                evaluations: list[dict[str, Any]] | None = None
+                if prev_plan is None:
+                    if email != DEMO_EMAIL:
+                        from backend.routers import progress
+                        workouts, evaluations = progress.read_progress_snapshot(email)
+                        if any(
+                            isinstance(w, dict) and str(w.get("actual_date") or "") < current_monday.isoformat()
+                            and len(str(w.get("actual_date") or "")) == 10
+                            for w in workouts
+                        ):
+                            prev_plan = deepcopy(DEFAULT_WEEKLY_SCHEDULE)
+                            prev_monday = current_monday - timedelta(days=7)
+
+                if prev_plan is not None and prev_monday is not None and prev_monday < current_monday:
+                    prev_week = action_storage.read_latest_week_number(email, ref_today) or USER_WEEK_NUMBERS.get(email, 1)
+                    next_week_num = prev_week + 1
+                    if workouts is None or evaluations is None:
+                        from backend.routers import progress
+                        workouts, evaluations = progress.read_progress_snapshot(email)
+                    profile = _safe_load_profile(email) or {}
+                    catalog = get_catalog()
+                    new_schedule, summary = restructure_schedule_for_new_week(
+                        prev_plan,
+                        week_number=next_week_num,
+                        workouts=workouts,
+                        evaluations=evaluations,
+                        profile=profile,
+                        catalog=catalog,
+                        reference_date=ref_today,
+                    )
+                    try:
+                        action_storage.save_plan(email, new_schedule, ref_today)
+                        action_storage.save_week_number(
+                            email, next_week_num, ref_today, restructure_summary=summary
+                        )
+                    except (OSError, ValueError) as exc:
+                        raise HTTPException(500, "Không thể lưu lịch tuần mới tự động.") from exc
+                    USER_SCHEDULES[email] = new_schedule
+                    USER_WEEK_NUMBERS[email] = next_week_num
+                    from backend.routers.progress import clear_auto_applied_baselines
+                    clear_auto_applied_baselines(email)
+                else:
+                    if email not in USER_SCHEDULES:
+                        USER_SCHEDULES[email] = deepcopy(DEFAULT_WEEKLY_SCHEDULE)
+                    stored_week = action_storage.read_latest_week_number(email, ref_today)
+                    if stored_week is not None and email not in USER_WEEK_NUMBERS:
+                        USER_WEEK_NUMBERS[email] = stored_week
     _LOADED_PLAN_WEEKS[email] = week
     return USER_SCHEDULES[email]
 
 
-def _sync_action_plan(email, schedule):
+def _sync_action_plan(email, schedule, *, today: date | None = None):
     if not email or email == "guest":
         return
+    ref_today = today or _today()
     try:
         action_storage.validate_schedule(schedule)
-    except ValueError:
-        return
+    except ValueError as exc:
+        logger.error("Invalid weekly schedule passed to _sync_action_plan for %s: %s", email, exc)
+        raise HTTPException(500, "Không thể lưu lịch tuần do định dạng không hợp lệ.") from exc
     try:
-        if action_storage.plan_path(email).exists():
-            action_storage.read_plan(email)
-        action_storage.save_plan(email, schedule)
+        if action_storage.plan_path(email, ref_today).exists():
+            action_storage.read_plan(email, ref_today)
+        action_storage.save_plan(email, schedule, ref_today)
     except (OSError, ValueError) as exc:
         raise HTTPException(500, "Không thể lưu lịch tuần.") from exc
 
@@ -271,17 +426,17 @@ def _add_catalog_ids(day: dict, catalog: list[dict]) -> None:
 @router.get("/week")
 def get_week(request: Request):
     email = resolve_request_user_email(request) or "guest"
-    schedule = deepcopy(get_user_schedule(email))
-    
-    today_weekday_idx = datetime.now().weekday()
+    today_date = _today()
+    schedule = deepcopy(get_user_schedule(email, today=today_date))
+
+    today_weekday_idx = today_date.weekday()
     today_name = DEFAULT_DAYS[today_weekday_idx]
-    
+
     # Calculate warnings
     warnings_by_day = {}
     catalog = get_catalog()
     for day in schedule:
         _add_catalog_ids(day, catalog)
-    today_date = date.today()
     from backend.routers import progress
 
     with progress._PROGRESS_LOCK:
@@ -293,19 +448,21 @@ def get_week(request: Request):
         if day_warns:
             warnings_by_day[day_name] = day_warns
 
+    week_meta = action_storage.read_week_meta(email, today_date) if email != "guest" else None
     return {
         "schedule": schedule,
         "week_number": USER_WEEK_NUMBERS.get(email, 1),
         "today_name": today_name,
         "today_weekday_index": today_weekday_idx,
         "warnings": warnings_by_day,
+        "week_restructure_summary": week_meta.get("restructure_summary") if isinstance(week_meta, dict) else None,
     }
 
 
 @router.post("/generate")
 def generate_schedule(payload: PlanGenerationRequest, request: Request):
     email = resolve_request_user_email(request) or "guest"
-    profile = (load_profile(email) if email != "guest" else None) or {
+    profile = (_safe_load_profile(email) if email != "guest" else None) or {
         "goal": "Sức bền",
         "fitness_level": "Beginner (Người mới bắt đầu)",
         "restrictions": ["Không có hạn chế nào (Thể trạng hoàn toàn khỏe mạnh)"],
@@ -367,7 +524,7 @@ def swap_exercise(payload: ExerciseSwapRequest, request: Request):
     if match is None:
         raise HTTPException(status_code=400, detail="Không tìm thấy bài tập cần đổi trong ngày này.")
 
-    profile = (load_profile(email) if email != "guest" else None) or {}
+    profile = (_safe_load_profile(email) if email != "guest" else None) or {}
     try:
         equipment, injuries = planner_profile_filters(profile)
     except WorkoutPlanError:
@@ -412,12 +569,13 @@ def swap_exercise(payload: ExerciseSwapRequest, request: Request):
 @action_storage.synchronized_plan
 def reset_schedule(request: Request):
     email = resolve_request_user_email(request) or "guest"
+    ref_today = _today()
     default_plan = deepcopy(DEFAULT_WEEKLY_SCHEDULE)
-    _sync_action_plan(email, default_plan)
+    _sync_action_plan(email, default_plan, today=ref_today)
     USER_SCHEDULES[email] = default_plan
     USER_WEEK_NUMBERS[email] = 1
     if email != "guest":
-        action_storage.save_week_number(email, 1)
+        action_storage.save_week_number(email, 1, today=ref_today, restructure_summary=None)
     from backend.routers.progress import clear_auto_applied_baselines
     clear_auto_applied_baselines(email)
     return {
@@ -431,17 +589,29 @@ def reset_schedule(request: Request):
 @router.post("/next-week")
 @action_storage.synchronized_plan
 def advance_to_next_week(request: Request):
-    """Advance user's weekly schedule to the next week (Split Rotation & Conflict Prevention)."""
+    """Advance user's weekly schedule to the next week using data-driven AI restructuring."""
     email = resolve_request_user_email(request) or "guest"
+    ref_today = _today()
+    current_schedule = get_user_schedule(email, today=ref_today)
     current_week = USER_WEEK_NUMBERS.get(email, 1)
     next_week_num = current_week + 1
-    current_schedule = get_user_schedule(email)
-    new_schedule = generate_next_week_schedule(current_schedule, week_number=next_week_num)
-    _sync_action_plan(email, new_schedule)
+    from backend.routers import progress
+    workouts, evaluations = progress.read_progress_snapshot(email) if email != "guest" else ([], [])
+    profile = _safe_load_profile(email) or {} if email != "guest" else {}
+    new_schedule, summary = restructure_schedule_for_new_week(
+        current_schedule,
+        week_number=next_week_num,
+        workouts=workouts,
+        evaluations=evaluations,
+        profile=profile,
+        catalog=get_catalog(),
+        reference_date=ref_today,
+    )
+    _sync_action_plan(email, new_schedule, today=ref_today)
     USER_SCHEDULES[email] = new_schedule
     USER_WEEK_NUMBERS[email] = next_week_num
     if email != "guest":
-        action_storage.save_week_number(email, next_week_num)
+        action_storage.save_week_number(email, next_week_num, today=ref_today, restructure_summary=summary)
     from backend.routers.progress import clear_auto_applied_baselines
     clear_auto_applied_baselines(email)
     return {
@@ -449,6 +619,7 @@ def advance_to_next_week(request: Request):
         "message": f"🎉 Đã chuyển sang Tuần {next_week_num} thành công! Lịch tập được xoay chuyển nhóm cơ để triệt tiêu xung đột cơ bắp cuối tuần - đầu tuần.",
         "week_number": next_week_num,
         "schedule": new_schedule,
+        "restructure_summary": summary,
     }
 
 
@@ -471,6 +642,7 @@ def upload_custom_plan(payload: PlanUploadRequest, request: Request):
         parsed = parse_uploaded_plan(payload.content.encode("utf-8"), payload.filename)
         if not parsed:
             raise ValueError("Không tìm thấy dữ liệu giáo án trong file.")
+        parsed = _normalize_canonical_schedule(parsed)
         _sync_action_plan(email, parsed)
         USER_SCHEDULES[email] = parsed
         from backend.routers.progress import clear_auto_applied_baselines
@@ -613,14 +785,21 @@ def update_single_day(payload: DayUpdateRequest, request: Request):
                     ex[m_key] = MUSCLES[m_val]
             cleaned_exercises.append(ex)
         
-    canonical_day = schedule[target_idx]["day"]
-    schedule[target_idx] = {
+    existing_day = schedule[target_idx]
+    canonical_day = existing_day["day"]
+    updated_day = {
         "day": canonical_day,
         "focus": payload.focus or ("Nghỉ ngơi phục hồi" if payload.is_rest else "Buổi tập tùy chỉnh"),
         "is_rest": payload.is_rest,
+        "is_completed": bool(existing_day.get("is_completed", False)),
         "ai_reason": "Chỉnh sửa thủ công bởi người dùng.",
         "exercises": [] if payload.is_rest else cleaned_exercises,
     }
+    if existing_day.get("workout_status"):
+        updated_day["workout_status"] = existing_day["workout_status"]
+    if not payload.is_rest and existing_day.get("instant_deload_applied"):
+        updated_day["instant_deload_applied"] = existing_day["instant_deload_applied"]
+    schedule[target_idx] = updated_day
     _sync_action_plan(email, schedule)
     USER_SCHEDULES[email] = schedule
     from backend.routers.progress import clear_auto_applied_baselines
@@ -649,7 +828,7 @@ def check_day_recovery(day: str, request: Request):
     if not day_data:
         return {"has_warnings": False, "warnings": []}
 
-    warns = recovery_warnings(day_data, date.today(), history_snap, schedule)
+    warns = recovery_warnings(day_data, _today(), history_snap, schedule)
     return {
         "has_warnings": len(warns) > 0,
         "warnings": warns,
@@ -748,7 +927,7 @@ def start_day_workout(payload: StartDayWorkoutRequest, request: Request):
     """Starts a workout day, copying it to today and AI-rescheduling remaining days if out-of-order."""
     email = resolve_request_user_email(request) or "guest"
     schedule = get_user_schedule(email)
-    today = date.today()
+    today = _today()
     today_name = DAYS[today.weekday()]
     
     source = next((d for d in schedule if d["day"].lower() == payload.source_day.lower()), None)

@@ -328,7 +328,13 @@ export const ProfileView = {
       const days_per_week = parseInt(container.querySelector("#prof-days").value, 10);
       const session_duration_minutes = parseInt(container.querySelector("#prof-duration").value, 10);
 
-      // Gather restrictions
+      // Gather restrictions (preserve custom/unlisted restrictions saved in profile)
+      const knownRestrValues = new Set(Array.from(cbRestrItems).map((cb) => cb.value));
+      const extraRestrictions = Array.isArray(this.profileData?.restrictions)
+        ? this.profileData.restrictions.filter(
+            (r) => r && r !== cbRestrAll?.value && !knownRestrValues.has(r)
+          )
+        : [];
       const restrictions = [];
       if (cbRestrAll && cbRestrAll.checked) {
         restrictions.push(cbRestrAll.value);
@@ -336,18 +342,30 @@ export const ProfileView = {
         cbRestrItems.forEach((cb) => {
           if (cb.checked) restrictions.push(cb.value);
         });
+        extraRestrictions.forEach((r) => {
+          if (!restrictions.includes(r)) restrictions.push(r);
+        });
       }
       if (restrictions.length === 0) {
         restrictions.push("Không có hạn chế nào (Thể trạng hoàn toàn khỏe mạnh)");
       }
 
-      // Gather equipment
+      // Gather equipment (preserve custom/unlisted equipment saved in profile, e.g. Xà đơn gắn cửa)
+      const knownEquipValues = new Set(Array.from(cbEquipItems).map((cb) => cb.value));
+      const extraEquipment = Array.isArray(this.profileData?.equipment)
+        ? this.profileData.equipment.filter(
+            (eq) => eq && eq !== cbEquipNone?.value && !knownEquipValues.has(eq)
+          )
+        : [];
       const equipment = [];
       if (cbEquipNone && cbEquipNone.checked) {
         equipment.push(cbEquipNone.value);
       } else {
         cbEquipItems.forEach((cb) => {
           if (cb.checked) equipment.push(cb.value);
+        });
+        extraEquipment.forEach((eq) => {
+          if (!equipment.includes(eq)) equipment.push(eq);
         });
       }
       if (equipment.length === 0) {
@@ -357,12 +375,14 @@ export const ProfileView = {
       const updatedPayload = {
         name,
         email,
+        gender: this.profileData?.gender || "Nam",
+        ...(this.profileData?.avatar_url ? { avatar_url: this.profileData.avatar_url } : {}),
         weight_kg,
         height_cm,
         age,
         fitness_level,
         goal,
-        environment: "Tại nhà (Home Workout)",
+        environment: this.profileData?.environment || "Tại nhà (Home Workout)",
         restrictions,
         equipment,
         days_per_week,

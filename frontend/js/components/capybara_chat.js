@@ -13,7 +13,7 @@ import { Store } from "../state.js?v=3.0.0";
 import { Toast } from "./toast.js?v=3.0.1";
 import { createCapyAvatarElement, resolveCapyMood } from "./capybara_expressions.js?v=3.0.0";
 import { createActionCardElement, normalizeActionCard } from "./capybara_action_card.js?v=3.0.0";
-import { CapybaraStorage } from "./capybara_storage.js?v=3.0.0";
+import { CapybaraStorage } from "./capybara_storage.js?v=3.0.1";
 import { VoiceAssistant } from "./voice_assistant.js?v=3.0.1";
 
 const DEFAULT_CHIPS = [
@@ -221,13 +221,35 @@ export const CapybaraChat = {
         signal,
       });
       if (!this._isSessionStillBound(nextKey, nextToken, version)) return;
-      if (res && res.authenticated && Array.isArray(res.messages) && res.messages.length > 0) {
-        this.messages = res.messages;
-        CapybaraStorage.writeLocalHistory(nextKey, this.messages);
-        this.setSyncWarning(null);
-        if (this.messagesContainer) {
-          this.renderMessages();
-          if (this.isOpen) this.scrollToBottom(false);
+      if (res && res.authenticated && Array.isArray(res.messages)) {
+        const localDirty = CapybaraStorage.isLocalDirty(nextKey);
+        if (localDirty && this.messages.length > 0 && this.messages.length >= res.messages.length) {
+          await API.capybara.saveHistory(this.messages, {
+            sessionToken: nextToken,
+            expectedUser: nextKey,
+            signal,
+          });
+          if (!this._isSessionStillBound(nextKey, nextToken, version)) return;
+          CapybaraStorage.setLocalDirty(nextKey, false);
+          this.setSyncWarning(null);
+        } else if (res.messages.length > 0) {
+          this.messages = res.messages;
+          CapybaraStorage.writeLocalHistory(nextKey, this.messages);
+          CapybaraStorage.setLocalDirty(nextKey, false);
+          this.setSyncWarning(null);
+          if (this.messagesContainer) {
+            this.renderMessages();
+            if (this.isOpen) this.scrollToBottom(false);
+          }
+        } else {
+          // Server history was cleared remotely while localStorage held stale messages
+          CapybaraStorage.removeLocalHistory(nextKey);
+          this.loadMessages();
+          this.setSyncWarning(null);
+          if (this.messagesContainer) {
+            this.renderMessages();
+            if (this.isOpen) this.scrollToBottom(false);
+          }
         }
       }
     }, 120, {
@@ -455,7 +477,7 @@ export const CapybaraChat = {
     this.modal.classList.add("active");
 
     // Lock companion wandering & speech bubble while chat is open
-    import("./capybara.js?v=3.0.4").then((m) => {
+    import("./capybara.js?v=3.0.5").then((m) => {
       m.Capybara?.setChatOpen?.(true);
     });
 
@@ -474,7 +496,7 @@ export const CapybaraChat = {
     this.stopVoice();
 
     // Unlock companion & restore speech bubble cycle cleanly
-    import("./capybara.js?v=3.0.4").then((m) => {
+    import("./capybara.js?v=3.0.5").then((m) => {
       m.Capybara?.setChatOpen?.(false);
     });
   },
@@ -546,11 +568,13 @@ export const CapybaraChat = {
         });
         if (!this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot)) return;
         if (res && res.success) {
+          CapybaraStorage.setLocalDirty(userKeySnapshot, false);
           this.setSyncWarning(null);
         }
       }, 250, {
         onError: (err) => {
           if (!this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot)) return;
+          CapybaraStorage.setLocalDirty(userKeySnapshot, true);
           const warnMsg = err?.message || "Chưa đồng bộ được lịch sử lên máy chủ. Dữ liệu hiện chỉ còn ở local.";
           this.setSyncWarning(warnMsg);
           Toast.warning(warnMsg);
@@ -1094,6 +1118,7 @@ export const CapybaraChat = {
       void this.speakReply(res?.reply || "Capybara nghe bạn rồi!");
 
       if (userKeySnapshot && res.persisted === false) {
+        CapybaraStorage.setLocalDirty(userKeySnapshot, true);
         const warnMsg = res.persistence_error || "Không thể lưu lịch sử lên máy chủ. Dữ liệu hiện chỉ còn ở local.";
         this.setSyncWarning(warnMsg);
         Toast.warning(warnMsg);
@@ -1103,6 +1128,7 @@ export const CapybaraChat = {
         this.saveMessages(true);
       } else {
         if (userKeySnapshot && res.persisted) {
+          CapybaraStorage.setLocalDirty(userKeySnapshot, false);
           this.setSyncWarning(null);
         }
         this.saveMessages(false);
@@ -1127,6 +1153,7 @@ export const CapybaraChat = {
         actionCard: null,
       });
       if (userKeySnapshot) {
+        CapybaraStorage.setLocalDirty(userKeySnapshot, true);
         const msg = err?.message || "Mất kết nối máy chủ — tin nhắn mới chỉ được lưu cục bộ (localStorage).";
         this.setSyncWarning(msg);
         Toast.warning(msg);

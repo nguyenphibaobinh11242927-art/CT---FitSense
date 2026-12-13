@@ -543,3 +543,102 @@ test("measureTrackedAngle rejects upright standing posture for floor push-ups wh
   assert.ok(Number.isFinite(pushAngle) && pushAngle < 140);
   assert.equal(view.postureGateBlocked, false);
 });
+
+test("Set completion, rest timer, manual rest action, and exercise switching never get stuck at old 5/5 reps", async () => {
+  const switchCalls = [];
+  const restCalls = [];
+  let playCalls = 0;
+  let resolveSwitchPromise = null;
+  const {view} = workoutView({
+    sessionApi: {
+      async switchExercise(...args) {
+        switchCalls.push(args);
+        if (resolveSwitchPromise) {
+          return new Promise(resolve => { resolveSwitchPromise = () => resolve({rep_count: 0}); });
+        }
+        return {rep_count: 0};
+      },
+    },
+  });
+  Object.assign(view, {
+    sessionId: "pushup-sets-sess",
+    workoutMode: "ai",
+    isWorkingOut: true,
+    exerciseList: [
+      {id: "push_up", name: "Hít đất chuẩn", sets: 2, reps: 5, rest_sec: 60},
+      {id: "squat", name: "Squat thể dục", sets: 2, reps: 5, rest_sec: 45},
+    ],
+    currentExerciseIdx: 0,
+    exerciseId: "push_up",
+    exerciseName: "Hít đất chuẩn",
+    currentSet: 1,
+    totalSets: 2,
+    targetReps: 5,
+    restDurationSec: 60,
+    repCount: 5,
+    setCompletionPending: true,
+    updateHUDDisplay() {},
+    updateSetsDisplay() {},
+    renderUpNextListUI() {},
+    renderManualBulkList() {},
+    startRestTimer(sec, info, cb) {
+      this.isResting = true;
+      this.onRestFinishCallback = cb || null;
+      restCalls.push({sec, info, hasCb: Boolean(cb)});
+    },
+  });
+
+  // 1. Manual "rest" button/voice when set reached 5/5 completes the set -> Set 2, 0 reps
+  assert.equal(await view.runWorkoutAction("rest", true), true);
+  assert.equal(view.currentSet, 2);
+  assert.equal(view.repCount, 0);
+  assert.equal(view.setCompletionPending, false);
+  assert.equal(view.isResting, true);
+  view.finishRestPeriod();
+  assert.equal(view.isResting, false);
+  assert.equal(view.currentSet, 2);
+  assert.equal(view.repCount, 0);
+
+  // 2. Jumping away (e.g. Squat) and returning to Push-up resumes Set 2/2 (NOT Set 1 with old 5/5)
+  assert.equal(await view.jumpToExercise(1), true);
+  assert.equal(view.currentExerciseIdx, 1);
+  assert.equal(view.currentSet, 1);
+  assert.equal(await view.jumpToExercise(0), true);
+  assert.equal(view.currentExerciseIdx, 0);
+  assert.equal(view.currentSet, 2);
+  assert.equal(view.repCount, 0);
+  assert.equal(switchCalls.at(-1)[4], 2);
+
+  // 3. Safety guard: exiting bare rest while setCompletionPending / 5/5 advances without restarting rest
+  view.currentSet = 1;
+  view.repCount = 5;
+  view.setCompletionPending = true;
+  view.isResting = true;
+  view.onRestFinishCallback = null;
+  view.finishRestPeriod();
+  assert.equal(view.isResting, false);
+  assert.equal(view.currentSet, 2);
+  assert.equal(view.repCount, 0);
+
+  // 4. Last set (2/2) completion + finishRestPeriod awaits switchExercise BEFORE resuming video playback
+  view.currentSet = 2;
+  view.repCount = 5;
+  view.videoSourceType = "file";
+  view.videoEl = {paused: true, ended: false, play: () => { playCalls++; return Promise.resolve(); }};
+  view.completeCurrentSet();
+  assert.ok(view.completedExercises.has(0));
+  assert.equal(typeof view.onRestFinishCallback, "function");
+  view._videoPausedByRest = true;
+  resolveSwitchPromise = () => {};
+  view.finishRestPeriod();
+  assert.equal(playCalls, 0);
+  await new Promise(resolve => setImmediate(resolve));
+  resolveSwitchPromise();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.currentExerciseIdx, 1);
+  assert.equal(view.exerciseId, "squat");
+  assert.equal(view.currentSet, 1);
+  assert.equal(view.repCount, 0);
+  assert.equal(playCalls, 1);
+});

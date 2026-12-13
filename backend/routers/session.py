@@ -1,13 +1,17 @@
 """Live Workout AI Session and FSM Rep Counter Router."""
 
 import base64
+import json
+import logging
+import os
 import re
+import tempfile
 import uuid
 from pathlib import Path
-from threading import Lock
-from time import monotonic
+from threading import Lock, RLock
+from time import monotonic, time as wall_time
 from typing import Any
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 
 from backend.schemas import (
     FSMRepRequest,
@@ -23,9 +27,13 @@ from src.fsm_rep_counter import RepCounterFSM
 from src.session_view import DEFAULT_SESSION_EXERCISES
 from src.squat_correction import SquatCorrection
 
+logger = logging.getLogger("fitsense.session")
 router = APIRouter(prefix="/api/session", tags=["Workout Session"])
 
 ACTIVE_SESSIONS: dict[str, dict[str, Any]] = {}
+ACTIVE_SESSIONS_FILE = Path(__file__).resolve().parents[2] / "data" / "private" / "active_sessions.json"
+_ACTIVE_SESSIONS_STORE_LOCK = RLock()
+_PERSISTED_SESSION_SEQ: dict[str, int] = {}
 ACTIVE_IDLE_TIMEOUT_SECONDS = 120.0
 _MAX_ACTIVE_SESSIONS = 256
 _FINISHED_SESSION_TTL_SECONDS = 3600.0
@@ -140,6 +148,7 @@ def start_session(payload: SessionStartRequest, request: Request = None):
         "session_id": session_id,
         "owner_email": owner_email,
         "created_at": monotonic(),
+        "created_epoch": wall_time(),
         "exercise_id": payload.exercise_id,
         "exercise_name": ex_name,
         "exercise_list": list(payload.exercise_list or []),
@@ -160,7 +169,10 @@ def start_session(payload: SessionStartRequest, request: Request = None):
         "lock": Lock(),
         "fsm": _create_fsm_for_exercise(payload.exercise_id),
         "correction": SquatCorrection() if payload.exercise_id == "squat" else None,
+        "_last_persisted_at": monotonic(),
+        "_persist_seq": 0,
     }
+    _persist_session_snapshot(session)
     return {
         "success": True,
         **_summary(session),
@@ -175,8 +187,166 @@ def _positive_int(value, default: int) -> int:
     return max(1, int(match.group())) if match else default
 
 
+def _serialize_session(session: dict[str, Any]) -> dict[str, Any]:
+    active_sec = _get_active_seconds(session)
+    serialized: dict[str, Any] = {
+        "session_id": session["session_id"],
+        "owner_email": session.get("owner_email"),
+        "created_epoch": float(session.get("created_epoch") or wall_time()),
+        "finished_epoch": session.get("finished_epoch"),
+        "exercise_id": session["exercise_id"],
+        "exercise_name": session["exercise_name"],
+        "exercise_list": list(session.get("exercise_list") or []),
+        "target_reps": int(session["target_reps"]),
+        "current_set": int(session["current_set"]),
+        "total_sets": int(session["total_sets"]),
+        "exercise_index": int(session["exercise_index"]),
+        "planned_targets": {str(k): int(v) for k, v in (session.get("planned_targets") or {}).items()},
+        "mode": session["mode"],
+        "day": session.get("day"),
+        "status": session["status"],
+        "user_paused": bool(session.get("user_paused")),
+        "last_frame_id": int(session.get("last_frame_id") or 0),
+        "active_seconds": float(active_sec),
+        "fsm_rep_count": int(session["fsm"].rep_count),
+        "persist_seq": int(session.get("_persist_seq") or 0),
+        "set_reps": [
+            [int(idx), str(ex_id), int(set_num), int(reps)]
+            for (idx, ex_id, set_num), reps in (session.get("set_reps") or {}).items()
+        ],
+    }
+    if "result" in session:
+        serialized["result"] = session["result"]
+    return serialized
+
+
+def _deserialize_session(raw: dict[str, Any]) -> dict[str, Any]:
+    ex_id = str(raw["exercise_id"])
+    fsm = _create_fsm_for_exercise(ex_id)
+    fsm.rep_count = int(raw.get("fsm_rep_count") or 0)
+    planned_targets: dict[int, int] = {}
+    for k, v in (raw.get("planned_targets") or {}).items():
+        try:
+            planned_targets[int(k)] = int(v)
+        except (TypeError, ValueError):
+            continue
+    set_reps: dict[tuple[int, str, int], int] = {}
+    for item in raw.get("set_reps") or []:
+        if isinstance(item, list) and len(item) == 4:
+            set_reps[(int(item[0]), str(item[1]), int(item[2]))] = int(item[3])
+    restored: dict[str, Any] = {
+        "session_id": str(raw["session_id"]),
+        "owner_email": raw.get("owner_email"),
+        "created_at": monotonic(),
+        "created_epoch": float(raw.get("created_epoch") or wall_time()),
+        "exercise_id": ex_id,
+        "exercise_name": str(raw.get("exercise_name") or ex_id),
+        "exercise_list": list(raw.get("exercise_list") or []),
+        "target_reps": int(raw.get("target_reps") or 10),
+        "current_set": int(raw.get("current_set") or 1),
+        "total_sets": int(raw.get("total_sets") or 3),
+        "exercise_index": int(raw.get("exercise_index") or 0),
+        "planned_targets": planned_targets,
+        "mode": str(raw.get("mode") or "ai"),
+        "day": raw.get("day"),
+        "status": str(raw.get("status") or "paused"),
+        "user_paused": bool(raw.get("user_paused")),
+        "last_frame_id": int(raw.get("last_frame_id") or 0),
+        "active_seconds": float(raw.get("active_seconds") or 0.0),
+        "last_activity_at": None,
+        "activity_angle": None,
+        "set_reps": set_reps,
+        "lock": Lock(),
+        "fsm": fsm,
+        "correction": SquatCorrection() if ex_id == "squat" else None,
+        "_last_persisted_at": monotonic(),
+        "_persist_seq": int(raw.get("persist_seq") or 0),
+    }
+    if raw.get("finished_epoch") is not None:
+        restored["finished_epoch"] = float(raw["finished_epoch"])
+        restored["finished_at"] = monotonic()
+    if "result" in raw:
+        restored["result"] = raw["result"]
+    return restored
+
+
+def _read_sessions_store() -> dict[str, dict[str, Any]]:
+    if not ACTIVE_SESSIONS_FILE.exists():
+        return {}
+    try:
+        data = json.loads(ACTIVE_SESSIONS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    now_epoch = wall_time()
+    out: dict[str, dict[str, Any]] = {}
+    for sid, rec in data.items():
+        if not isinstance(sid, str) or not isinstance(rec, dict):
+            continue
+        if rec.get("status") in ("completed", "abandoned"):
+            finished_epoch = rec.get("finished_epoch") or rec.get("created_epoch") or now_epoch
+            if (now_epoch - float(finished_epoch)) > _FINISHED_SESSION_TTL_SECONDS:
+                continue
+        out[sid] = rec
+    return out
+
+
+def _write_session_snapshot(snapshot: dict[str, Any], seq: int | None = None, *, force: bool = False) -> None:
+    sid = snapshot["session_id"]
+    with _ACTIVE_SESSIONS_STORE_LOCK:
+        if not force and seq is not None and seq < _PERSISTED_SESSION_SEQ.get(sid, 0):
+            return
+        store = _read_sessions_store()
+        store[sid] = snapshot
+        while len(store) > _MAX_ACTIVE_SESSIONS:
+            finished = [k for k, v in store.items() if v.get("status") in ("completed", "abandoned")]
+            victim = finished[0] if finished else next(iter(store))
+            store.pop(victim, None)
+            _PERSISTED_SESSION_SEQ.pop(victim, None)
+        ACTIVE_SESSIONS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", dir=ACTIVE_SESSIONS_FILE.parent, suffix=".tmp", delete=False
+            ) as stream:
+                tmp_path = Path(stream.name)
+                json.dump(store, stream, ensure_ascii=False, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp_path, ACTIVE_SESSIONS_FILE)
+            if seq is not None:
+                _PERSISTED_SESSION_SEQ[sid] = max(_PERSISTED_SESSION_SEQ.get(sid, 0), seq)
+        except OSError:
+            logger.exception("Failed persisting workout session %s", sid)
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+
+
+def _persist_session_snapshot(session: dict[str, Any], *, force: bool = True) -> None:
+    seq = int(session.get("_persist_seq") or 0) + 1
+    session["_persist_seq"] = seq
+    snapshot = _serialize_session(session)
+    _write_session_snapshot(snapshot, seq, force=force)
+
+
+def _load_session_from_disk(session_id: str) -> dict[str, Any] | None:
+    with _ACTIVE_SESSIONS_STORE_LOCK:
+        raw = _read_sessions_store().get(session_id)
+        if raw is None:
+            return None
+        try:
+            restored = _deserialize_session(raw)
+        except (KeyError, TypeError, ValueError):
+            logger.warning("Ignoring malformed persisted workout session %s", session_id)
+            return None
+        ACTIVE_SESSIONS.setdefault(session_id, restored)
+        return ACTIVE_SESSIONS[session_id]
+
+
 def _session(session_id: str):
-    session = ACTIVE_SESSIONS.get(session_id)
+    session = ACTIVE_SESSIONS.get(session_id) or _load_session_from_disk(session_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy phiên tập.")
     return session
@@ -278,6 +448,7 @@ def set_session_pause(payload: SessionPauseRequest, request: Request = None):
             _reset_tracking(session)
             session["user_paused"] = payload.paused
         session["status"] = "paused" if payload.paused or session["mode"] == "ai" else "active"
+        _persist_session_snapshot(session)
         return _summary(session)
 
 
@@ -289,10 +460,15 @@ def record_manual_activity(payload: SessionActivityRequest, request: Request = N
         _require_open(session)
         if payload.resting is True:
             _close_active_window(session)
+            _persist_session_snapshot(session)
             return {"success": True}
         if session["mode"] != "manual" or session["user_paused"]:
             raise HTTPException(status_code=409, detail="Phiên hiện không nhận thao tác tập thủ công.")
         _record_active_signal(session)
+        now = monotonic()
+        if (now - float(session.get("_last_persisted_at") or 0.0)) >= 5.0:
+            session["_last_persisted_at"] = now
+            _persist_session_snapshot(session)
         return {"success": True}
 
 
@@ -318,15 +494,22 @@ def switch_session_exercise(payload: SessionSwitchExerciseRequest, request: Requ
         )
         session["planned_targets"][index] = payload.target_reps * payload.total_sets
         _open_set(session)
+        _persist_session_snapshot(session)
         return {
             "success": True, **_summary(session), "exercise_name": ex_name, "total_sets": payload.total_sets,
         }
 
 
 @router.post("/fsm-rep")
-def process_frame_angle(payload: FSMRepRequest, request: Request = None):
+async def process_frame_angle(
+    payload: FSMRepRequest,
+    background_tasks: BackgroundTasks = None,
+    request: Request = None,
+):
     session = _session(payload.session_id)
     _require_session_access(session, request)
+    snapshot = None
+    persist_seq = None
     with session["lock"]:
         _require_open(session)
         if session["mode"] != "ai" or session["user_paused"]:
@@ -335,10 +518,20 @@ def process_frame_angle(payload: FSMRepRequest, request: Request = None):
             raise HTTPException(status_code=409, detail="Khung hình không thuộc bài đang tập.")
         if payload.frame_id is not None and payload.frame_id <= session["last_frame_id"]:
             raise HTTPException(status_code=409, detail="Khung hình đã được xử lý.")
+        prev_set = session["current_set"]
         feedback = _process_frame(session, payload)
         if payload.frame_id is not None:
             session["last_frame_id"] = payload.frame_id
-        return feedback
+        if feedback.get("rep_incremented") or session["current_set"] != prev_set:
+            persist_seq = int(session.get("_persist_seq") or 0) + 1
+            session["_persist_seq"] = persist_seq
+            snapshot = _serialize_session(session)
+    if snapshot is not None:
+        if background_tasks is not None:
+            background_tasks.add_task(_write_session_snapshot, snapshot, persist_seq)
+        else:
+            _write_session_snapshot(snapshot, persist_seq)
+    return feedback
 
 
 def _process_frame(session: dict, payload: FSMRepRequest):
@@ -572,11 +765,12 @@ def _build_session_exercises(
 
 @router.post("/finish")
 def finish_session(payload: SessionFinishRequest, request: Request = None):
-    from backend.routers.progress import record_workout, sync_user_progress_for_request
+    from backend.routers.auth import resolve_request_user_email
+    from backend.routers.progress import record_workout
 
     session = _session(payload.session_id)
     _require_session_access(session, request)
-    email = sync_user_progress_for_request(request)
+    resolved_email = resolve_request_user_email(request) or session.get("owner_email")
     with session["lock"]:
         if "result" in session:
             return session["result"]
@@ -610,12 +804,15 @@ def finish_session(payload: SessionFinishRequest, request: Request = None):
             sets=summary["sets"],
             exercises=session_exercises,
             active_seconds=effective_active_seconds,
-            email=email,
+            email=resolved_email,
+            allow_current_fallback=False,
         )
         session["status"] = payload.outcome
         session["finished_at"] = monotonic()
+        session["finished_epoch"] = wall_time()
         session["result"] = {
             "success": True, "calories_burned": est_calories, "record": record,
             "message": "Đã lưu buổi tập bỏ dở." if payload.outcome == "abandoned" else f"Đã ghi nhận {reps} reps!",
         }
+        _persist_session_snapshot(session)
         return session["result"]

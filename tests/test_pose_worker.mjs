@@ -650,3 +650,555 @@ test("requestVideoFrameCallback uses event-driven pacing without scheduling busy
   await flush();
   assert.equal(frameSent, 2);
 });
+
+test("live camera uses 256px capture, dispatches immediately on worker completion without cooldown, and requests prefer-gpu", async () => {
+  const sentMessages = [];
+  const offscreenDims = [];
+  let vfcCallback = null;
+  let now = 0;
+
+  const video = {
+    readyState: 2,
+    paused: false,
+    ended: false,
+    currentTime: 0,
+    videoWidth: 640,
+    videoHeight: 480,
+    requestVideoFrameCallback(cb) {
+      vfcCallback = cb;
+      return 1;
+    },
+    cancelVideoFrameCallback() {},
+  };
+
+  class MockOffscreenCanvas {
+    constructor(width, height) {
+      this.width = width;
+      this.height = height;
+      offscreenDims.push([width, height]);
+    }
+    getContext() {
+      return {
+        imageSmoothingEnabled: true,
+        imageSmoothingQuality: "high",
+        drawImage() {},
+      };
+    }
+    transferToImageBitmap() {
+      return { close() {}, viaOffscreen: true };
+    }
+  }
+
+  let finishFrame = null;
+  class PoseWorker {
+    postMessage(message, transfer = []) {
+      sentMessages.push(message);
+      if (message.type === "init") {
+        queueMicrotask(() => this.onmessage({data: {type: "ready", delegate: "CPU"}}));
+      } else if (message.type === "frame") {
+        transfer[0].close();
+        finishFrame = (resultNow) => {
+          now = resultNow;
+          this.onmessage({
+            data: {type: "result", id: message.id, capturedAt: message.timestamp, landmarks: null, delegate: "CPU", inferMs: 120},
+          });
+        };
+      }
+    }
+    terminate() {}
+  }
+
+  const source = readFileSync(new URL("../frontend/js/views/workout.js", import.meta.url), "utf8")
+    .replace(/import\.meta\.url/g, '"http://localhost/js/views/workout.js"')
+    .replace(/^import .*;\r?$/gm, "")
+    .replace("export const WorkoutView", "const WorkoutView");
+  const view = runInNewContext(source + "\nWorkoutView", {
+    API: {session: {}},
+    Toast: {success() {}, error() {}, info() {}},
+    Worker: PoseWorker,
+    URL,
+    OffscreenCanvas: MockOffscreenCanvas,
+    createImageBitmap: async () => ({ close() {} }),
+    fetch: async () => ({ok: true, arrayBuffer: async () => new ArrayBuffer(16)}),
+    navigator: {userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32", maxTouchPoints: 0},
+    window: {location: {origin: "http://localhost"}},
+    document: {getElementById: () => null},
+    performance: {now: () => now},
+    requestAnimationFrame() { return 1; },
+    cancelAnimationFrame() {},
+    queueMicrotask,
+    setTimeout,
+    clearTimeout,
+    console: {info() {}, warn() {}, error() {}, debug() {}, log() {}},
+  });
+
+  view.videoSourceType = "camera";
+  view.videoEl = video;
+  view.canvasEl = {width: 0, height: 0};
+  view.ctx = {drawImage() {}, clearRect() {}};
+  view.dispatchAngleToFSM = () => true;
+  view.evaluatePosePositioning = () => false;
+  view.resetXGesture = () => {};
+  view.startFrameAnalysisLoop();
+
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  await flush();
+  await flush();
+  assert.equal(sentMessages.some((m) => m.type === "prefer-gpu"), true);
+
+  // Frame 1 captured at t=100 (256x192)
+  now = 100;
+  vfcCallback();
+  await flush();
+  assert.deepEqual(offscreenDims[0], [256, 192]);
+  assert.equal(sentMessages.filter((m) => m.type === "frame").length, 1);
+
+  // New camera frame arrives at t=135 while worker is still busy -> queued in hasNewVideoFrame
+  now = 135;
+  vfcCallback();
+  await flush();
+  assert.equal(sentMessages.filter((m) => m.type === "frame").length, 1);
+
+  // Worker completes at t=140 -> live camera dispatches Frame 2 immediately WITHOUT adaptiveCooldown or waiting for next VFC
+  finishFrame(140);
+  await flush();
+  assert.equal(sentMessages.filter((m) => m.type === "frame").length, 2);
+});
+
+test("live camera extremum queue preserves 88->165 transition across in-flight HTTP request and flushes immediately on settle", async () => {
+  const sentToBackend = [];
+  let pendingResolve = null;
+  const rafQueue = [];
+  let now = 0;
+
+  const video = {
+    readyState: 2,
+    paused: false,
+    ended: false,
+    currentTime: 0,
+    videoWidth: 640,
+    videoHeight: 480,
+  };
+
+  const makeSquatLandmarks = (kneeAngleDeg) => {
+    const pose = Array.from({length: 33}, () => ({x: 0.5, y: 0.5, visibility: 0.0, presence: 0.0}));
+    const rad = (kneeAngleDeg * Math.PI) / 180;
+    // Knee at (0.5, 0.5), hip up (0.5, 0.3), ankle rotated by kneeAngleDeg around knee
+    pose[11] = {x: 0.5, y: 0.2, visibility: 0.99, presence: 0.99};
+    pose[23] = {x: 0.5, y: 0.3, visibility: 0.99, presence: 0.99};
+    pose[25] = {x: 0.5, y: 0.5, visibility: 0.99, presence: 0.99};
+    pose[27] = {
+      x: 0.5 + 0.2 * Math.sin(Math.PI - rad),
+      y: 0.5 + 0.2 * Math.cos(Math.PI - rad),
+      visibility: 0.99,
+      presence: 0.99,
+    };
+    return pose;
+  };
+
+  let workerInstance = null;
+  class PoseWorker {
+    constructor() { workerInstance = this; }
+    postMessage(message, transfer = []) {
+      if (message.type === "init") {
+        queueMicrotask(() => this.onmessage({data: {type: "ready", delegate: "GPU"}}));
+      } else if (message.type === "frame") {
+        transfer[0].close();
+      }
+    }
+    terminate() {}
+  }
+
+  const source = readFileSync(new URL("../frontend/js/views/workout.js", import.meta.url), "utf8")
+    .replace(/import\.meta\.url/g, '"http://localhost/js/views/workout.js"')
+    .replace(/^import .*;\r?$/gm, "")
+    .replace("export const WorkoutView", "const WorkoutView");
+  const view = runInNewContext(source + "\nWorkoutView", {
+    API: {
+      session: {
+        sendAngle(_sid, angle) {
+          sentToBackend.push({angle, seq: sentToBackend.length + 1});
+          return new Promise((resolve) => {
+            pendingResolve = resolve;
+          });
+        },
+      },
+    },
+    Toast: {success() {}, error() {}, info() {}},
+    Worker: PoseWorker,
+    URL,
+    OffscreenCanvas: class {
+      constructor(w, h) { this.width = w; this.height = h; }
+      getContext() { return { drawImage() {} }; }
+      transferToImageBitmap() { return { close() {} }; }
+    },
+    createImageBitmap: async () => ({ close() {} }),
+    fetch: async () => ({ok: true, arrayBuffer: async () => new ArrayBuffer(16)}),
+    navigator: {userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32", maxTouchPoints: 0},
+    window: {location: {origin: "http://localhost"}, speechSynthesis: {getVoices: () => [], cancel() {}, speak() {}}},
+    document: {getElementById: () => null, querySelector: () => null},
+    performance: {now: () => now},
+    requestAnimationFrame(cb) { rafQueue.push(cb); return rafQueue.length; },
+    cancelAnimationFrame() {},
+    queueMicrotask,
+    setTimeout,
+    clearTimeout,
+    console: {info() {}, warn() {}, error() {}, debug() {}, log() {}},
+  });
+
+  Object.assign(view, {
+    sessionId: "live-cam-sess",
+    workoutMode: "ai",
+    isWorkingOut: true,
+    isResting: false,
+    exerciseId: "squat",
+    exerciseName: "Squat thể dục",
+    targetReps: 10,
+    currentSet: 1,
+    totalSets: 3,
+    currentState: "STATE_GOING_DOWN",
+    videoSourceType: "camera",
+    videoEl: video,
+    canvasEl: {width: 0, height: 0},
+    ctx: {drawImage() {}, clearRect() {}},
+    evaluatePosePositioning() { return true; },
+    resetXGesture() {},
+    updateHUDDisplay(_a, state) { this.currentState = state; },
+  });
+
+  view.startFrameAnalysisLoop();
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  await flush();
+  await flush();
+
+  const pushPoseResult = (id, capturedAt, angleDeg, tickNow) => {
+    now = tickNow;
+    video.currentTime += 1 / 30;
+    workerInstance.onmessage({
+      data: {type: "result", id, capturedAt, landmarks: makeSquatLandmarks(angleDeg), delegate: "GPU", inferMs: 15},
+    });
+    rafQueue.shift()();
+  };
+
+  // Frame 1: 120° going down -> dispatched immediately, stays in flight
+  pushPoseResult(1, 100, 120, 115);
+  assert.equal(sentToBackend.length, 1);
+
+  // While Frame 1 HTTP request is STILL in flight and currentState is still "STATE_GOING_DOWN":
+  // Frame 2 hits bottom 85°, Frame 3 rises to completion 168°
+  pushPoseResult(2, 133, 85, 148);
+  pushPoseResult(3, 166, 168, 181);
+  assert.equal(sentToBackend.length, 1);
+
+  // Settle Frame 1 -> _onPoseRequestSettled immediately flushes 85° (WITHOUT waiting for another worker frame!)
+  pendingResolve({rep_count: 0, state: "STATE_GOING_DOWN", depth_pct: 55, angle: 120});
+  await flush();
+  assert.equal(sentToBackend.length, 2);
+  assert.ok(sentToBackend[1].angle <= 90, `expected bottom angle <= 90, got ${sentToBackend[1].angle}`);
+
+  // Settle bottom 85° -> _onPoseRequestSettled immediately flushes completion peak 168°
+  pendingResolve({rep_count: 0, state: "STATE_DOWN", depth_pct: 100, angle: sentToBackend[1].angle});
+  await flush();
+  assert.equal(sentToBackend.length, 3);
+  assert.ok(sentToBackend[2].angle >= 160, `expected completion angle >= 160, got ${sentToBackend[2].angle}`);
+
+  // Settle 168° -> rep incremented!
+  pendingResolve({rep_count: 1, rep_incremented: true, state: "STATE_UP", depth_pct: 0, angle: sentToBackend[2].angle});
+  await flush();
+  assert.equal(view.repCount, 1);
+});
+
+function createInstantRepHarness({targetReps = 10, initialState = "STATE_UP", exerciseId = "squat"} = {}) {
+  const sentToBackend = [];
+  const resolveQueue = [];
+  const voiceEvents = [];
+  const toasts = [];
+  const rafQueue = [];
+  let now = 0;
+
+  const elements = new Map([
+    ["hud-rep-count", {textContent: "0", style: {}}],
+    ["rep-progress-circle", {style: {strokeDashoffset: "440"}}],
+    ["hud-angle-val", {textContent: "—", style: {}}],
+    ["hud-fsm-badge", {textContent: initialState, style: {}}],
+    ["hud-depth-bar", {style: {width: "0%"}}],
+    ["hud-depth-percent", {textContent: "0%", style: {}}],
+    ["hud-coach-banner", {textContent: "", className: "hud-coach-banner", classList: {contains: () => false}}],
+  ]);
+
+  const video = {
+    readyState: 2,
+    paused: false,
+    ended: false,
+    currentTime: 0,
+    videoWidth: 640,
+    videoHeight: 480,
+  };
+
+  let workerInstance = null;
+  class PoseWorker {
+    constructor() { workerInstance = this; }
+    postMessage(message, transfer = []) {
+      if (message.type === "init") {
+        queueMicrotask(() => this.onmessage({data: {type: "ready", delegate: "GPU"}}));
+      } else if (message.type === "frame") {
+        transfer[0].close();
+      }
+    }
+    terminate() {}
+  }
+
+  const source = readFileSync(new URL("../frontend/js/views/workout.js", import.meta.url), "utf8")
+    .replace(/import\.meta\.url/g, '"http://localhost/js/views/workout.js"')
+    .replace(/^import .*;\r?$/gm, "")
+    .replace("export const WorkoutView", "const WorkoutView");
+  const view = runInNewContext(source + "\nWorkoutView", {
+    API: {
+      session: {
+        sendAngle(_sid, angle) {
+          sentToBackend.push({angle, seq: sentToBackend.length + 1});
+          return new Promise((resolve) => {
+            resolveQueue.push(resolve);
+          });
+        },
+      },
+    },
+    Toast: {success(m) { toasts.push(m); }, error() {}, info() {}},
+    Worker: PoseWorker,
+    URL,
+    OffscreenCanvas: class {
+      constructor(w, h) { this.width = w; this.height = h; }
+      getContext() { return { drawImage() {} }; }
+      transferToImageBitmap() { return { close() {} }; }
+    },
+    createImageBitmap: async () => ({ close() {} }),
+    fetch: async () => ({ok: true, arrayBuffer: async () => new ArrayBuffer(16)}),
+    navigator: {userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32", maxTouchPoints: 0},
+    window: {location: {origin: "http://localhost"}, speechSynthesis: {getVoices: () => [], cancel() {}, speak() {}}},
+    document: {
+      getElementById: (id) => elements.get(id) || null,
+      querySelector: () => null,
+    },
+    performance: {now: () => now},
+    requestAnimationFrame(cb) { rafQueue.push(cb); return rafQueue.length; },
+    cancelAnimationFrame() {},
+    queueMicrotask,
+    setTimeout,
+    clearTimeout,
+    console: {info() {}, warn() {}, error() {}, debug() {}, log() {}},
+  });
+
+  view.voiceCoach = {
+    enabled: true,
+    busy: false,
+    receive(event) { voiceEvents.push(event); },
+    stop() {},
+  };
+  Object.assign(view, {
+    sessionId: "instant-rep-sess",
+    workoutMode: "ai",
+    isWorkingOut: true,
+    isResting: false,
+    exerciseId,
+    exerciseName: "Squat thể dục",
+    targetReps,
+    currentSet: 1,
+    totalSets: 3,
+    currentState: initialState,
+    videoSourceType: "camera",
+    videoEl: video,
+    canvasEl: {width: 0, height: 0},
+    ctx: {drawImage() {}, clearRect() {}},
+    evaluatePosePositioning() { return true; },
+    resetXGesture() {},
+    startRestTimer() { this.isResting = true; },
+    updateSetsDisplay() {},
+    renderUpNextListUI() {},
+  });
+
+  const makeSquatLandmarks = (kneeAngleDeg) => {
+    const pose = Array.from({length: 33}, () => ({x: 0.5, y: 0.5, visibility: 0.0, presence: 0.0}));
+    const rad = (kneeAngleDeg * Math.PI) / 180;
+    pose[11] = {x: 0.5, y: 0.2, visibility: 0.99, presence: 0.99};
+    pose[23] = {x: 0.5, y: 0.3, visibility: 0.99, presence: 0.99};
+    pose[25] = {x: 0.5, y: 0.5, visibility: 0.99, presence: 0.99};
+    pose[27] = {
+      x: 0.5 + 0.2 * Math.sin(Math.PI - rad),
+      y: 0.5 + 0.2 * Math.cos(Math.PI - rad),
+      visibility: 0.99,
+      presence: 0.99,
+    };
+    return pose;
+  };
+
+  const pushPoseResult = (id, capturedAt, angleDeg, tickNow) => {
+    now = tickNow;
+    video.currentTime += 1 / 30;
+    workerInstance.onmessage({
+      data: {type: "result", id, capturedAt, landmarks: makeSquatLandmarks(angleDeg), delegate: "GPU", inferMs: 12},
+    });
+    rafQueue.shift()();
+  };
+
+  return {view, elements, sentToBackend, resolveQueue, voiceEvents, toasts, pushPoseResult};
+}
+
+test("optimistic FSM updates #hud-rep-count and voiceCoach immediately without HTTP flicker or duplicates", async () => {
+  const {view, elements, sentToBackend, resolveQueue, voiceEvents, toasts, pushPoseResult} = createInstantRepHarness({
+    targetReps: 10,
+    initialState: "STATE_GOING_DOWN",
+  });
+  view.startFrameAnalysisLoop();
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  await flush();
+  await flush();
+
+  // 120° in flight -> 85° bottom -> 168° top completes rep #1 locally BEFORE HTTP resolves
+  pushPoseResult(1, 100, 120, 112);
+  pushPoseResult(2, 133, 85, 145);
+  pushPoseResult(3, 166, 168, 178);
+
+  assert.equal(sentToBackend.length, 1);
+  assert.equal(view.repCount, 1);
+  assert.equal(elements.get("hud-rep-count").textContent, "1");
+  assert.equal(voiceEvents.length, 1);
+  assert.deepEqual({kind: voiceEvents[0].kind, count: voiceEvents[0].count}, {kind: "rep", count: 1});
+  assert.equal(toasts.length, 1);
+
+  // Settle in-flight 120° (rep 0) -> must NOT flicker back to 0!
+  resolveQueue.shift()({rep_count: 0, rep_incremented: false, state: "STATE_GOING_DOWN", depth_pct: 55, angle: 120});
+  await flush();
+  assert.equal(view.repCount, 1);
+  assert.equal(elements.get("hud-rep-count").textContent, "1");
+
+  // Settle 85° (rep 0) -> still stays 1!
+  resolveQueue.shift()({rep_count: 0, rep_incremented: false, state: "STATE_DOWN", depth_pct: 100, angle: sentToBackend[1].angle});
+  await flush();
+  assert.equal(view.repCount, 1);
+  assert.equal(elements.get("hud-rep-count").textContent, "1");
+
+  // Settle 168° (server confirms rep 1 + voice_event) -> must NOT duplicate voice or toast!
+  resolveQueue.shift()({
+    rep_count: 1,
+    rep_incremented: true,
+    set_target_reached: false,
+    state: "STATE_UP",
+    depth_pct: 0,
+    angle: sentToBackend[2].angle,
+    voice_event: {kind: "rep", count: 1},
+  });
+  await flush();
+  assert.equal(view.repCount, 1);
+  assert.equal(elements.get("hud-rep-count").textContent, "1");
+  assert.equal(voiceEvents.length, 1);
+  assert.equal(toasts.length, 1);
+});
+
+test("final rep updates UI/voice immediately while still sending peak angle and blocking rep 6", async () => {
+  const {view, elements, sentToBackend, resolveQueue, voiceEvents, toasts, pushPoseResult} = createInstantRepHarness({
+    targetReps: 5,
+    initialState: "STATE_UP",
+  });
+  view.repCount = 4;
+  view.startFrameAnalysisLoop();
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  await flush();
+  await flush();
+
+  // Complete rep 5: 85° down then 168° up while 85° request is in flight
+  pushPoseResult(1, 100, 85, 112);
+  pushPoseResult(2, 133, 168, 145);
+  assert.equal(view.repCount, 5);
+  assert.equal(elements.get("hud-rep-count").textContent, "5");
+  assert.equal(view.setCompletionPending, false);
+  assert.equal(voiceEvents.length, 1);
+  assert.equal(voiceEvents[0].count, 5);
+
+  // Additional movement before server confirmation must NOT count rep 6
+  pushPoseResult(3, 166, 85, 178);
+  pushPoseResult(4, 199, 168, 211);
+  assert.equal(view.repCount, 5);
+  assert.equal(voiceEvents.length, 1);
+
+  // Settle 85° -> peak 168° MUST still be flushed to backend (confirmed rep was 4 < 5)
+  resolveQueue.shift()({rep_count: 4, rep_incremented: false, state: "STATE_DOWN", depth_pct: 100, angle: 85});
+  await flush();
+  assert.equal(sentToBackend.length, 2);
+  assert.ok(sentToBackend[1].angle >= 160);
+
+  // Settle 168° -> triggers set completion without duplicating "+1 Rep" toast or rep 5 voice
+  resolveQueue.shift()({
+    rep_count: 5,
+    rep_incremented: true,
+    set_target_reached: true,
+    state: "STATE_UP",
+    depth_pct: 0,
+    angle: sentToBackend[1].angle,
+    voice_event: {kind: "rep", count: 5},
+  });
+  await flush();
+  assert.equal(view.setCompletionPending, true);
+  clearTimeout(view.setCompletionTimer);
+  assert.equal(voiceEvents.length, 1);
+  // 1 "+1 Rep" toast from optimistic rep 5 + 1 set-completion congratulation toast (no duplicate "+1 Rep"!)
+  assert.equal(toasts.filter((t) => t.includes("+1 Rep")).length, 1);
+});
+
+test("upright steady hold deduplicates HTTP extremum flood while shallow squat peak dispatches immediately", async () => {
+  const {view, sentToBackend, resolveQueue, pushPoseResult} = createInstantRepHarness({
+    targetReps: 10,
+    initialState: "STATE_UP",
+  });
+  view.startFrameAnalysisLoop();
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  await flush();
+  await flush();
+
+  // Hold upright 170°–174° for 8 consecutive frames (every 33ms) -> only 1 immediate HTTP POST!
+  for (let i = 1; i <= 8; i++) {
+    const angle = i % 2 === 0 ? 174 : 171;
+    pushPoseResult(i, i * 33, angle, i * 33 + 10);
+    while (resolveQueue.length > 0) {
+      resolveQueue.shift()({rep_count: 0, state: "STATE_UP", depth_pct: 0, angle});
+      await flush();
+    }
+  }
+  assert.equal(sentToBackend.length, 1);
+
+  // Shallow squat: dip to 125° then return to 172° -> must immediately dispatch returning 172°
+  pushPoseResult(9, 300, 125, 310);
+  resolveQueue.shift()({rep_count: 0, state: "STATE_GOING_DOWN", depth_pct: 50, angle: 125});
+  await flush();
+  assert.equal(sentToBackend.length, 2);
+
+  pushPoseResult(10, 333, 172, 343);
+  assert.equal(sentToBackend.length, 3);
+  assert.ok(sentToBackend[2].angle >= 160);
+});
+
+test("server reconciliation corrects optimistic repCount if server disagrees after queue drains", async () => {
+  const {view, elements, resolveQueue, pushPoseResult} = createInstantRepHarness({
+    targetReps: 10,
+    initialState: "STATE_GOING_DOWN",
+  });
+  view.startFrameAnalysisLoop();
+  const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+  await flush();
+  await flush();
+
+  pushPoseResult(1, 100, 85, 110);
+  pushPoseResult(2, 133, 168, 145);
+  assert.equal(view.repCount, 1);
+  assert.equal(elements.get("hud-rep-count").textContent, "1");
+
+  // Resolve 85° (pendingExtrema still has 168° -> keeps 1)
+  resolveQueue.shift()({rep_count: 0, state: "STATE_DOWN", depth_pct: 100, angle: 85});
+  await flush();
+  assert.equal(view.repCount, 1);
+
+  // Queue now drained; server rejects and returns rep_count=0 -> reconciles to 0
+  resolveQueue.shift()({rep_count: 0, rep_incremented: false, state: "WAITING_FOR_UP", depth_pct: 0, angle: 168});
+  await flush();
+  assert.equal(view.repCount, 0);
+  assert.equal(elements.get("hud-rep-count").textContent, "0");
+});

@@ -73,7 +73,7 @@ async def add_no_cache_header(request, call_next):
     if path.endswith(".mjs"):
         response.headers["Content-Type"] = "text/javascript"
     is_versioned_static_asset = (
-        path.endswith((".js", ".mjs", ".css", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".woff", ".woff2", ".wasm", ".task"))
+        path.endswith((".js", ".mjs", ".css", ".svg", ".png", ".jpg", ".jpeg", ".webp", ".woff", ".woff2", ".wasm", ".task", ".mp3"))
         and bool(request.query_params.get("v"))
         and not path.startswith("/api/")
     )

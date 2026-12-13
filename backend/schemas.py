@@ -23,6 +23,7 @@ class BMICalculationResponse(BaseModel):
 class ProfileSchema(BaseModel):
     name: str = Field(default="FitSense User")
     email: Optional[str] = Field(default="user@fitsense.local")
+    avatar_url: Optional[str] = None
     age: int = Field(default=22, ge=12, le=90)
     gender: str = Field(default="Nam")
     height_cm: float = Field(default=170.0, ge=100, le=230)

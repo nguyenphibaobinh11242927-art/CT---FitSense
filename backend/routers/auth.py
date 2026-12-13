@@ -3,13 +3,14 @@
 import hashlib
 import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import secrets
 import tempfile
 import threading
-from time import monotonic
+from time import monotonic, time as wall_time
 from typing import Any
 from fastapi import APIRouter, HTTPException, Request, Response
 import requests
@@ -21,7 +22,7 @@ from backend.schemas import (
     RegisterRequest,
 )
 from src.auth_view import is_valid_email, validate_login_inputs, validate_registration_inputs
-from src.profile import load_profile, save_profile
+from src.profile import load_profile, quarantine_corrupt_profile, save_profile
 from backend.routers import progress as progress_mod
 from backend.routers.progress import (
     ensure_user_progress_loaded,
@@ -30,12 +31,15 @@ from backend.routers.progress import (
     seed_demo_progress_data,
 )
 
+logger = logging.getLogger("fitsense.auth")
 router = APIRouter(prefix="/api/auth", tags=["Authentication"])
 DEMO_EMAIL = "demo@fitsense.vn"
 
 USERS_FILE = Path(__file__).resolve().parents[2] / "data" / "private" / "users.json"
 OAUTH_CONFIG_FILE = Path(__file__).resolve().parents[2] / "data" / "private" / "oauth_config.json"
+SESSIONS_FILE = Path(__file__).resolve().parents[2] / "data" / "private" / "sessions.json"
 DEFAULT_GOOGLE_CLIENT_ID = "211629740739-utd4fhgshgoddif6puq44bq69tl5up8m.apps.googleusercontent.com"
+_USERS_LOCK = threading.RLock()
 
 
 @router.get("/config")
@@ -98,9 +102,8 @@ def set_auth_config(payload: dict[str, Any], request: Request = None):
     client_id = str(payload.get("google_client_id", "")).strip()
     if client_id and not _CLIENT_ID_PATTERN.fullmatch(client_id):
         raise HTTPException(status_code=422, detail="Định dạng Google OAuth Client ID không hợp lệ.")
-    OAUTH_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with OAUTH_CONFIG_FILE.open("w", encoding="utf-8") as f:
-        json.dump({"google_client_id": client_id}, f, indent=2)
+    with _USERS_LOCK:
+        _atomic_write_json(OAUTH_CONFIG_FILE, {"google_client_id": client_id})
     return {
         "success": True,
         "google_client_id": client_id,
@@ -138,6 +141,69 @@ def extract_session_token(request: Request | None) -> str | None:
     return None
 
 
+def _read_sessions_disk() -> dict[str, dict[str, Any]]:
+    if not SESSIONS_FILE.exists():
+        return {}
+    try:
+        raw = json.loads(SESSIONS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        logger.warning("Could not read persisted sessions file; starting cleanly.")
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    now_epoch = wall_time()
+    valid: dict[str, dict[str, Any]] = {}
+    for tok, rec in raw.items():
+        if not isinstance(tok, str) or not isinstance(rec, dict):
+            continue
+        if not rec.get("is_logged_in"):
+            continue
+        email = rec.get("user_email")
+        if not isinstance(email, str) or not email.strip():
+            continue
+        created_epoch = rec.get("created_epoch")
+        if created_epoch is not None:
+            try:
+                if (now_epoch - float(created_epoch)) > _SESSION_TTL_SECONDS:
+                    continue
+            except (TypeError, ValueError):
+                continue
+        valid[tok] = {
+            "user_email": email.strip().lower(),
+            "is_logged_in": True,
+            "created_epoch": float(created_epoch) if created_epoch is not None else now_epoch,
+        }
+    return valid
+
+
+def _persist_session_upsert_locked(token: str, record: dict[str, Any]) -> None:
+    disk = _read_sessions_disk()
+    disk[token] = {
+        "user_email": record["user_email"],
+        "is_logged_in": True,
+        "created_epoch": float(record.get("created_epoch") or wall_time()),
+    }
+    while len(disk) > _MAX_ACTIVE_SESSIONS:
+        disk.pop(next(iter(disk)), None)
+    try:
+        _atomic_write_json(SESSIONS_FILE, disk)
+    except OSError:
+        logger.exception("Failed to persist session token to %s", SESSIONS_FILE)
+
+
+def _persist_session_delete_locked(token: str) -> None:
+    if not SESSIONS_FILE.exists():
+        return
+    disk = _read_sessions_disk()
+    if token not in disk:
+        return
+    disk.pop(token, None)
+    try:
+        _atomic_write_json(SESSIONS_FILE, disk)
+    except OSError:
+        logger.exception("Failed to delete persisted session token from %s", SESSIONS_FILE)
+
+
 def _prune_sessions_locked(now: float | None = None) -> None:
     now = monotonic() if now is None else now
     expired = [
@@ -161,7 +227,9 @@ def issue_client_session(email: str, response: Response) -> str:
             "user_email": normalized,
             "is_logged_in": True,
             "created_at": monotonic(),
+            "created_epoch": wall_time(),
         }
+        _persist_session_upsert_locked(token, SESSION_TOKENS[token])
         CURRENT_SESSION["user_email"] = normalized
         CURRENT_SESSION["is_logged_in"] = True
 
@@ -170,6 +238,7 @@ def issue_client_session(email: str, response: Response) -> str:
         value=token,
         httponly=True,
         samesite="lax",
+        max_age=_SESSION_TTL_SECONDS,
         path="/",
     )
     load_user_progress_state(normalized)
@@ -186,13 +255,29 @@ def resolve_authenticated_session(request: Request | None) -> tuple[str | None, 
     if not token:
         return None, None
     now = monotonic()
+    now_epoch = wall_time()
     with _SESSION_LOCK:
         record = SESSION_TOKENS.get(token)
+        if record is None:
+            disk_rec = _read_sessions_disk().get(token)
+            if disk_rec is not None:
+                age = max(0.0, now_epoch - float(disk_rec.get("created_epoch") or now_epoch))
+                record = {
+                    "user_email": disk_rec["user_email"],
+                    "is_logged_in": True,
+                    "created_at": now - age,
+                    "created_epoch": disk_rec["created_epoch"],
+                }
+                SESSION_TOKENS[token] = record
         if not record or not record.get("is_logged_in"):
             return None, None
         created_at = record.get("created_at")
-        if created_at is not None and (now - created_at) > _SESSION_TTL_SECONDS:
+        created_epoch = record.get("created_epoch")
+        expired_mono = created_at is not None and (now - created_at) > _SESSION_TTL_SECONDS
+        expired_wall = created_epoch is not None and (now_epoch - float(created_epoch)) > _SESSION_TTL_SECONDS
+        if expired_mono or expired_wall:
             SESSION_TOKENS.pop(token, None)
+            _persist_session_delete_locked(token)
             return None, None
         email = record.get("user_email")
     if not isinstance(email, str) or not email.strip():
@@ -223,6 +308,7 @@ def revoke_client_session(request: Request | None, response: Response) -> str | 
             record = SESSION_TOKENS.pop(token, None)
             if record:
                 revoked_email = record.get("user_email")
+            _persist_session_delete_locked(token)
         if token is None or (revoked_email and CURRENT_SESSION.get("user_email") == revoked_email):
             CURRENT_SESSION["user_email"] = None
             CURRENT_SESSION["is_logged_in"] = False
@@ -272,29 +358,74 @@ def _verify_password(raw_password: str, stored_hash: str) -> tuple[bool, bool]:
     return matched, matched
 
 
-def load_users() -> dict[str, Any]:
-    if not USERS_FILE.exists():
-        return {}
-    try:
-        with USERS_FILE.open("r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
-
-
-def save_users(users: dict[str, Any]) -> None:
-    USERS_FILE.parent.mkdir(parents=True, exist_ok=True)
+def _atomic_write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = None
     try:
         with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=USERS_FILE.parent, suffix=".tmp", delete=False
+            "w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
         ) as stream:
             tmp_path = Path(stream.name)
-            json.dump(users, stream, ensure_ascii=False, indent=2)
-        os.replace(tmp_path, USERS_FILE)
+            json.dump(data, stream, ensure_ascii=False, indent=2)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_path, path)
     finally:
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
+
+
+def load_users() -> dict[str, Any]:
+    with _USERS_LOCK:
+        if not USERS_FILE.exists():
+            return {}
+        try:
+            with USERS_FILE.open("r", encoding="utf-8") as f:
+                data = json.load(f)
+            if not isinstance(data, dict):
+                raise ValueError("Invalid users registry structure")
+            return data
+        except (OSError, ValueError) as exc:
+            logger.exception("Failed to load users registry from %s", USERS_FILE)
+            raise HTTPException(
+                status_code=500,
+                detail="Không thể đọc dữ liệu tài khoản. Vui lòng thử lại sau.",
+            ) from exc
+
+
+def save_users(users: dict[str, Any]) -> None:
+    with _USERS_LOCK:
+        _atomic_write_json(USERS_FILE, users)
+
+
+def sync_user_display_name(email: str, name: str) -> None:
+    norm = (email or "").strip().lower()
+    clean_name = (name or "").strip()
+    if not norm or not clean_name:
+        return
+    with _USERS_LOCK:
+        if not USERS_FILE.exists():
+            return
+        try:
+            users = load_users()
+        except HTTPException:
+            return
+        rec = users.get(norm)
+        if isinstance(rec, dict) and rec.get("name") != clean_name:
+            rec["name"] = clean_name
+            save_users(users)
+
+
+def _safe_load_profile(email: str) -> dict[str, Any] | None:
+    try:
+        return load_profile(email)
+    except ValueError:
+        logger.warning("Corrupt profile JSON encountered during auth for %s; quarantining.", email)
+        try:
+            quarantine_corrupt_profile(email)
+        except Exception:
+            logger.exception("Failed to quarantine corrupt profile for %s", email)
+        return None
 
 
 @router.get("/me")
@@ -323,7 +454,7 @@ def get_current_user(request: Request):
             active_token = None
 
     ensure_user_progress_loaded(email)
-    profile = load_profile(email)
+    profile = _safe_load_profile(email)
     if not profile:
         profile = {
             "name": email.split("@")[0].capitalize(),
@@ -360,41 +491,41 @@ def login(payload: LoginRequest, response: Response):
     if errors:
         raise HTTPException(status_code=400, detail=" ".join(errors))
 
-    users = load_users()
-    user_record = users.get(email)
+    with _USERS_LOCK:
+        users = load_users()
+        user_record = users.get(email)
 
-    # If user exists in persistent user storage
-    if user_record:
-        expected_hash = user_record.get("password_hash")
-        if not expected_hash:
-            raise HTTPException(
-                status_code=401,
-                detail="Tài khoản này sử dụng đăng nhập Google. Vui lòng chọn Đăng nhập với Google!",
-            )
-        matched, needs_upgrade = _verify_password(password, expected_hash)
-        if not matched:
-            raise HTTPException(status_code=401, detail="Mật khẩu không chính xác. Vui lòng thử lại!")
-        if needs_upgrade:
-            user_record["password_hash"] = _hash_password(password)
+        # If user exists in persistent user storage
+        if user_record:
+            expected_hash = user_record.get("password_hash")
+            if not expected_hash:
+                raise HTTPException(
+                    status_code=401,
+                    detail="Tài khoản này sử dụng đăng nhập Google. Vui lòng chọn Đăng nhập với Google!",
+                )
+            matched, needs_upgrade = _verify_password(password, expected_hash)
+            if not matched:
+                raise HTTPException(status_code=401, detail="Mật khẩu không chính xác. Vui lòng thử lại!")
+            if needs_upgrade:
+                user_record["password_hash"] = _hash_password(password)
+                users[email] = user_record
+                save_users(users)
+        else:
+            if os.getenv("FITSENSE_DISABLE_AUTO_PROVISION") == "1":
+                raise HTTPException(status_code=401, detail="Email hoặc mật khẩu không chính xác.")
+            # Auto-provision credential record on first local login and bind password hash so future logins enforce it
+            user_record = {
+                "name": "Vận Động Viên Trải Nghiệm" if email == DEMO_EMAIL else email.split("@")[0].capitalize(),
+                "email": email,
+                "password_hash": _hash_password(password),
+                "auth_provider": "local",
+            }
             users[email] = user_record
             save_users(users)
-    else:
-        if os.getenv("FITSENSE_DISABLE_AUTO_PROVISION") == "1":
-            raise HTTPException(status_code=401, detail="Email hoặc mật khẩu không chính xác.")
-        # Auto-provision credential record on first local login and bind password hash so future logins enforce it
-        user_record = {
-            "name": "Vận Động Viên Trải Nghiệm" if email == DEMO_EMAIL else email.split("@")[0].capitalize(),
-            "email": email,
-            "password_hash": _hash_password(password),
-            "auth_provider": "local",
-        }
-        users[email] = user_record
-        save_users(users)
 
-    prev_email = CURRENT_SESSION.get("user_email")
     session_token = issue_client_session(email, response)
 
-    profile = load_profile(email)
+    profile = _safe_load_profile(email)
     if not profile:
         if email == DEMO_EMAIL:
             profile = {
@@ -451,19 +582,20 @@ def register(payload: RegisterRequest, response: Response):
     name = payload.name.strip()
     password = payload.password
 
-    users = load_users()
-    errors = validate_registration_inputs(name, email, password, existing_users=users)
-    if errors:
-        raise HTTPException(status_code=400, detail=" ".join(errors))
+    with _USERS_LOCK:
+        users = load_users()
+        errors = validate_registration_inputs(name, email, password, existing_users=users)
+        if errors:
+            raise HTTPException(status_code=400, detail=" ".join(errors))
 
-    # Save credentials
-    users[email] = {
-        "name": name,
-        "email": email,
-        "password_hash": _hash_password(password),
-        "auth_provider": "local",
-    }
-    save_users(users)
+        # Save credentials
+        users[email] = {
+            "name": name,
+            "email": email,
+            "password_hash": _hash_password(password),
+            "auth_provider": "local",
+        }
+        save_users(users)
 
     # Initialize profile
     profile = {
@@ -505,8 +637,9 @@ def google_auth(payload: GoogleAuthRequest, response: Response, request: Request
     elif not _is_local_request(request):
         raise HTTPException(status_code=401, detail="Yêu cầu Google access token hợp lệ.")
 
-    users = load_users()
-    existing_profile = load_profile(email)
+    with _USERS_LOCK:
+        users = load_users()
+        existing_profile = _safe_load_profile(email)
 
     if email in users or existing_profile:
         # Existing account -> Sign in immediately
@@ -569,16 +702,17 @@ def google_complete_registration(payload: GoogleCompleteRegistrationRequest, res
     elif not _is_local_request(request):
         raise HTTPException(status_code=401, detail="Yêu cầu Google access token hợp lệ.")
 
-    users = load_users()
-    if email in users:
-        raise HTTPException(status_code=409, detail="Email này đã được đăng ký tài khoản.")
-    users[email] = {
-        "name": name,
-        "email": email,
-        "auth_provider": "google",
-        "avatar_url": payload.avatar_url,
-    }
-    save_users(users)
+    with _USERS_LOCK:
+        users = load_users()
+        if email in users:
+            raise HTTPException(status_code=409, detail="Email này đã được đăng ký tài khoản.")
+        users[email] = {
+            "name": name,
+            "email": email,
+            "auth_provider": "google",
+            "avatar_url": payload.avatar_url,
+        }
+        save_users(users)
 
     profile = {
         "name": name,

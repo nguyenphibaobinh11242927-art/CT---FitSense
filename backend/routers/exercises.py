@@ -102,7 +102,10 @@ def list_exercises(
     
     # Check user limitations from active profile
     email = resolve_request_user_email(request)
-    profile = load_profile(email) if email else {}
+    try:
+        profile = load_profile(email) if email else {}
+    except ValueError:
+        profile = {}
     available, limitations = extract_supported_profile_filters(profile)
     
     enriched = []
@@ -127,7 +130,10 @@ def get_exercise_detail(exercise_id: str, request: Request = None):
     for ex in catalog:
         if ex["id"] == exercise_id:
             email = resolve_request_user_email(request)
-            profile = load_profile(email) if email else {}
+            try:
+                profile = load_profile(email) if email else {}
+            except ValueError:
+                profile = {}
             available, limitations = extract_supported_profile_filters(profile)
             
             avoid_if = set(ex.get("avoid_if", []))
@@ -171,7 +177,10 @@ def get_exercise_alternatives(exercise_id: str, preferred_id: str | None = None,
         raise HTTPException(status_code=404, detail="Không tìm thấy bài tập")
     
     email = resolve_request_user_email(request)
-    profile = load_profile(email) if email else None
+    try:
+        profile = load_profile(email) if email else None
+    except ValueError:
+        profile = None
     try:
         available, limitations = planner_profile_filters(profile or {})
     except WorkoutPlanError:

@@ -571,7 +571,12 @@ export function createVideoExerciseSync(options = {}) {
     cooldownUntil = Number(now || 0) + cooldownMs;
   }
 
-  function update({ pose, width = 640, height = 480, now = 0, exerciseList = [], currentIdx = 0 } = {}) {
+  function suppressFor(now = 0, durationMs = cooldownMs) {
+    reset();
+    cooldownUntil = Math.max(cooldownUntil, Number(now || 0) + Math.max(0, Number(durationMs) || 0));
+  }
+
+  function update({ pose, width = 640, height = 480, now = 0, exerciseList = [], currentIdx = 0, completedIndices = null } = {}) {
     const t = Number(now) || 0;
     const features = extractPoseFeatures(pose, width, height);
     if (features) {
@@ -595,10 +600,18 @@ export function createVideoExerciseSync(options = {}) {
     const currentProfile = classifyExerciseProfile(currentExercise);
     const currentScore = scoreProfile(currentProfile, stats);
 
+    const isCompleted = (idx) => (
+      typeof completedIndices?.has === "function"
+        ? completedIndices.has(idx)
+        : Array.isArray(completedIndices)
+          ? completedIndices.includes(idx)
+          : false
+    );
+
     if (Array.isArray(exerciseList) && exerciseList.length > 1) {
       const scored = [];
       for (let idx = 0; idx < exerciseList.length; idx++) {
-        if (idx === currentIdx) continue;
+        if (idx === currentIdx || isCompleted(idx)) continue;
         const prof = classifyExerciseProfile(exerciseList[idx]);
         if (prof === "unknown") continue;
         const sc = scoreProfile(prof, stats);
@@ -684,7 +697,7 @@ export function createVideoExerciseSync(options = {}) {
     return { action: "none" };
   }
 
-  return { update, notifySwitched, reset };
+  return { update, notifySwitched, suppressFor, reset };
 }
 
 export function createShallowRepTracker(options = {}) {

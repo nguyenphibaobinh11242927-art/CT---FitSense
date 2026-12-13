@@ -16,6 +16,7 @@ import backend.routers.auth as auth_router
 from backend.routers.auth import CURRENT_SESSION, SESSION_TOKENS
 import backend.routers.capybara as capybara_router
 import backend.routers.progress as progress_router
+import backend.routers.session as session_router
 import backend.weekly_action_storage as weekly_action_storage
 from src.capybara_agent import CapybaraReply
 from src.capybara_history import (
@@ -129,6 +130,8 @@ class TestCapybaraHistoryAPI(unittest.TestCase):
 
         self.patchers = [
             patch.object(auth_router, "USERS_FILE", self.users_file),
+            patch.object(auth_router, "SESSIONS_FILE", self.auth_dir / "sessions.json"),
+            patch.object(session_router, "ACTIVE_SESSIONS_FILE", self.auth_dir / "active_sessions.json"),
             patch.object(weekly_action_storage, "STORE", self.storage_dir / "api_weekly_plans"),
             patch.object(progress_router, "PROGRESS_STORE", self.storage_dir / "api_progress"),
             patch.object(auth_router, "load_profile", side_effect=_load_profile),

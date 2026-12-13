@@ -485,3 +485,79 @@ test("WorkoutView integrates auto-sync switchExercise, logs timeline events, and
   );
   assert.equal(blockedInReview, false);
 });
+
+test("auto-sync skips completed exercises, supports post-rest suppressFor, and blocks switches while setCompletionPending", async () => {
+  const sync = createVideoExerciseSync();
+  const exerciseList = [
+    { id: "squat", name: "Squat thể dục", sets: 2, reps: 5 },
+    { id: "push_up", name: "Hít đất chuẩn", sets: 2, reps: 5 },
+  ];
+
+  // User already finished Squat (idx 0) and is doing Push-up (idx 1), then stands up between Push-up sets:
+  // completedIndices includes 0 -> must NEVER switch back to Squat!
+  for (let i = 0; i < 28; i++) {
+    const decision = sync.update({
+      pose: squatPose((i % 4) / 3),
+      width: 640,
+      height: 480,
+      now: i * 160,
+      exerciseList,
+      currentIdx: 1,
+      completedIndices: new Set([0]),
+    });
+    assert.equal(decision.action, "none");
+  }
+
+  // Without completedIndices, suppressFor(now, 3500) clears samples and suppresses switch until cooldown expires
+  sync.suppressFor(10000, 3500);
+  for (let i = 0; i < 18; i++) {
+    const t = 10100 + i * 160; // up to 12820 < 13500
+    const decision = sync.update({
+      pose: squatPose((i % 4) / 3),
+      width: 640,
+      height: 480,
+      now: t,
+      exerciseList,
+      currentIdx: 1,
+    });
+    assert.equal(decision.action, "none");
+  }
+
+  // WorkoutView.handleAutoExerciseSync refuses switching to completed targetIdx or when setCompletionPending is true
+  const source = readFileSync(new URL("../frontend/js/views/workout.js", import.meta.url), "utf8")
+    .replace(/import\.meta\.url/g, '"http://localhost/js/views/workout.js"')
+    .replace(/^import .*;\r?$/gm, "")
+    .replace("export const WorkoutView", "const WorkoutView");
+  let switchCalls = 0;
+  const view = runInNewContext(source + "\nWorkoutView", {
+    API: { session: { async switchExercise() { switchCalls++; return { rep_count: 0 }; } } },
+    Toast: { success() {}, error() {}, info() {} },
+    document: { getElementById: () => null, querySelector: () => null },
+    window: { speechSynthesis: { getVoices: () => [], cancel() {}, speak() {} } },
+    structuredClone,
+    setTimeout,
+    clearTimeout,
+    clearInterval,
+    console,
+  });
+  view.sessionId = "sess-sync-guard";
+  view.workoutMode = "ai";
+  view.videoSourceType = "file";
+  view.videoAutoSyncEnabled = true;
+  view.videoReviewInspectionMode = false;
+  view.exerciseList = exerciseList;
+  view.currentExerciseIdx = 1;
+  view.completedExercises = new Set([0]);
+
+  assert.equal(
+    await view.handleAutoExerciseSync({ action: "switch", targetIdx: 0, targetExercise: exerciseList[0] }, 30, 5000),
+    false
+  );
+  view.completedExercises = new Set();
+  view.setCompletionPending = true;
+  assert.equal(
+    await view.handleAutoExerciseSync({ action: "switch", targetIdx: 0, targetExercise: exerciseList[0] }, 30, 5000),
+    false
+  );
+  assert.equal(switchCalls, 0);
+});

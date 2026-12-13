@@ -4,11 +4,15 @@ from copy import deepcopy
 from datetime import date, datetime, timedelta
 from hashlib import sha256
 import json
+import logging
 import math
 import os
 from pathlib import Path
+import re
+import shutil
 import tempfile
 import threading
+import time
 from typing import Any, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -30,6 +34,7 @@ from src.progress_analytics import (
 )
 from src.muscle_recovery import build_recovery_heatmap
 
+logger = logging.getLogger("fitsense.progress")
 router = APIRouter(prefix="/api/progress", tags=["Progress & Evaluation"])
 
 RPE_DESCRIPTIONS = {
@@ -92,41 +97,150 @@ def _progress_path(email: str) -> Path:
     return PROGRESS_STORE / f"{digest}.json"
 
 
-def _persist_user_progress(email: Optional[str] = None) -> None:
-    """Atomically persist active user's workout & evaluation history to disk."""
-    if not _is_using_real_lists():
+def _next_sequential_id(prefix: str, records: list[dict[str, Any]]) -> str:
+    existing_ids: set[str] = set()
+    max_num = len(records)
+    pattern = re.compile(rf"^{re.escape(prefix)}-(\d+)$")
+    for row in records:
+        if not isinstance(row, dict):
+            continue
+        rid = str(row.get("id") or "")
+        if rid:
+            existing_ids.add(rid)
+            m = pattern.fullmatch(rid)
+            if m:
+                max_num = max(max_num, int(m.group(1)))
+    candidate_num = max_num + 1
+    while f"{prefix}-{candidate_num:02d}" in existing_ids:
+        candidate_num += 1
+    return f"{prefix}-{candidate_num:02d}"
+
+
+def _serialize_baselines_for_user(email: str) -> dict[str, list[dict[str, Any]]]:
+    norm = (email or "").strip().lower()
+    if not norm:
+        return {}
+    out: dict[str, list[dict[str, Any]]] = {}
+    for (u_email, apply_key), locs in AUTO_APPLIED_BASELINES.items():
+        if u_email != norm or not isinstance(locs, dict):
+            continue
+        entries: list[dict[str, Any]] = []
+        for (day_idx, ex_idx), original in locs.items():
+            entries.append({
+                "day_index": int(day_idx),
+                "exercise_index": int(ex_idx),
+                "original": deepcopy(original),
+            })
+        if entries:
+            out[str(apply_key)] = entries
+    return out
+
+
+def _restore_baselines_for_user(email: str, raw: Any) -> None:
+    norm = (email or "").strip().lower()
+    if not norm or not isinstance(raw, dict):
         return
-    target = (email or _CURRENT_PROGRESS_EMAIL or "").strip().lower()
-    if not target or target in {"guest", DEMO_EMAIL}:
+    for apply_key, entries in raw.items():
+        if not isinstance(apply_key, str) or not isinstance(entries, list):
+            continue
+        restored: dict[tuple[int, int], Any] = {}
+        for item in entries:
+            if not isinstance(item, dict):
+                continue
+            try:
+                loc = (int(item["day_index"]), int(item["exercise_index"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            orig = item.get("original")
+            if isinstance(orig, dict):
+                restored[loc] = deepcopy(orig)
+        if restored:
+            AUTO_APPLIED_BASELINES[(norm, apply_key)] = restored
+
+
+def _quarantine_corrupt_progress_file(path: Path) -> None:
+    if not path.exists():
         return
-    path = _progress_path(target)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = None
+    backup = path.with_name(f"{path.name}.corrupt.{int(time.time())}.bak")
     try:
-        with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
-        ) as stream:
-            tmp_path = Path(stream.name)
-            json.dump(
-                {
-                    "workout_history": WORKOUT_HISTORY,
-                    "evaluation_history": EVALUATION_HISTORY,
-                },
-                stream,
-                ensure_ascii=False,
-                indent=2,
-                allow_nan=False,
-            )
-        os.replace(tmp_path, path)
-    finally:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
+        shutil.move(str(path), str(backup))
+        logger.error("Quarantined corrupt progress file %s -> %s", path, backup)
+    except OSError:
+        logger.exception("Failed to quarantine corrupt progress file %s", path)
+
+
+def _persist_user_progress(email: Optional[str] = None, *, allow_current: bool = True) -> None:
+    """Atomically persist active user's workout & evaluation history to disk."""
+    with _PROGRESS_LOCK:
+        if not _is_using_real_lists():
+            return
+        fallback = _CURRENT_PROGRESS_EMAIL if allow_current else ""
+        target = (email or fallback or "").strip().lower()
+        if not target or target == "guest":
+            return
+        path = _progress_path(target)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
+            ) as stream:
+                tmp_path = Path(stream.name)
+                json.dump(
+                    {
+                        "workout_history": WORKOUT_HISTORY,
+                        "evaluation_history": EVALUATION_HISTORY,
+                        "auto_applied_baselines": _serialize_baselines_for_user(target),
+                    },
+                    stream,
+                    ensure_ascii=False,
+                    indent=2,
+                    allow_nan=False,
+                )
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp_path, path)
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
 
 
 def clear_auto_applied_baselines(email: str) -> None:
     """Clear stored auto_apply baselines for a user after their schedule changes."""
-    for key in [k for k in AUTO_APPLIED_BASELINES if k[0] == email]:
-        AUTO_APPLIED_BASELINES.pop(key, None)
+    norm = (email or "").strip().lower()
+    with _PROGRESS_LOCK:
+        for key in [k for k in AUTO_APPLIED_BASELINES if k[0] == norm]:
+            AUTO_APPLIED_BASELINES.pop(key, None)
+        if not norm or norm == "guest" or not _is_using_real_lists():
+            return
+        path = _progress_path(norm)
+        if not path.exists():
+            return
+        if norm == _CURRENT_PROGRESS_EMAIL:
+            _persist_user_progress(norm, allow_current=False)
+            return
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(payload, dict) or not payload.get("auto_applied_baselines"):
+            return
+        payload["auto_applied_baselines"] = {}
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                "w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False
+            ) as stream:
+                tmp_path = Path(stream.name)
+                json.dump(payload, stream, ensure_ascii=False, indent=2, allow_nan=False)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(tmp_path, path)
+        except OSError:
+            logger.exception("Failed clearing persisted baselines for %s", norm)
+        finally:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
 
 
 def reset_progress_state() -> None:
@@ -144,9 +258,40 @@ def reset_progress_state() -> None:
         _CURRENT_PROGRESS_EMAIL = None
 
 
+def _read_progress_payload(email: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]]:
+    norm = (email or "").strip().lower()
+    if not norm or norm == "guest":
+        return [], [], {}
+    path = _progress_path(norm)
+    if norm == DEMO_EMAIL and not path.exists():
+        w, ev = _demo_progress_records()
+        return w, ev, {}
+    if not path.exists():
+        return [], [], {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        _quarantine_corrupt_progress_file(path)
+        return [], [], {}
+    except OSError as exc:
+        logger.exception("Failed reading progress file %s", path)
+        raise HTTPException(status_code=500, detail="Không thể đọc dữ liệu tiến độ đã lưu.") from exc
+    if not isinstance(payload, dict):
+        _quarantine_corrupt_progress_file(path)
+        return [], [], {}
+    workouts = payload.get("workout_history")
+    evaluations = payload.get("evaluation_history")
+    baselines = payload.get("auto_applied_baselines")
+    return (
+        [row for row in workouts if isinstance(row, dict)] if isinstance(workouts, list) else [],
+        [row for row in evaluations if isinstance(row, dict)] if isinstance(evaluations, list) else [],
+        baselines if isinstance(baselines, dict) else {},
+    )
+
+
 def load_user_progress_state(email: str) -> None:
     """Load persisted progress state for `email`, isolating it from prior users."""
-    global HAS_WORKED_OUT_TODAY, _CURRENT_PROGRESS_EMAIL
+    global HAS_WORKED_OUT_TODAY, IS_DEMO_PROGRESS_LOADED, _CURRENT_PROGRESS_EMAIL
     with _PROGRESS_LOCK:
         norm = (email or "").strip().lower()
         if not _is_using_real_lists():
@@ -155,35 +300,39 @@ def load_user_progress_state(email: str) -> None:
         if not norm or norm == "guest":
             reset_progress_state()
             return
-        if norm == DEMO_EMAIL:
+        if norm == DEMO_EMAIL and not _progress_path(DEMO_EMAIL).exists():
             seed_demo_progress_data()
             _CURRENT_PROGRESS_EMAIL = DEMO_EMAIL
             return
 
         reset_progress_state()
         _CURRENT_PROGRESS_EMAIL = norm
-        workouts, evaluations = read_progress_snapshot(norm)
+        workouts, evaluations, baselines = _read_progress_payload(norm)
         WORKOUT_HISTORY[:] = workouts
         EVALUATION_HISTORY[:] = evaluations
+        _restore_baselines_for_user(norm, baselines)
         HAS_WORKED_OUT_TODAY = compute_streak(workouts)["has_worked_out_today"]
+        if norm == DEMO_EMAIL:
+            IS_DEMO_PROGRESS_LOADED = True
+            PERSONAL_RECORDS.clear()
+            PERSONAL_RECORDS.update(compute_personal_records(workouts))
 
 
 def read_progress_snapshot(email: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Read one account's persisted progress without switching the shared router state."""
-    if email == DEMO_EMAIL:
-        return _demo_progress_records()
-    try:
-        payload = json.loads(_progress_path(email).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return [], []
-    if not isinstance(payload, dict):
-        return [], []
-    workouts = payload.get("workout_history")
-    evaluations = payload.get("evaluation_history")
-    return (
-        [row for row in workouts if isinstance(row, dict)] if isinstance(workouts, list) else [],
-        [row for row in evaluations if isinstance(row, dict)] if isinstance(evaluations, list) else [],
-    )
+    workouts, evaluations, _ = _read_progress_payload(email)
+    return workouts, evaluations
+
+
+def _resolve_progress_lists_for_request(
+    request: Request | None,
+) -> tuple[Optional[str], list[dict[str, Any]], list[dict[str, Any]], bool]:
+    """Resolve authenticated user and return isolated (email, workouts, evals, is_isolated_anon)."""
+    with _PROGRESS_LOCK:
+        email = sync_user_progress_for_request(request)
+        if request is not None and email is None and _is_using_real_lists() and _CURRENT_PROGRESS_EMAIL is not None:
+            return None, [], [], True
+        return email, list(WORKOUT_HISTORY), list(EVALUATION_HISTORY), False
 
 
 def ensure_user_progress_loaded(email: Optional[str]) -> Optional[str]:
@@ -536,40 +685,69 @@ def record_workout(
     record_id: Optional[str] = None,
     active_seconds: Optional[float] = None,
     email: Optional[str] = None,
+    allow_current_fallback: bool = True,
 ) -> dict[str, Any]:
     global HAS_WORKED_OUT_TODAY
-    
+
     from backend.routers.exercises import get_catalog
     from src.exercise_library import resolve_exercise
     catalog = get_catalog()
     ex = next((e for e in catalog if e["id"] == exercise_id), None) or resolve_exercise(exercise_id, catalog)
     ex_name = ex["name"] if ex else exercise_id
-    
+
     comp_rate = completion_rate if completion_rate is not None else (
         100.0 if status == "completed" else 0.0
     )
     effective_duration = active_seconds if active_seconds is not None else duration_sec
-    if qualifies_for_streak(comp_rate, effective_duration, reps, status):
-        HAS_WORKED_OUT_TODAY = True
-
     now_dt = datetime.now()
-    record = {
-        "id": record_id or f"w-{len(WORKOUT_HISTORY) + 1:02d}",
-        "exercise_id": exercise_id,
-        "exercise_name": ex_name,
-        "actual_date": date.today().isoformat(),
-        "completed_at": now_dt.isoformat(timespec="seconds"),
-        "timestamp": now_dt.strftime("%d/%m/%Y %H:%M"),
-        "reps": reps,
-        "duration_sec": duration_sec,
-        "calories": calories,
-        "rpe": rpe,
-        "day": day or "Hôm nay",
-        "notes": notes,
-        "completion_rate": comp_rate,
-        "status": status,
-    }
+
     with _PROGRESS_LOCK:
+        norm_email = (email or "").strip().lower() if isinstance(email, str) else ""
+        if norm_email and norm_email != "guest":
+            resolved_email = ensure_user_progress_loaded(norm_email)
+        else:
+            resolved_email = None
+            if not allow_current_fallback and _is_using_real_lists() and _CURRENT_PROGRESS_EMAIL is not None:
+                return {
+                    "id": record_id or "w-guest",
+                    "exercise_id": exercise_id,
+                    "exercise_name": ex_name,
+                    "actual_date": date.today().isoformat(),
+                    "completed_at": now_dt.isoformat(timespec="seconds"),
+                    "timestamp": now_dt.strftime("%d/%m/%Y %H:%M"),
+                    "reps": reps,
+                    "duration_sec": duration_sec,
+                    "calories": calories,
+                    "rpe": rpe,
+                    "day": day or "Hôm nay",
+                    "notes": notes,
+                    "completion_rate": comp_rate,
+                    "status": status,
+                    **({"active_seconds": active_seconds} if active_seconds is not None else {}),
+                    **({"mode": mode} if mode is not None else {}),
+                    **({"sets": sets} if sets is not None else {}),
+                    **({"exercises": exercises} if exercises else {}),
+                }
+
+        if qualifies_for_streak(comp_rate, effective_duration, reps, status):
+            HAS_WORKED_OUT_TODAY = True
+
+        record = {
+            "id": record_id or _next_sequential_id("w", WORKOUT_HISTORY),
+            "exercise_id": exercise_id,
+            "exercise_name": ex_name,
+            "actual_date": date.today().isoformat(),
+            "completed_at": now_dt.isoformat(timespec="seconds"),
+            "timestamp": now_dt.strftime("%d/%m/%Y %H:%M"),
+            "reps": reps,
+            "duration_sec": duration_sec,
+            "calories": calories,
+            "rpe": rpe,
+            "day": day or "Hôm nay",
+            "notes": notes,
+            "completion_rate": comp_rate,
+            "status": status,
+        }
         if active_seconds is not None:
             record["active_seconds"] = active_seconds
         if mode is not None:
@@ -579,26 +757,24 @@ def record_workout(
         if exercises:
             record["exercises"] = exercises
         WORKOUT_HISTORY.insert(0, record)
-        _persist_user_progress(email)
+        _persist_user_progress(resolved_email, allow_current=allow_current_fallback)
         return record
 
 
 @router.get("/history")
 def get_history(request: Request = None):
-    with _PROGRESS_LOCK:
-        sync_user_progress_for_request(request)
-        history_copy = list(WORKOUT_HISTORY)
-        return {
-            "count": len(history_copy),
-            "history": history_copy,
-        }
+    _, history_copy, _, _ = _resolve_progress_lists_for_request(request)
+    return {
+        "count": len(history_copy),
+        "history": history_copy,
+    }
+
 
 @router.get("/analytics")
 def get_analytics(timeframe: str = "week", request: Request = None):
     """SCRUM-21: Dynamic Pandas analytics by timeframe (week | month | all) for Plotly charts."""
-    with _PROGRESS_LOCK:
-        sync_user_progress_for_request(request)
-        return build_progress_analytics(list(WORKOUT_HISTORY), timeframe=timeframe)
+    _, history_copy, _, _ = _resolve_progress_lists_for_request(request)
+    return build_progress_analytics(history_copy, timeframe=timeframe)
 
 def _compute_weekly_volume(
     history_snap: list[dict[str, Any]],
@@ -643,8 +819,7 @@ def get_stats(request: Request = None):
         schedule = get_user_schedule(email)
 
     with _PROGRESS_LOCK:
-        sync_user_progress_for_request(request)
-        history_snap = list(WORKOUT_HISTORY)
+        req_email, history_snap, _, is_isolated_anon = _resolve_progress_lists_for_request(request)
         completed_snap = [w for w in history_snap if w.get("status", "completed") != "abandoned"]
         total_workouts = len(completed_snap)
         abandoned_workouts = len(history_snap) - total_workouts
@@ -662,7 +837,8 @@ def get_stats(request: Request = None):
             if _is_valid_completion_rate(workout.get("completion_rate"))
         ]
         avg_completion_rate = round(sum(rates) / len(rates), 1) if rates else 0.0
-        weekly_vol = list(WEEKLY_VOLUME) if IS_DEMO_PROGRESS_LOADED else _compute_weekly_volume(completed_snap)
+        use_demo_vol = (req_email == DEMO_EMAIL) and IS_DEMO_PROGRESS_LOADED and not is_isolated_anon
+        weekly_vol = list(WEEKLY_VOLUME) if use_demo_vol else _compute_weekly_volume(completed_snap)
 
         return {
             "total_workouts": total_workouts,
@@ -748,13 +924,11 @@ def get_evaluation_metadata():
 
 @router.get("/evaluations")
 def get_evaluations(request: Request = None):
-    with _PROGRESS_LOCK:
-        sync_user_progress_for_request(request)
-        evals_copy = list(EVALUATION_HISTORY)
-        return {
-            "count": len(evals_copy),
-            "evaluations": evals_copy,
-        }
+    _, _, evals_copy, _ = _resolve_progress_lists_for_request(request)
+    return {
+        "count": len(evals_copy),
+        "evaluations": evals_copy,
+    }
 
 
 def _exercise_matches_evaluation(ex: dict[str, Any], payload: EvaluationSubmitRequest) -> bool:
@@ -785,7 +959,7 @@ def submit_evaluation(payload: EvaluationSubmitRequest, request: Request = None)
 
 def _submit_evaluation_locked(payload: EvaluationSubmitRequest, request: Request = None):
     global HAS_WORKED_OUT_TODAY
-    request_email = sync_user_progress_for_request(request)
+    request_email, active_workouts, active_evaluations, is_isolated_anon = _resolve_progress_lists_for_request(request)
     if payload.session_id == "none":
         raise HTTPException(
             status_code=400,
@@ -796,7 +970,7 @@ def _submit_evaluation_locked(payload: EvaluationSubmitRequest, request: Request
     user_rpe = payload.rpe
     
     # Locate target workout if session_id provided to obtain duration and context
-    target_w = next((w for w in WORKOUT_HISTORY if w.get("id") == payload.session_id), None) if payload.session_id else None
+    target_w = next((w for w in active_workouts if w.get("id") == payload.session_id), None) if payload.session_id else None
     target_ex = None
     if target_w and payload.scope == "exercise" and payload.exercise_id:
         target_ex = next(
@@ -955,7 +1129,7 @@ def _submit_evaluation_locked(payload: EvaluationSubmitRequest, request: Request
         ]
 
     streak_history = []
-    for workout in WORKOUT_HISTORY:
+    for workout in active_workouts:
         try:
             workout_date = date.fromisoformat(str(workout.get("actual_date", "")))
         except (AttributeError, TypeError, ValueError):
@@ -1038,7 +1212,7 @@ def _submit_evaluation_locked(payload: EvaluationSubmitRequest, request: Request
         else payload.active_seconds
     )
     eval_record = {
-        "id": f"eval-{len(EVALUATION_HISTORY) + 1:02d}",
+        "id": _next_sequential_id("eval", active_evaluations if is_isolated_anon else EVALUATION_HISTORY),
         "session_id": payload.session_id,
         "session_label": payload.session_label or "Buổi tập vừa thực hiện",
         "scope": payload.scope or "session",
@@ -1069,7 +1243,7 @@ def _submit_evaluation_locked(payload: EvaluationSubmitRequest, request: Request
     }
 
     # Update existing workout in WORKOUT_HISTORY if matched by session_id
-    if target_w:
+    if target_w and not is_isolated_anon:
         if payload.scope == "exercise" and payload.exercise_id and "exercises" in target_w:
             target_ex = next((e for e in target_w["exercises"] if e.get("id") == payload.exercise_id), None)
             if target_ex:
@@ -1094,8 +1268,12 @@ def _submit_evaluation_locked(payload: EvaluationSubmitRequest, request: Request
             target_w["rpe"] = user_rpe
             if payload.note:
                 target_w["notes"] = payload.note
+        target_idx = next((idx for idx, w in enumerate(WORKOUT_HISTORY) if w.get("id") == target_w.get("id")), None)
+        if target_idx is not None:
+            WORKOUT_HISTORY[target_idx] = target_w
     elif (
-        payload.session_id != "none"
+        not is_isolated_anon
+        and payload.session_id != "none"
         and completed_reps > 0
         and (comp > 0 or duration_sec >= 600)
     ):
@@ -1112,14 +1290,17 @@ def _submit_evaluation_locked(payload: EvaluationSubmitRequest, request: Request
             status="completed",
             record_id=payload.session_id or None,
             email=request_email,
+            allow_current_fallback=(request is None),
         )
 
-    EVALUATION_HISTORY.insert(0, eval_record)
-    _persist_user_progress(request_email)
+    if not is_isolated_anon:
+        EVALUATION_HISTORY.insert(0, eval_record)
+        _persist_user_progress(request_email, allow_current=(request is None))
 
     # Adaptive AI schedule adjustment if user selected auto_apply and has valid workout context
     has_valid_workout_context = payload.session_id != "none" and (target_w is not None or comp > 0)
-    if payload.auto_apply and has_valid_workout_context:
+    if payload.auto_apply and has_valid_workout_context and not is_isolated_anon:
+        from backend.routers import planner as planner_mod
         from backend.routers.planner import _sync_action_plan
 
         schedule = deepcopy(current_schedule)
@@ -1198,9 +1379,11 @@ def _submit_evaluation_locked(payload: EvaluationSubmitRequest, request: Request
                         schedule[day_index]["exercises"][exercise_index] = exercise
                     if valid_locations:
                         AUTO_APPLIED_BASELINES[(email, apply_key)] = baseline
+                        _persist_user_progress(request_email, allow_current=(request is None))
 
             if schedule != current_schedule:
                 _sync_action_plan(email, schedule)
+                planner_mod.USER_SCHEDULES[email] = schedule
                 current_schedule[:] = schedule
     
     return {
@@ -1216,11 +1399,10 @@ def get_recovery_heatmap(theme: str = "dark", request: Request = None):
     from backend.routers.exercises import get_catalog
 
     safe_theme = "light" if str(theme).lower() == "light" else "dark"
-    with _PROGRESS_LOCK:
-        sync_user_progress_for_request(request)
-        return build_recovery_heatmap(
-            list(WORKOUT_HISTORY),
-            list(EVALUATION_HISTORY),
-            catalog=get_catalog(),
-            theme=safe_theme,
-        )
+    _, history_snap, evals_snap, _ = _resolve_progress_lists_for_request(request)
+    return build_recovery_heatmap(
+        history_snap,
+        evals_snap,
+        catalog=get_catalog(),
+        theme=safe_theme,
+    )

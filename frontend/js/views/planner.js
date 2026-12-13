@@ -403,8 +403,8 @@ export const PlannerView = {
     container.innerHTML = `
       <div class="view-header">
         <div class="view-title-group">
-          <h2>📅 Kế hoạch Tuần & Trợ lý AI <span class="badge badge-primary" style="font-size: 0.82rem; vertical-align: middle; margin-left: 0.5rem; font-weight: 600;">Tuần ${this.scheduleData.week_number || 1}</span></h2>
-          <p>Lịch phân bổ nhóm cơ tối ưu phục hồi sinh học và rèn luyện Calisthenics chuẩn khoa học.</p>
+          <h2>📅 Kế hoạch Tuần & Trợ lý AI <span class="badge badge-primary" style="font-size: 0.82rem; vertical-align: middle; margin-left: 0.5rem; font-weight: 600;" title="Tự động chuyển sang tuần mới & AI tái cấu trúc mỗi Thứ 2">Tuần ${this.scheduleData.week_number || 1}</span></h2>
+          <p>Lịch phân bổ nhóm cơ tối ưu phục hồi sinh học · Tự động chuyển tuần &amp; AI tái cấu trúc mỗi Thứ 2.</p>
         </div>
         <div class="planner-toolbar">
           <button class="btn btn-outline" id="btn-toggle-upload-plan" title="Nhập giáo án cá nhân từ file JSON hoặc CSV">
@@ -422,14 +422,33 @@ export const PlannerView = {
           <button class="btn btn-primary" id="btn-generate-ai" title="AI tự động phân tích và tạo lịch tập tối ưu">
             🤖 Tạo lịch bằng AI
           </button>
-          <button class="btn btn-emerald" id="btn-next-week" title="Xoay chuyển giáo án và bước sang tuần mới (tránh xung đột nhóm cơ)">
-            🗓️ Sang tuần mới (Tuần ${(this.scheduleData.week_number || 1) + 1})
-          </button>
           <button class="btn btn-outline" id="btn-reset-planner" title="Khôi phục về giáo án chuẩn ban đầu">
             🔄 Đặt lại mẫu
           </button>
         </div>
       </div>
+
+      ${this.scheduleData.week_restructure_summary?.volume_note ? `
+        <div class="fitsense-card" id="planner-auto-restructure-banner" style="margin-bottom: 1.25rem; border-left: 4px solid var(--accent-emerald); background: rgba(16, 185, 129, 0.06);">
+          <div style="display: flex; align-items: flex-start; gap: 0.75rem; flex-wrap: wrap;">
+            <span style="font-size: 1.25rem;">🤖</span>
+            <div style="flex: 1; min-width: 240px;">
+              <div style="font-size: 0.92rem; font-weight: 800; color: var(--text-primary); margin-bottom: 0.2rem;">
+                AI đã tự động chuyển sang Tuần ${escapeHtml(this.scheduleData.week_number || 1)} &amp; tái cấu trúc giáo án
+              </div>
+              <div style="font-size: 0.85rem; color: var(--text-secondary);">
+                ${escapeHtml(this.scheduleData.week_restructure_summary.volume_note)}
+              </div>
+              ${(this.scheduleData.week_restructure_summary.fatigued_muscles_avoided?.length || this.scheduleData.week_restructure_summary.swapped_exercises?.length) ? `
+                <div style="display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.45rem;">
+                  ${this.scheduleData.week_restructure_summary.fatigued_muscles_avoided?.length ? `<span class="badge badge-outline" style="font-size: 0.74rem;">Tránh đầu tuần: ${escapeHtml(this.scheduleData.week_restructure_summary.fatigued_muscles_avoided.join(", "))}</span>` : ""}
+                  ${this.scheduleData.week_restructure_summary.swapped_exercises?.length ? `<span class="badge badge-outline" style="font-size: 0.74rem;">Điều chỉnh bài: ${escapeHtml(this.scheduleData.week_restructure_summary.swapped_exercises.slice(0, 3).join("; "))}</span>` : ""}
+                </div>
+              ` : ""}
+            </div>
+          </div>
+        </div>
+      ` : ""}
 
       <!-- Upload Custom Plan Collapsible Box -->
       <div class="fitsense-card" id="box-upload-plan" style="display: none; margin-bottom: 1.5rem; border-color: var(--accent-cyan); background: rgba(56, 189, 248, 0.04);">
@@ -660,35 +679,6 @@ export const PlannerView = {
           this.renderContent();
         } catch (e) {
           Toast.error(e.message);
-        }
-      }
-    });
-
-    // Advance to next week button
-    container.querySelector("#btn-next-week")?.addEventListener("click", async () => {
-      const currentWeek = this.scheduleData?.week_number || 1;
-      const nextWeek = currentWeek + 1;
-      const confirmed = await showConfirmModal({
-        title: `Bước Sang Tuần Mới (Tuần ${nextWeek})`,
-        subtitle: "Xoay chuyển nhóm cơ & Tránh xung đột",
-        icon: "🗓️",
-        message: `Hệ thống sẽ tự động xoay chuyển thứ tự các nhóm cơ (Split Rotation) cho Tuần ${nextWeek} nhằm giúp các nhóm cơ tập cuối tuần trước có đủ 48h-72h phục hồi, triệt tiêu 100% xung đột cơ bắp giữa cuối tuần và đầu tuần. Bạn có muốn chuyển sang tuần mới ngay?`,
-        confirmText: `Bắt đầu Tuần ${nextWeek}`,
-        cancelText: "Hủy bỏ",
-        confirmClass: "btn btn-emerald",
-      });
-      if (confirmed) {
-        try {
-          const res = await API.planner.nextWeek();
-          Toast.success(res.message || `🎉 Đã chuyển sang Tuần ${nextWeek} thành công!`);
-          document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
-            detail: {source: "planner", message: res.message || `Đã chuyển sang Tuần ${nextWeek}.`},
-          }));
-          this.scheduleData = await API.planner.getWeek();
-          this.activeDayIndex = 0;
-          this.renderContent();
-        } catch (e) {
-          Toast.error("Lỗi chuyển tuần: " + e.message);
         }
       }
     });

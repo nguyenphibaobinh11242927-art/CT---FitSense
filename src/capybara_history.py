@@ -14,12 +14,14 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
 from typing import Any
 
 DEFAULT_HISTORY_DIR = Path(__file__).resolve().parents[1] / "data" / "private" / "capybara_chat"
 MAX_MESSAGES_PER_USER = 100
 MAX_CONTENT_LENGTH = 4000
 VALID_ROLES = {"user", "assistant"}
+_CHAT_HISTORY_LOCK = threading.RLock()
 
 
 def normalize_user_email(user_email: str | None) -> str:
@@ -114,26 +116,27 @@ def load_chat_history(
     if not normalized:
         return []
 
-    path = _history_file_path(normalized, storage_dir=storage_dir)
-    if not path.exists():
-        return []
-
-    with path.open("r", encoding="utf-8") as f:
-        try:
-            payload = json.load(f)
-        except (ValueError, TypeError):
+    with _CHAT_HISTORY_LOCK:
+        path = _history_file_path(normalized, storage_dir=storage_dir)
+        if not path.exists():
             return []
 
-    raw_messages = payload.get("messages") if isinstance(payload, dict) else payload
-    if not isinstance(raw_messages, list):
-        return []
+        with path.open("r", encoding="utf-8") as f:
+            try:
+                payload = json.load(f)
+            except (ValueError, TypeError):
+                return []
 
-    cleaned: list[dict[str, Any]] = []
-    for item in raw_messages:
-        msg = normalize_message(item)
-        if msg is not None:
-            cleaned.append(msg)
-    return cleaned[-MAX_MESSAGES_PER_USER:]
+        raw_messages = payload.get("messages") if isinstance(payload, dict) else payload
+        if not isinstance(raw_messages, list):
+            return []
+
+        cleaned: list[dict[str, Any]] = []
+        for item in raw_messages:
+            msg = normalize_message(item)
+            if msg is not None:
+                cleaned.append(msg)
+        return cleaned[-MAX_MESSAGES_PER_USER:]
 
 
 def save_chat_history(
@@ -153,30 +156,33 @@ def save_chat_history(
             cleaned.append(msg)
     cleaned = cleaned[-MAX_MESSAGES_PER_USER:]
 
-    path = _history_file_path(normalized, storage_dir=storage_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    with _CHAT_HISTORY_LOCK:
+        path = _history_file_path(normalized, storage_dir=storage_dir)
+        path.parent.mkdir(parents=True, exist_ok=True)
 
-    record = {
-        "schema_version": 1,
-        "user_key": user_history_key(normalized),
-        "updated_at": _now_iso(),
-        "messages": cleaned,
-    }
+        record = {
+            "schema_version": 1,
+            "user_key": user_history_key(normalized),
+            "updated_at": _now_iso(),
+            "messages": cleaned,
+        }
 
-    fd, tmp_path = tempfile.mkstemp(prefix=".capy_chat_", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
-            json.dump(record, tmp_file, ensure_ascii=False, indent=2)
-        os.replace(tmp_path, path)
-    except Exception:
-        if os.path.exists(tmp_path):
-            try:
-                os.unlink(tmp_path)
-            except OSError:
-                pass
-        raise
+        fd, tmp_path = tempfile.mkstemp(prefix=".capy_chat_", suffix=".tmp", dir=str(path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+                json.dump(record, tmp_file, ensure_ascii=False, indent=2)
+                tmp_file.flush()
+                os.fsync(tmp_file.fileno())
+            os.replace(tmp_path, path)
+        except Exception:
+            if os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+            raise
 
-    return cleaned
+        return cleaned
 
 
 def append_chat_exchange(
@@ -190,44 +196,45 @@ def append_chat_exchange(
     if not normalized:
         return []
 
-    history = load_chat_history(normalized, storage_dir=storage_dir)
-    now_time = _now_hhmm()
-    now_iso = _now_iso()
+    with _CHAT_HISTORY_LOCK:
+        history = load_chat_history(normalized, storage_dir=storage_dir)
+        now_time = _now_hhmm()
+        now_iso = _now_iso()
 
-    history.append({
-        "role": "user",
-        "content": user_message,
-        "time": now_time,
-        "timestamp": now_iso,
-    })
+        history.append({
+            "role": "user",
+            "content": user_message,
+            "time": now_time,
+            "timestamp": now_iso,
+        })
 
-    intent = reply_payload.get("intent")
-    action = reply_payload.get("action")
-    emotion = reply_payload.get("emotion") or reply_payload.get("mood")
-    if not emotion:
-        if intent == "INJURY_REPORT":
-            emotion = "worried"
-        elif action in {"move_workout_day", "apply_instant_deload"}:
-            emotion = "thinking"
-        else:
-            emotion = "happy"
+        intent = reply_payload.get("intent")
+        action = reply_payload.get("action")
+        emotion = reply_payload.get("emotion") or reply_payload.get("mood")
+        if not emotion:
+            if intent == "INJURY_REPORT":
+                emotion = "worried"
+            elif action in {"move_workout_day", "apply_instant_deload"}:
+                emotion = "thinking"
+            else:
+                emotion = "happy"
 
-    assistant_entry: dict[str, Any] = {
-        "role": "assistant",
-        "content": reply_payload.get("reply") or reply_payload.get("content") or "",
-        "time": now_time,
-        "timestamp": now_iso,
-        "emotion": emotion,
-        "intent": intent,
-        "action": action,
-        "actionCard": reply_payload.get("actionCard"),
-        "response_mode": reply_payload.get("response_mode"),
-    }
-    if isinstance(reply_payload.get("diff"), dict):
-        assistant_entry["diff"] = reply_payload["diff"]
+        assistant_entry: dict[str, Any] = {
+            "role": "assistant",
+            "content": reply_payload.get("reply") or reply_payload.get("content") or "",
+            "time": now_time,
+            "timestamp": now_iso,
+            "emotion": emotion,
+            "intent": intent,
+            "action": action,
+            "actionCard": reply_payload.get("actionCard"),
+            "response_mode": reply_payload.get("response_mode"),
+        }
+        if isinstance(reply_payload.get("diff"), dict):
+            assistant_entry["diff"] = reply_payload["diff"]
 
-    history.append(assistant_entry)
-    return save_chat_history(normalized, history, storage_dir=storage_dir)
+        history.append(assistant_entry)
+        return save_chat_history(normalized, history, storage_dir=storage_dir)
 
 
 def clear_chat_history(
@@ -239,8 +246,9 @@ def clear_chat_history(
     if not normalized:
         return False
 
-    path = _history_file_path(normalized, storage_dir=storage_dir)
-    if not path.exists():
-        return False
-    path.unlink()
-    return True
+    with _CHAT_HISTORY_LOCK:
+        path = _history_file_path(normalized, storage_dir=storage_dir)
+        if not path.exists():
+            return False
+        path.unlink()
+        return True

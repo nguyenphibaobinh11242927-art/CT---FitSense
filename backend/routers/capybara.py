@@ -55,10 +55,8 @@ QUOTES_DONE = [
 
 @router.get("/status")
 def get_capybara_status(request: Request = None):
-    with progress._PROGRESS_LOCK:
-        if request is not None:
-            progress.sync_user_progress_for_request(request)
-        worked_out = compute_streak(list(progress.WORKOUT_HISTORY))["has_worked_out_today"]
+    _, history_snap, _, _ = progress._resolve_progress_lists_for_request(request)
+    worked_out = compute_streak(history_snap)["has_worked_out_today"]
     quotes = QUOTES_DONE if worked_out else QUOTES_PENDING
     quote = random.choice(quotes)
     mood = "happy" if worked_out else "reminder"
@@ -337,9 +335,9 @@ def _build_chat_user_context(email: str, today: date) -> str:
         history = []
     if history:
         turns = [
-            f"{'User' if m.get('role') == 'user' else 'Capy'}: {str(m.get('text', ''))[:140]}"
+            f"{'User' if m.get('role') == 'user' else 'Capy'}: {str(m.get('content') or m.get('text') or '')[:140]}"
             for m in history
-            if m.get("text")
+            if (m.get("content") or m.get("text"))
         ]
         if turns:
             parts.append("Hội thoại gần đây: " + " | ".join(turns))

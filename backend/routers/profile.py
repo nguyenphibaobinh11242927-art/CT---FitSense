@@ -1,12 +1,26 @@
 """Profile and Biometrics API Router."""
 
+import logging
 from fastapi import APIRouter, HTTPException, Request
 from backend.schemas import BMICalculationRequest, BMICalculationResponse, ProfileSchema
-from backend.routers.auth import resolve_request_user_email
+from backend.routers.auth import resolve_request_user_email, sync_user_display_name
 from backend.routers.planner import realign_schedule_with_profile
-from src.profile import load_profile, save_profile, validate_profile
+from src.profile import load_profile, quarantine_corrupt_profile, save_profile, validate_profile
 
+logger = logging.getLogger("fitsense.profile")
 router = APIRouter(prefix="/api/profile", tags=["Profile"])
+
+
+def _safe_load_profile(email: str):
+    try:
+        return load_profile(email)
+    except ValueError:
+        logger.warning("Corrupt profile JSON encountered for %s; quarantining.", email)
+        try:
+            quarantine_corrupt_profile(email)
+        except Exception:
+            logger.exception("Failed quarantining corrupt profile for %s", email)
+        return None
 
 
 @router.post("/bmi", response_model=BMICalculationResponse)
@@ -45,7 +59,7 @@ def get_profile(request: Request = None):
     email = resolve_request_user_email(request)
     if not email:
         return None
-    profile = load_profile(email)
+    profile = _safe_load_profile(email)
     if not profile:
         profile = {
             "name": "FitSense Athlete",
@@ -68,17 +82,31 @@ def get_profile(request: Request = None):
 @router.put("")
 @router.post("")
 def update_profile(payload: ProfileSchema, request: Request = None):
+    auth_email = resolve_request_user_email(request)
     profile_data = payload.model_dump()
+    email = auth_email or (str(profile_data.get("email") or "").strip().lower() or "guest")
+    existing = _safe_load_profile(email) if email != "guest" else None
+
+    if isinstance(existing, dict):
+        for field in ("avatar_url", "gender", "environment"):
+            if field not in payload.model_fields_set and existing.get(field) is not None:
+                profile_data[field] = existing[field]
+    if profile_data.get("avatar_url") is None:
+        profile_data.pop("avatar_url", None)
+    if auth_email:
+        profile_data["email"] = auth_email
+
     errors = validate_profile(profile_data)
     if errors:
         raise HTTPException(status_code=400, detail=" ".join(errors))
-    
-    email = resolve_request_user_email(request, fallback_email=profile_data.get("email")) or "guest"
+
     try:
         save_profile(email, profile_data)
+        if email != "guest" and profile_data.get("name"):
+            sync_user_display_name(email, profile_data["name"])
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Không thể lưu hồ sơ: {str(exc)}")
-    
+
     # Automatically check and realign weekly plan with any new injury / physical limitations
     schedule_changes = realign_schedule_with_profile(email, profile_data)
     message = "Cập nhật hồ sơ thể chất thành công!"
