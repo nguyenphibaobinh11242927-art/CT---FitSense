@@ -153,7 +153,7 @@ src/                           # Modules thuật toán & logic tính toán CT c�
 ├── progress_analytics.py      # Thống kê Pandas/Plotly, kỷ lục PRs & chuẩn Streak
 ├── local_ai.py                # Gọi model Ollama từ backend
 └── profile.py                 # Xử lý hồ sơ thể chất, tính BMI & xác thực thông tin cá nhân
-tests/                         # Bộ kiểm thử tự động toàn diện (47 tệp: 29 Python / 396 pytest cases + 18 Node.js `.mjs`)
+tests/                         # Bộ kiểm thử tự động toàn diện (53 tệp: 33 Python / 497 pytest cases (+233 subtests) + 20 Node.js `.mjs`)
 docs/                          # Báo cáo cuối kỳ, Slide HTML, Logbook nhóm 3 (SCRUM-28) & biên bản nghiệm thu
 ```
 
