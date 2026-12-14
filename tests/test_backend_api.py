@@ -1344,6 +1344,57 @@ def test_planner_swap_stores_vietnamese_muscle_and_equipment_labels(monkeypatch)
         assert swapped["equipment"] == "Bodyweight"
 
 
+def test_realign_schedule_avoids_duplicate_exercises_and_stale_timed_reps():
+    from copy import deepcopy
+    from backend.main import app
+    from backend.routers import auth, planner
+
+    client = TestClient(app)
+    token = "tok-realign-no-dup"
+    email = "realign.nodup@fitsense.local"
+    saved_profiles = {}
+    with (
+        patch.dict(auth.SESSION_TOKENS, {token: {"user_email": email, "is_logged_in": True}}),
+        patch.dict(planner.USER_SCHEDULES, {email: deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)}),
+        patch("backend.routers.profile.load_profile", lambda e: saved_profiles.get(e)),
+        patch("backend.routers.profile.save_profile", lambda e, data: saved_profiles.__setitem__(e, data)),
+        patch("backend.routers.planner.load_profile", lambda e: saved_profiles.get(e)),
+    ):
+        res = client.put("/api/profile", json={
+            "name": "Knee Bodyweight User",
+            "email": email,
+            "age": 22,
+            "gender": "Nam",
+            "height_cm": 170.0,
+            "weight_kg": 65.0,
+            "days_per_week": 4,
+            "session_duration_minutes": 45,
+            "goal": "Sức bền",
+            "fitness_level": "Beginner (Người mới bắt đầu)",
+            "environment": "Tại nhà (Home Workout)",
+            "restrictions": ["Khớp gối yếu (Tránh Squat quá sâu, Jumping)"],
+            "equipment": ["Không có dụng cụ (Chỉ tập Bodyweight)"],
+        }, headers={"X-FitSense-Session": token})
+        assert res.status_code == 200, res.text
+
+        week = client.get("/api/planner/week", headers={"X-FitSense-Session": token}).json()["schedule"]
+        catalog_by_id = {ex["id"]: ex for ex in planner.get_catalog()}
+        for day in week:
+            if day.get("is_rest"):
+                continue
+            exs = day.get("exercises", [])
+            ids = [ex.get("id") for ex in exs if ex.get("id")]
+            assert len(ids) == len(set(ids)), f"Duplicate exercises found in {day['day']}: {ids}"
+            for ex in exs:
+                cat = catalog_by_id.get(ex.get("id"), {})
+                assert "knee" not in cat.get("avoid_if", []), f"Unsafe knee exercise kept in {day['day']}: {ex}"
+                assert not set(cat.get("equipment", [])), f"Non-bodyweight exercise kept in {day['day']}: {ex}"
+                if not planner._is_timed_exercise_id(ex.get("id")):
+                    assert not planner._is_timed_reps_value(ex.get("reps")), (
+                        f"Stale timed reps on rep-based exercise in {day['day']}: {ex}"
+                    )
+
+
 def test_frontend_modules_use_single_api_module_specifier():
     import re
     from pathlib import Path

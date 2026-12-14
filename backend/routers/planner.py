@@ -837,6 +837,48 @@ def check_day_recovery(day: str, request: Request):
     }
 
 
+_TIMED_EXERCISE_IDS = {"plank", "side_plank", "wall_sit", "superman", "superman_hold", "hollow_body_hold"}
+
+
+def _is_timed_exercise_id(ex_id: str | None) -> bool:
+    slug = str(ex_id or "").strip().lower()
+    return slug in _TIMED_EXERCISE_IDS or any(tok in slug for tok in ("plank", "hold", "wall_sit"))
+
+
+def _is_timed_reps_value(reps_val: Any) -> bool:
+    return bool(re.search(r"^\d+\s*(s|sec|giây)\b", str(reps_val or "").strip(), re.I))
+
+
+def _find_unique_safe_catalog_fallback(
+    cat_ex: dict | None,
+    ex: dict,
+    catalog: list[dict],
+    used_ids: set[str],
+    available: set[str] | None,
+    limits: set[str],
+) -> dict | None:
+    """Find a unique non-conflicting catalog exercise when direct muscle matches are all taken."""
+    target_cat = (cat_ex or {}).get("category")
+    target_muscles = set((cat_ex or {}).get("primary_muscles", []) + (cat_ex or {}).get("secondary_muscles", []))
+    candidates: list[tuple[int, int, str, dict]] = []
+    for item in catalog:
+        item_id = item.get("id")
+        if not item_id or item_id in used_ids:
+            continue
+        if set(item.get("avoid_if", [])) & limits:
+            continue
+        if available is not None and not set(item.get("equipment", [])).issubset(available):
+            continue
+        item_muscles = set(item.get("primary_muscles", []) + item.get("secondary_muscles", []))
+        cat_match = 1 if (target_cat and item.get("category") == target_cat) else 0
+        muscle_overlap = len(item_muscles & target_muscles)
+        candidates.append((-(cat_match * 4 + muscle_overlap), len(item.get("equipment", [])), item.get("name", item_id), item))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda row: row[:3])
+    return candidates[0][3]
+
+
 @action_storage.synchronized_plan
 def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
     """Realigns user's active weekly plan by replacing exercises that conflict with injury limits or missing equipment."""
@@ -856,26 +898,68 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
             or day.get("workout_status") in {"completed", "in_progress"}
         ):
             continue
-        new_exercises = []
-        for ex in day.get("exercises", []):
+        day_exercises = day.get("exercises", [])
+        used_ids: set[str] = set()
+        resolved_entries: list[tuple[dict, dict | None, set[str], set[str]]] = []
+        for ex in day_exercises:
             cat_ex = resolve_exercise(ex.get("id") or ex.get("name", ""), catalog)
             avoid_tags = set(cat_ex.get("avoid_if", [])) if cat_ex else set()
             req_equip = set(cat_ex.get("equipment", [])) if cat_ex else set()
             injury_conflicts = avoid_tags & limits
             missing_equip = (req_equip - available) if (available is not None and cat_ex) else set()
+            if not injury_conflicts and not missing_equip:
+                kept_id = (cat_ex or {}).get("id") or ex.get("id")
+                if kept_id:
+                    used_ids.add(kept_id)
+            resolved_entries.append((ex, cat_ex, injury_conflicts, missing_equip))
+
+        new_exercises = []
+        for idx, (ex, cat_ex, injury_conflicts, missing_equip) in enumerate(resolved_entries):
             if injury_conflicts or missing_equip:
                 reps = compatible_replacements(
                     cat_ex or ex, catalog, available_equipment=available, limitations=limits
                 )
-                if not reps and available is not None and injury_conflicts:
-                    reps = compatible_replacements(cat_ex or ex, catalog, limitations=limits)
-                if reps:
-                    rep = reps[0]
-                    old_name = ex.get("name", ex.get("id"))
-                    rep_name = rep.get("name") or rep.get("name_vi") or rep.get("id")
+                unique_reps = [r for r in reps if r.get("id") not in used_ids]
+                rep = unique_reps[0] if unique_reps else None
+                if rep is None:
+                    rep = _find_unique_safe_catalog_fallback(cat_ex, ex, catalog, used_ids, available, limits)
+                if rep is None and available is not None and injury_conflicts:
+                    injury_only = [
+                        r for r in compatible_replacements(cat_ex or ex, catalog, limitations=limits)
+                        if r.get("id") not in used_ids
+                    ]
+                    rep = injury_only[0] if injury_only else None
+
+                old_name = ex.get("name", ex.get("id"))
+                reasons: list[str] = []
+                if "knee" in injury_conflicts:
+                    reasons.append("hạn chế khớp gối")
+                elif "wrist" in injury_conflicts:
+                    reasons.append("hạn chế cổ tay")
+                elif injury_conflicts:
+                    reasons.append(f"hạn chế {', '.join(sorted(injury_conflicts))}")
+                if missing_equip:
+                    equip_labels = ", ".join(EQUIPMENT.get(e, e) for e in sorted(missing_equip))
+                    reasons.append(f"thiếu dụng cụ ({equip_labels})")
+                reason_text = " và ".join(reasons)
+
+                if rep:
+                    rep_id = rep.get("id")
+                    if rep_id:
+                        used_ids.add(rep_id)
+                    rep_name = rep.get("name") or rep.get("name_vi") or rep_id
                     new_ex = deepcopy(ex)
-                    new_ex["id"] = rep.get("id")
-                    new_ex["name"] = rep_name
+                    new_ex["id"] = rep_id
+                    new_ex["name"] = f"{rep_name} ({rep['name_en']})" if rep.get("name_en") else rep_name
+                    if rep.get("difficulty"):
+                        new_ex["difficulty"] = rep["difficulty"]
+                    was_timed = _is_timed_reps_value(ex.get("reps"))
+                    is_now_timed = _is_timed_exercise_id(rep_id)
+                    if was_timed and not is_now_timed:
+                        new_ex["reps"] = "12"
+                        new_ex.pop("hold_seconds", None)
+                    elif not was_timed and is_now_timed:
+                        new_ex["reps"] = "30s"
                     if rep.get("primary_muscles"):
                         pm = rep["primary_muscles"]
                         new_ex["primary_muscle"] = (
@@ -893,20 +977,13 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
                         )
                     else:
                         new_ex["equipment"] = "Bodyweight"
-                    reasons: list[str] = []
-                    if "knee" in injury_conflicts:
-                        reasons.append("hạn chế khớp gối")
-                    elif "wrist" in injury_conflicts:
-                        reasons.append("hạn chế cổ tay")
-                    elif injury_conflicts:
-                        reasons.append(f"hạn chế {', '.join(sorted(injury_conflicts))}")
-                    if missing_equip:
-                        equip_labels = ", ".join(EQUIPMENT.get(e, e) for e in sorted(missing_equip))
-                        reasons.append(f"thiếu dụng cụ ({equip_labels})")
-                    reason_text = " và ".join(reasons)
                     new_ex["substitute"] = f"Thay thế cho {old_name} do {reason_text}"
                     new_exercises.append(new_ex)
                     changes.append(f"{day['day']}: '{old_name}' ➔ '{rep_name}' ({reason_text})")
+                elif new_exercises or any(
+                    not (inc or miss) for _, _, inc, miss in resolved_entries[idx + 1 :]
+                ):
+                    changes.append(f"{day['day']}: Bỏ '{old_name}' ({reason_text}) để tránh trùng bài")
                 else:
                     new_exercises.append(ex)
             else:
