@@ -536,6 +536,17 @@ def swap_exercise(payload: ExerciseSwapRequest, request: Request):
     if match is None:
         raise HTTPException(status_code=400, detail="Không tìm thấy bài tập cần đổi trong ngày này.")
 
+    other_ids = {
+        ((_catalog_exercise(item, catalog) or {}).get("id") or item.get("id"))
+        for i, item in enumerate(exercises)
+        if i != match
+    }
+    if new_ex["id"] in other_ids:
+        raise HTTPException(
+            status_code=422,
+            detail="Bài tập này đã có trong buổi tập hôm nay. Vui lòng chọn bài khác.",
+        )
+
     profile = (_safe_load_profile(email) if email != "guest" else None) or {}
     try:
         equipment, injuries = planner_profile_filters(profile)

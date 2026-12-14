@@ -11,7 +11,7 @@ import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.10";
 import { SpaceBg } from "./components/space-bg.js?v=3.1.2";
 
 import { DashboardView } from "./views/dashboard.js?v=3.0.4";
-import { PlannerView } from "./views/planner.js?v=3.0.13";
+import { PlannerView } from "./views/planner.js?v=3.0.14";
 import { LibraryView } from "./views/library.js?v=3.0.9";
 import { WorkoutView } from "./views/workout.js?v=3.0.30";
 import { ProgressView } from "./views/progress.js?v=3.0.16";

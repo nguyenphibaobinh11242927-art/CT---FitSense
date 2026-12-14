@@ -1327,9 +1327,11 @@ def test_planner_swap_stores_vietnamese_muscle_and_equipment_labels(monkeypatch)
     token = "tok-e2e-reg-swap-vi"
     email = "reg.swap.vi@fitsense.local"
     monkeypatch.setattr(planner, "load_profile", lambda e: {})
+    schedule = deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)
+    schedule[1]["exercises"] = schedule[1]["exercises"][:2]  # keep squat & glute_bridge so calf_raise isn't already in Thứ 3
     with (
         patch.dict(auth.SESSION_TOKENS, {token: {"user_email": email, "is_logged_in": True}}),
-        patch.dict(planner.USER_SCHEDULES, {email: deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)}),
+        patch.dict(planner.USER_SCHEDULES, {email: schedule}),
     ):
         res = client.post("/api/planner/swap", json={
             "day": "Thứ 3",
@@ -1342,6 +1344,32 @@ def test_planner_swap_stores_vietnamese_muscle_and_equipment_labels(monkeypatch)
         assert swapped["id"] == "calf_raise"
         assert swapped["primary_muscle"] == "Bắp chân"
         assert swapped["equipment"] == "Bodyweight"
+
+
+def test_planner_swap_rejects_duplicate_exercise_in_same_day(monkeypatch):
+    from copy import deepcopy
+    from backend.main import app
+    from backend.routers import auth, planner
+
+    client = TestClient(app)
+    token = "tok-swap-reject-dup"
+    email = "swap.nodup@fitsense.local"
+    monkeypatch.setattr(planner, "load_profile", lambda e: {})
+    schedule = deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)
+    schedule[1]["exercises"] = schedule[1]["exercises"][:2]  # keep squat & glute_bridge so calf_raise isn't already in Thứ 3
+    with (
+        patch.dict(auth.SESSION_TOKENS, {token: {"user_email": email, "is_logged_in": True}}),
+        patch.dict(planner.USER_SCHEDULES, {email: schedule}),
+    ):
+        # Thứ 3 default has: squat (idx 0), glute_bridge (idx 1), calf_raise (idx 2)
+        res = client.post("/api/planner/swap", json={
+            "day": "Thứ 3",
+            "current_exercise_id": "squat",
+            "new_exercise_id": "glute_bridge",
+            "exercise_index": 0,
+        }, headers={"X-FitSense-Session": token})
+        assert res.status_code == 422, res.text
+        assert "đã có trong buổi" in res.json()["detail"].lower()
 
 
 def test_realign_schedule_avoids_duplicate_exercises_and_stale_timed_reps():
