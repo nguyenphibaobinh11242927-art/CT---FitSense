@@ -504,6 +504,7 @@ export const WorkoutView = {
 
   // SCRUM-19: Rest Timer & Web Audio State
   restDurationSec: 60,
+  restCurrentTotalSec: 60,
   restRemainingSec: 60,
   isResting: false,
   restTimerInterval: null,
@@ -1948,6 +1949,7 @@ export const WorkoutView = {
       }
       this.restDurationSec = seconds ?? this.restDurationSec ?? 60;
       this.restSeconds = this.restDurationSec;
+      this.restCurrentTotalSec = this.restDurationSec;
       this.restRemainingSec = this.restDurationSec;
       this.restSoundPlayed = { 3: false, 2: false, 1: false, 0: false };
       this.onRestFinishCallback = onFinishCallback;
@@ -2009,7 +2011,7 @@ export const WorkoutView = {
 
   updateRestDisplay() {
     const rem = this.restRemainingSec;
-    const total = Math.max(1, this.restDurationSec);
+    const total = Math.max(1, this.restCurrentTotalSec || this.restDurationSec);
     const m = String(Math.floor(rem / 60)).padStart(2, "0");
     const s = String(rem % 60).padStart(2, "0");
     const formatted = `${m}:${s}`;
@@ -2164,13 +2166,14 @@ export const WorkoutView = {
 
   adjustRestTimer(secondsDelta) {
     this.restRemainingSec = Math.max(5, this.restRemainingSec + secondsDelta);
-    this.restDurationSec = Math.max(this.restRemainingSec, this.restDurationSec);
+    this.restCurrentTotalSec = Math.max(this.restRemainingSec, this.restCurrentTotalSec || this.restDurationSec);
     this.updateRestDisplay();
     Toast.info(`Đã điều chỉnh thời gian nghỉ: ${this.restRemainingSec}s`);
   },
 
   setRestTimerPreset(seconds) {
     this.restDurationSec = seconds;
+    this.restCurrentTotalSec = seconds;
     this.restRemainingSec = seconds;
     this.restSoundPlayed = { 3: false, 2: false, 1: false, 0: false };
     this.updateRestDisplay();
