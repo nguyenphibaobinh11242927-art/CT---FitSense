@@ -267,10 +267,11 @@ export const API = {
   session: {
     model: () => request("/api/session/model"),
     defaultExercises: () => request("/api/session/default-exercises"),
-    start: (exerciseId, targetReps = 10, day = null, exerciseList = [], totalSets = 3, currentSet = 1, {mode = "ai", exerciseIndex = 0} = {}) => request("/api/session/start", {
+    start: (exerciseId, targetReps = 10, day = null, exerciseList = [], totalSets = 3, currentSet = 1, {mode = "ai", exerciseIndex = 0, exerciseName = null} = {}) => request("/api/session/start", {
       method: "POST",
       body: JSON.stringify({
         exercise_id: exerciseId,
+        ...(exerciseName ? { exercise_name: exerciseName } : {}),
         target_reps: targetReps,
         day,
         exercise_list: exerciseList,

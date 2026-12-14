@@ -543,6 +543,12 @@ def confirm_chat_plan(
         if not draft.next_week:
             planner.USER_SCHEDULES[email] = draft.updated
             progress.clear_auto_applied_baselines(email)
+        else:
+            current_week = (
+                weekly_action_storage.read_latest_week_number(email, today)
+                or planner.USER_WEEK_NUMBERS.get(email, 1)
+            )
+            weekly_action_storage.save_week_number(email, current_week + 1, target_date)
         _PENDING_PLANS.pop(token, None)
         _REST_CONTEXT.pop(token, None)
         _MOVE_CONTEXT.pop(token, None)
@@ -552,10 +558,14 @@ def confirm_chat_plan(
     if visible:
         details = {"target_day": draft.params.to_day or visible["target_day"]}
         if visible.get("status") == "replaced":
-            details.update(old_exercise=visible["old_exercise"]["name"], new_exercise=visible["new_exercise"]["name"])
+            details.update(
+                old_exercise=visible["old_exercise"].get("name") or visible["old_exercise"].get("id") or "Bài tập",
+                new_exercise=visible["new_exercise"].get("name") or visible["new_exercise"].get("id") or "Bài tập",
+            )
     message = "Capy đã lưu lịch cho tuần sau." if draft.next_week else "Capy đã cập nhật lịch tập."
+    resolved_intent = "INJURY_REPORT" if draft.action == "swap_exercise_for_injury" else "RESCHEDULE_DELOAD"
     return _save_chat_reply(email, "Áp dụng đề xuất", {
-        "intent": "RESCHEDULE_DELOAD", "applied": True, "diff": {"changes": draft.changes},
+        "intent": resolved_intent, "applied": True, "diff": {"changes": draft.changes},
         "action": draft.action, "params": draft.params, "action_result": details,
         "reply": f"{message} 🦫✨",
     })

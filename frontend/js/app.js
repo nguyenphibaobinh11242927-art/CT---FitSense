@@ -180,7 +180,7 @@ class FitSenseApp {
       sessionStorage.removeItem("fitsense_welcome_shown");
     } catch {}
     document.getElementById("modal-rpe")?.classList.remove("active");
-    document.getElementById("modal-daily-welcome")?.classList.remove("active");
+    document.getElementById("modal-welcome-daily")?.classList.remove("active");
     this.resetUserViewCaches();
     Store.set("user", null);
     CapybaraChat.setActiveUser(null);

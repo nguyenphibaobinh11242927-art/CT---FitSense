@@ -101,12 +101,14 @@ app.include_router(capybara.router)
 
 @app.get("/api/health", tags=["System"])
 def health_check():
+    from src.local_ai import active_ai_model_label
+
     return {
         "status": "online",
         "platform": "FitSense Calisthenics",
         "version": "2.0.0",
         "architecture": "Decoupled FastAPI + Modern Frontend",
-        "ai_model": "FitSense AI Core",
+        "ai_model": active_ai_model_label(),
     }
 
 

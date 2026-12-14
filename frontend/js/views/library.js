@@ -99,9 +99,17 @@ export const LibraryView = {
     }
 
     try {
+      const params = {
+        query: this.activeFilters.query || "",
+        muscle: (this.activeFilters.muscles || []).join(","),
+        role: this.activeFilters.role || "all",
+        difficulty: this.activeFilters.difficulty || "",
+        equipment: this.activeFilters.equipment || "",
+        category: this.activeFilters.category || "",
+      };
       const [metaData, listData] = await Promise.all([
         API.exercises.meta(),
-        API.exercises.list(),
+        API.exercises.list(params),
       ]);
       this.meta = metaData;
       this.allCatalog = listData.exercises || [];
@@ -141,7 +149,7 @@ export const LibraryView = {
             class="search-input" 
             id="lib-search-input" 
             placeholder="Tìm kiếm bài tập theo tên tiếng Việt, tiếng Anh hoặc nhóm cơ (VD: Squat, Hít đất, Ngực, Bụng...)" 
-            value="${this.activeFilters.query}"
+            value="${escapeHtml(this.activeFilters.query)}"
           />
         </div>
 
@@ -530,7 +538,7 @@ export const LibraryView = {
         window.startWorkoutSession(ex.id, ex.name, numericTarget, "Tập tự chọn", exercises);
       });
     } catch (e) {
-      modalBody.innerHTML = `<div style="color: var(--accent-crimson); padding: 1.5rem;">Lỗi tải bài tập: ${e.message}</div>`;
+      modalBody.innerHTML = `<div style="color: var(--accent-crimson); padding: 1.5rem;">Lỗi tải bài tập: ${escapeHtml(e.message)}</div>`;
     }
   },
 };

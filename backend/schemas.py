@@ -109,6 +109,7 @@ class ExerciseSwapRequest(BaseModel):
 
 class SessionStartRequest(BaseModel):
     exercise_id: str
+    exercise_name: Optional[str] = None
     target_reps: int = Field(default=10, ge=1)
     day: Optional[str] = None
     exercise_list: Optional[list[dict[str, Any]]] = None

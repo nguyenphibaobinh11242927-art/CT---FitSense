@@ -19,3 +19,7 @@ def _isolate_private_storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(weekly_action_storage, "STORE", tmp_path / "api_weekly_plans")
     monkeypatch.setattr(progress, "PROGRESS_STORE", tmp_path / "api_progress")
     monkeypatch.setattr(capybara_history, "DEFAULT_HISTORY_DIR", tmp_path / "capybara_chat")
+    monkeypatch.delenv("AI_PROVIDER", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_STUDIO_API_KEY", raising=False)

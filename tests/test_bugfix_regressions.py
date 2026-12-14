@@ -1,0 +1,171 @@
+"""Regression tests for workout rep-counting, profile auth guard, default IDs, and Capybara next-week rollover."""
+
+from datetime import date, timedelta
+from copy import deepcopy
+from time import monotonic
+
+from fastapi.testclient import TestClient
+
+from backend.main import app
+from backend import weekly_action_storage
+from backend.routers import auth, capybara, planner, session as session_router
+from src.capybara_agent import IntentParams
+
+
+def test_custom_vietnamese_bicep_curl_counts_reps_via_elbow_fsm():
+    assert session_router._uses_elbow_angle("custom", "Gập tay trước với tạ đơn") is True
+    assert session_router._uses_elbow_angle("calf_raise", "Nhón bắp chân") is False
+
+    client = TestClient(app)
+    start = client.post("/api/session/start", json={
+        "exercise_id": "custom",
+        "exercise_name": "Gập tay trước với tạ đơn",
+        "target_reps": 10,
+        "mode": "ai",
+    })
+    assert start.status_code == 200
+    sid = start.json()["session_id"]
+
+    # Elbow FSM thresholds: up >= 142, down <= 110 (knee FSM would NOT count 150 -> 100 -> 150)
+    r1 = client.post("/api/session/fsm-rep", json={"session_id": sid, "angle": 150.0, "landmark_type": "elbow", "frame_id": 1})
+    r2 = client.post("/api/session/fsm-rep", json={"session_id": sid, "angle": 100.0, "landmark_type": "elbow", "frame_id": 2})
+    r3 = client.post("/api/session/fsm-rep", json={"session_id": sid, "angle": 150.0, "landmark_type": "elbow", "frame_id": 3})
+    assert r1.status_code == 200 and r2.status_code == 200 and r3.status_code == 200
+    assert r3.json()["rep_incremented"] is True
+    assert r3.json()["rep_count"] == 1
+
+
+def test_unauthenticated_profile_put_cannot_overwrite_registered_user():
+    client = TestClient(app)
+    email = "protected.user@fitsense.vn"
+    reg = client.post("/api/auth/register", json={
+        "name": "Original Owner",
+        "email": email,
+        "password": "Password123",
+    })
+    assert reg.status_code == 200
+    owner_tok = reg.json()["session_token"]
+
+    anon = TestClient(app)
+    attempt = anon.put("/api/profile", json={
+        "name": "Tampered Name",
+        "email": email,
+        "weight_kg": 120.0,
+        "height_cm": 190.0,
+    })
+    assert attempt.status_code == 401
+
+    owner_prof = client.get("/api/profile", headers={"X-FitSense-Session": owner_tok}).json()
+    assert owner_prof["name"] == "Original Owner"
+
+
+def test_default_exercises_ids_resolve_in_catalog():
+    client = TestClient(app)
+    defaults = client.get("/api/session/default-exercises").json()["exercises"]
+    for ex in defaults:
+        detail = client.get(f"/api/exercises/{ex['id']}")
+        assert detail.status_code == 200, f"Default exercise ID {ex['id']} not found in catalog"
+
+
+def test_capybara_next_week_confirm_persists_week_number(monkeypatch):
+    client = TestClient(app)
+    email = "capy.nextweek@fitsense.vn"
+    reg = client.post("/api/auth/register", json={
+        "name": "Capy Week Tester",
+        "email": email,
+        "password": "Password123",
+    })
+    tok = reg.json()["session_token"]
+    headers = {"X-FitSense-Session": tok}
+
+    sunday = date(2026, 12, 13)
+    next_monday = date(2026, 12, 14)
+    monkeypatch.setattr(planner, "_today", lambda: sunday)
+    monkeypatch.setattr(capybara, "date", type("FakeDate", (date,), {"today": classmethod(lambda cls: sunday)}))
+
+    client.post("/api/planner/reset", headers=headers)
+    weekly_action_storage.save_week_number(email, 1, sunday)
+    planner.USER_WEEK_NUMBERS[email] = 1
+
+    orig_next = capybara._target_schedule(email, sunday, True)
+    updated_next = deepcopy(orig_next)
+    updated_next[0]["ai_reason"] = "Capybara next-week edit"
+    draft_id = "d" * 24
+    capybara._PENDING_PLANS[tok] = capybara.PlanDraft(
+        id=draft_id,
+        expires_at=monotonic() + 600,
+        issued_date=sunday,
+        next_week=True,
+        original=deepcopy(orig_next),
+        updated=updated_next,
+        changes=[{"target_day": "Thứ 2", "old_day": orig_next[0], "new_day": updated_next[0]}],
+        action="move_workout_day",
+        params=IntentParams(week="next"),
+    )
+
+    confirm = client.post("/api/capybara/chat/confirm", headers=headers, json={"draft_id": draft_id, "apply": True})
+    assert confirm.status_code == 200
+    assert weekly_action_storage.read_week_number(email, next_monday) == 2
+
+    # When next Monday arrives, planner reports week_number == 2
+    monkeypatch.setattr(planner, "_today", lambda: next_monday)
+    planner.USER_SCHEDULES.clear()
+    planner.USER_WEEK_NUMBERS.clear()
+    planner._LOADED_PLAN_WEEKS.clear()
+    week_res = client.get("/api/planner/week", headers=headers).json()
+    assert week_res["week_number"] == 2
+
+
+def test_google_ai_studio_gemini_provider_routing_and_error_handling(monkeypatch):
+    from unittest.mock import Mock
+    import pytest
+    import src.local_ai as local_ai
+
+    monkeypatch.setenv("AI_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "test-fake-key-123")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
+    assert local_ai.active_ai_provider() == "gemini"
+    assert "gemini-3.5-flash-lite" in local_ai.active_ai_model_label()
+
+    ok_resp = Mock(
+        status_code=200,
+        **{
+            "json.return_value": {
+                "candidates": [
+                    {
+                        "finishReason": "STOP",
+                        "content": {
+                            "parts": [
+                                {"thought": True, "text": "internal reasoning"},
+                                {"text": '{"intent":"QA_FITNESS_APP","reply":"Xin chào!"}'},
+                            ]
+                        },
+                    }
+                ]
+            }
+        },
+    )
+    post_mock = Mock(return_value=ok_resp)
+    monkeypatch.setattr(local_ai.requests, "post", post_mock)
+
+    out = local_ai.complete_with_ollama(
+        "Chào Capy",
+        system_prompt="Trả lời ngắn gọn",
+        response_schema={"type": "object"},
+        max_tokens=200,
+    )
+    assert out == '{"intent":"QA_FITNESS_APP","reply":"Xin chào!"}'
+    called_url = post_mock.call_args.args[0]
+    called_kwargs = post_mock.call_args.kwargs
+    assert called_url.endswith("/models/gemini-3.5-flash-lite:generateContent")
+    assert called_kwargs["headers"]["x-goog-api-key"] == "test-fake-key-123"
+    assert called_kwargs["json"]["generationConfig"]["responseMimeType"] == "application/json"
+    assert called_kwargs["json"]["generationConfig"]["responseJsonSchema"] == {"type": "object"}
+    assert called_kwargs["json"]["systemInstruction"]["parts"][0]["text"] == "Trả lời ngắn gọn"
+
+    # Auth error handling
+    monkeypatch.setattr(local_ai.requests, "post", Mock(return_value=Mock(status_code=403)))
+    with pytest.raises(local_ai.LocalAIServiceError, match="API key Google AI Studio"):
+        local_ai.complete_with_ollama("hello")
+

@@ -6,6 +6,7 @@ import logging
 import os
 import re
 import tempfile
+import unicodedata
 import uuid
 from pathlib import Path
 from threading import Lock, RLock
@@ -42,17 +43,30 @@ MODEL_PATH = Path(__file__).resolve().parents[2] / "models" / "pose_landmarker_l
 _CACHED_MODEL_B64 = None
 
 _ELBOW_EXERCISE_RE = re.compile(
-    r"push_?up|dip|pull|row|chin|arm|chest|press|hit_dat|chong_day|tricep|bicep|curl|(?:w_?|lateral_?|front_|arm_?)raise|shoulder_tap",
+    r"push_?up|dip|pull|row|chin|arm|chest|press|hit_?dat|chong_?day|tricep|bicep|curl|"
+    r"(?:w_?|lateral_?|front_?|arm_?)raise|shoulder_?tap|"
+    r"gap_?tay|tay_?truoc|tay_?sau|ta_?don|ta_?tay|dumbbell|hammer|keo_?day|day_?nguc|nhun_?tay",
     re.IGNORECASE,
 )
+_LOWER_BODY_OVERRIDE_RE = re.compile(r"calf_?raises?|nhon_?bap_?chan", re.IGNORECASE)
 
 
-def _uses_elbow_angle(exercise_id: str | None) -> bool:
-    return bool(_ELBOW_EXERCISE_RE.search(str(exercise_id or "")))
+def _normalize_exercise_label(text: str | None) -> str:
+    raw = str(text or "").strip().lower().replace("đ", "d")
+    decomposed = unicodedata.normalize("NFKD", raw)
+    stripped = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return re.sub(r"[\s\-]+", "_", stripped)
 
 
-def _create_fsm_for_exercise(exercise_id: str | None) -> RepCounterFSM:
-    if _uses_elbow_angle(exercise_id):
+def _uses_elbow_angle(exercise_id: str | None, exercise_name: str | None = None) -> bool:
+    combined = f"{_normalize_exercise_label(exercise_id)} {_normalize_exercise_label(exercise_name)}"
+    if _LOWER_BODY_OVERRIDE_RE.search(combined):
+        return False
+    return bool(_ELBOW_EXERCISE_RE.search(combined))
+
+
+def _create_fsm_for_exercise(exercise_id: str | None, exercise_name: str | None = None) -> RepCounterFSM:
+    if _uses_elbow_angle(exercise_id, exercise_name):
         return RepCounterFSM(
             up_thresh=140.0,
             going_down_thresh=133.0,
@@ -84,7 +98,7 @@ def get_default_exercises():
     normalized = []
     id_map = {
         "Squat Thể dục (Bodyweight)": "squat",
-        "Chống đẩy (Push-up)": "pushup",
+        "Chống đẩy (Push-up)": "push_up",
         "Plank Tĩnh (Core Plank)": "plank",
     }
     for ex in DEFAULT_SESSION_EXERCISES:
@@ -135,7 +149,7 @@ def start_session(payload: SessionStartRequest, request: Request = None):
     exercise = next((ex for ex in catalog if ex["id"] == payload.exercise_id), None) or resolve_exercise(
         payload.exercise_id, catalog
     )
-    ex_name = exercise["name"] if exercise else payload.exercise_id
+    ex_name = payload.exercise_name or (exercise["name"] if exercise else payload.exercise_id)
 
     session_id = str(uuid.uuid4())
     exercise_index = payload.exercise_index
@@ -172,7 +186,7 @@ def start_session(payload: SessionStartRequest, request: Request = None):
         "activity_angle": None,
         "set_reps": {},
         "lock": Lock(),
-        "fsm": _create_fsm_for_exercise(payload.exercise_id),
+        "fsm": _create_fsm_for_exercise(payload.exercise_id, ex_name),
         "correction": SquatCorrection() if payload.exercise_id == "squat" else None,
         "_last_persisted_at": monotonic(),
         "_persist_seq": 0,
@@ -227,7 +241,8 @@ def _serialize_session(session: dict[str, Any]) -> dict[str, Any]:
 
 def _deserialize_session(raw: dict[str, Any]) -> dict[str, Any]:
     ex_id = str(raw["exercise_id"])
-    fsm = _create_fsm_for_exercise(ex_id)
+    ex_name = str(raw.get("exercise_name") or ex_id)
+    fsm = _create_fsm_for_exercise(ex_id, ex_name)
     fsm.rep_count = int(raw.get("fsm_rep_count") or 0)
     planned_targets: dict[int, int] = {}
     for k, v in (raw.get("planned_targets") or {}).items():
@@ -428,7 +443,7 @@ def _get_active_seconds(session: dict, now: float | None = None) -> float:
 
 
 def _open_set(session: dict, *, ready: bool = False) -> None:
-    session["fsm"] = _create_fsm_for_exercise(session["exercise_id"])
+    session["fsm"] = _create_fsm_for_exercise(session["exercise_id"], session.get("exercise_name"))
     session["fsm"].rep_count = session["set_reps"].get(_set_key(session), 0)
     session["correction"] = SquatCorrection() if session["exercise_id"] == "squat" else None
     if ready:
@@ -632,7 +647,7 @@ def _process_frame(session: dict, payload: FSMRepRequest):
     elif result["state"] == "STATE_DOWN":
         voice_cue = (
             "Độ sâu chuẩn! Đẩy thẳng tay lên!"
-            if _uses_elbow_angle(session["exercise_id"])
+            if _uses_elbow_angle(session["exercise_id"], session.get("exercise_name"))
             else "Độ sâu chuẩn! Đẩy người đứng thẳng lên!"
         )
         

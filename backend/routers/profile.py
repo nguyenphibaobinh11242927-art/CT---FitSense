@@ -3,7 +3,7 @@
 import logging
 from fastapi import APIRouter, HTTPException, Request
 from backend.schemas import BMICalculationRequest, BMICalculationResponse, ProfileSchema
-from backend.routers.auth import resolve_request_user_email, sync_user_display_name
+from backend.routers.auth import load_users, resolve_request_user_email, sync_user_display_name
 from backend.routers.planner import realign_schedule_with_profile
 from src.profile import load_profile, quarantine_corrupt_profile, save_profile, validate_profile
 
@@ -85,6 +85,12 @@ def update_profile(payload: ProfileSchema, request: Request = None):
     auth_email = resolve_request_user_email(request)
     profile_data = payload.model_dump()
     email = auth_email or (str(profile_data.get("email") or "").strip().lower() or "guest")
+    if not auth_email and email != "guest":
+        if email in load_users():
+            raise HTTPException(
+                status_code=401,
+                detail="Vui lòng đăng nhập để cập nhật hồ sơ của tài khoản này.",
+            )
     existing = _safe_load_profile(email) if email != "guest" else None
 
     if isinstance(existing, dict):

@@ -39,7 +39,7 @@ render_planner_view()
             next(button for button in app.button if "Tái lập Kế hoạch AI" in button.label).click().run()
             self.assertFalse(app.exception)
 
-        with patch.dict("os.environ", {"OLLAMA_BASE_URL": "http://127.0.0.1:11434", "OLLAMA_MODEL": "qwen3.5:4b"}), patch(
+        with patch.dict("os.environ", {"AI_PROVIDER": "ollama", "OLLAMA_BASE_URL": "http://127.0.0.1:11434", "OLLAMA_MODEL": "qwen3.5:4b"}), patch(
             "src.local_ai.requests.post", side_effect=[success, failure],
         ) as post:
             generate()

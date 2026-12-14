@@ -403,7 +403,7 @@ export const PlannerView = {
       this.renderContent();
     } catch (err) {
       console.error("Planner load error:", err);
-      container.innerHTML = `<div class="fitsense-card" style="color: var(--accent-crimson);">Lỗi tải lịch tập: ${err.message}</div>`;
+      container.innerHTML = `<div class="fitsense-card" style="color: var(--accent-crimson);">Lỗi tải lịch tập: ${escapeHtml(err.message)}</div>`;
     }
   },
 
