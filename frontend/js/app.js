@@ -284,11 +284,11 @@ class FitSenseApp {
             <p style="font-size: 0.85rem; margin-top: 0.2rem;">Hãy đi dạo nhẹ nhàng hoặc thả lỏng để cơ bắp phục hồi nhé.</p>
           </div>
         ` : `
-          <div style="margin-bottom: 1.5rem;">
+          <div style="margin-bottom: 1rem;">
             <div style="font-size: 0.82rem; font-weight: 700; color: var(--text-muted); margin-bottom: 0.5rem;">
               DANH SÁCH BÀI TẬP (${todayDay.exercises?.length || 0} bài):
             </div>
-            <div style="display: flex; flex-direction: column; gap: 0.5rem; max-height: 200px; overflow-y: auto;">
+            <div style="display: flex; flex-direction: column; gap: 0.5rem; max-height: 165px; overflow-y: auto;">
               ${(todayDay.exercises || []).map((ex) => `
                 <div style="display: flex; justify-content: space-between; align-items: center; padding: 0.6rem 0.8rem; background: var(--surface-card); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle);">
                   <div>
@@ -302,7 +302,7 @@ class FitSenseApp {
           </div>
         `}
 
-        <div style="display: flex; justify-content: flex-end; gap: 0.75rem;">
+        <div class="welcome-modal-actions">
           <button class="btn btn-outline" id="btn-close-daily-welcome">
             Để sau
           </button>

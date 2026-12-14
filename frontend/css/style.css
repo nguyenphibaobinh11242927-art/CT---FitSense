@@ -14,9 +14,11 @@
   --bg-surface-hover: rgba(28, 45, 80, 0.85);
   --bg-card: rgba(15, 23, 42, 0.88);
   --bg-card-hover: rgba(30, 41, 59, 0.92);
-  
+  --surface-card: rgba(19, 31, 56, 0.92);
+
   --border-color: rgba(56, 189, 248, 0.16);
   --border-glow: rgba(56, 189, 248, 0.35);
+  --border-subtle: rgba(148, 163, 184, 0.20);
   
   --text-primary: #f8fafc;
   --text-secondary: #94a3b8;
@@ -64,9 +66,11 @@
   --bg-surface-hover: rgba(255, 255, 255, 0.98);
   --bg-card: rgba(255, 255, 255, 0.92);
   --bg-card-hover: rgba(241, 245, 249, 0.96);
-  
+  --surface-card: #ffffff;
+
   --border-color: rgba(148, 163, 184, 0.25);
   --border-glow: rgba(2, 132, 199, 0.4);
+  --border-subtle: rgba(148, 163, 184, 0.28);
   
   --text-primary: #0f172a;
   --text-secondary: #475569;
@@ -1917,14 +1921,14 @@ input[type="file"]::file-selector-button:hover {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(4, 7, 15, 0.75);
+  background: rgba(4, 7, 15, 0.84);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   z-index: 2000;
   display: none;
   align-items: center;
   justify-content: center;
-  padding: 1.5rem;
+  padding: 1rem;
   animation: fadeInModal 0.2s ease forwards;
 }
 
@@ -1938,17 +1942,39 @@ input[type="file"]::file-selector-button:hover {
 }
 
 .modal-dialog {
-  background: var(--bg-secondary);
+  background: #0f172a;
   border: 1px solid var(--border-glow);
   border-radius: var(--radius-lg);
   max-width: 640px;
   width: 100%;
-  max-height: 90vh;
+  max-height: 88vh;
   overflow-y: auto;
   box-shadow: var(--shadow-lg);
   padding: 1.75rem;
   position: relative;
+  isolation: isolate;
   animation: scaleUpModal 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+[data-theme="light"] .modal-dialog {
+  background: #ffffff;
+}
+
+.welcome-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  position: sticky;
+  bottom: -1.75rem;
+  background: #0f172a;
+  padding: 0.85rem 0 0.25rem;
+  margin-top: 0.75rem;
+  border-top: 1px solid var(--border-subtle);
+  z-index: 2;
+}
+
+[data-theme="light"] .welcome-modal-actions {
+  background: #ffffff;
 }
 
 @keyframes scaleUpModal {
@@ -1982,13 +2008,15 @@ input[type="file"]::file-selector-button:hover {
 /* Toast Container */
 .toast-container {
   position: fixed;
-  bottom: 24px;
-  left: 24px;
+  top: 76px;
+  right: 20px;
   z-index: 3000;
   display: flex;
   flex-direction: column;
+  align-items: flex-end;
   gap: 0.6rem;
   pointer-events: none;
+  max-width: min(380px, calc(100vw - 32px));
 }
 
 .toast {
@@ -2014,7 +2042,7 @@ input[type="file"]::file-selector-button:hover {
 .toast.info { border-color: var(--accent-cyan); }
 
 @keyframes slideToast {
-  from { transform: translateX(-20px); opacity: 0; }
+  from { transform: translateX(20px); opacity: 0; }
   to { transform: translateX(0); opacity: 1; }
 }
 
