@@ -107,11 +107,27 @@ def update_profile(payload: ProfileSchema, request: Request = None):
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Không thể lưu hồ sơ: {str(exc)}")
 
-    # Automatically check and realign weekly plan with any new injury / physical limitations
+    # Automatically align weekly plan with injury limits, equipment, and days_per_week
     schedule_changes = realign_schedule_with_profile(email, profile_data)
     message = "Cập nhật hồ sơ thể chất thành công!"
     if schedule_changes:
-        message += f" AI đã tự động cập nhật {len(schedule_changes)} bài tập trong kế hoạch tuần để bảo vệ bạn khỏi chấn thương."
+        day_adjustments = [
+            c for c in schedule_changes
+            if "Thêm buổi tập" in c or "Chuyển sang Ngày nghỉ" in c
+        ]
+        exercise_swaps = [c for c in schedule_changes if c not in day_adjustments]
+        if exercise_swaps and day_adjustments:
+            message += (
+                f" AI đã tự động thay thế {len(exercise_swaps)} bài tập và cập nhật "
+                f"{len(day_adjustments)} ngày sắp tới theo mục tiêu {profile_data.get('days_per_week')} ngày/tuần."
+            )
+        elif day_adjustments:
+            message += (
+                f" AI đã tự động đồng bộ {len(day_adjustments)} ngày sắp tới theo mục tiêu "
+                f"{profile_data.get('days_per_week')} ngày tập/tuần (giữ nguyên các ngày đã qua)."
+            )
+        else:
+            message += f" AI đã tự động cập nhật {len(schedule_changes)} bài tập trong kế hoạch tuần để bảo vệ bạn khỏi chấn thương."
 
     return {
         "success": True,

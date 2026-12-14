@@ -26,6 +26,8 @@ from backend.routers.exercises import get_catalog
 from src.profile import load_profile
 from src.planner_generation import (
     DEFAULT_DAYS,
+    adjust_schedule_workout_days,
+    extract_days_per_week,
     extract_supported_profile_filters,
     generate_ai_schedule,
     planner_profile_filters,
@@ -399,7 +401,18 @@ def get_user_schedule(email: str, *, today: date | None = None) -> list[dict[str
                     clear_auto_applied_baselines(email)
                 else:
                     if email not in USER_SCHEDULES:
-                        USER_SCHEDULES[email] = deepcopy(DEFAULT_WEEKLY_SCHEDULE)
+                        initial_plan = deepcopy(DEFAULT_WEEKLY_SCHEDULE)
+                        user_prof = _safe_load_profile(email)
+                        target_days = extract_days_per_week(user_prof)
+                        if target_days is not None and target_days != 4:
+                            initial_plan, _ = adjust_schedule_workout_days(
+                                initial_plan,
+                                target_days,
+                                profile=user_prof,
+                                catalog=get_catalog(),
+                                min_editable_index=0,
+                            )
+                        USER_SCHEDULES[email] = initial_plan
                     stored_week = action_storage.read_latest_week_number(email, ref_today)
                     if stored_week is not None and email not in USER_WEEK_NUMBERS:
                         USER_WEEK_NUMBERS[email] = stored_week
@@ -506,9 +519,11 @@ def generate_schedule(payload: PlanGenerationRequest, request: Request):
         USER_SCHEDULES[email] = new_plan
     from backend.routers.progress import clear_auto_applied_baselines
     clear_auto_applied_baselines(email)
+    active_days = sum(1 for d in new_plan if not d.get("is_rest") and d.get("exercises"))
+    rest_days = 7 - active_days
     return {
         "success": True,
-        "message": "AI đã tạo thành công giáo án tuần cá nhân hóa!",
+        "message": f"AI đã tạo thành công giáo án tuần cá nhân hóa ({active_days} ngày tập, {rest_days} ngày nghỉ)!",
         "schedule": new_plan,
     }
 
@@ -594,6 +609,17 @@ def reset_schedule(request: Request):
     email = resolve_request_user_email(request) or "guest"
     ref_today = _today()
     default_plan = deepcopy(DEFAULT_WEEKLY_SCHEDULE)
+    if email != "guest":
+        user_prof = _safe_load_profile(email)
+        target_days = extract_days_per_week(user_prof)
+        if target_days is not None and target_days != 4:
+            default_plan, _ = adjust_schedule_workout_days(
+                default_plan,
+                target_days,
+                profile=user_prof,
+                catalog=get_catalog(),
+                min_editable_index=0,
+            )
     _sync_action_plan(email, default_plan, today=ref_today)
     USER_SCHEDULES[email] = default_plan
     USER_WEEK_NUMBERS[email] = 1
@@ -969,12 +995,14 @@ def _repair_auto_duplicate_exercises(
 
 @action_storage.synchronized_plan
 def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
-    """Realigns user's active weekly plan by replacing exercises that conflict with injury limits or missing equipment."""
+    """Realigns user's active weekly plan with injury limits, equipment, and upcoming days_per_week."""
     available, limits = extract_supported_profile_filters(profile_data)
-    if not limits and available is None:
+    target_days = extract_days_per_week(profile_data)
+    if not limits and available is None and target_days is None:
         return []
 
-    schedule = deepcopy(get_user_schedule(email))
+    ref_today = _today()
+    schedule = deepcopy(get_user_schedule(email, today=ref_today))
     catalog = get_catalog()
     changes: list[str] = []
 
@@ -1062,8 +1090,18 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
                 new_exercises.append(ex)
         day["exercises"] = new_exercises
 
+    if target_days is not None:
+        schedule, day_changes = adjust_schedule_workout_days(
+            schedule,
+            target_days,
+            profile=profile_data,
+            catalog=catalog,
+            min_editable_index=ref_today.weekday(),
+        )
+        changes.extend(day_changes)
+
     if changes:
-        _sync_action_plan(email, schedule)
+        _sync_action_plan(email, schedule, today=ref_today)
         USER_SCHEDULES[email] = schedule
         from backend.routers.progress import clear_auto_applied_baselines
         clear_auto_applied_baselines(email)

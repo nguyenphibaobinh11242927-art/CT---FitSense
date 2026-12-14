@@ -246,6 +246,7 @@ export const ProfileView = {
             <div class="form-group">
               <label class="form-label">Số ngày tập/tuần:</label>
               <select class="form-select" id="prof-days">
+                <option value="2" ${p.days_per_week === 2 ? 'selected' : ''}>2 ngày</option>
                 <option value="3" ${p.days_per_week === 3 ? 'selected' : ''}>3 ngày</option>
                 <option value="4" ${p.days_per_week === 4 || !p.days_per_week ? 'selected' : ''}>4 ngày (Khuyên dùng)</option>
                 <option value="5" ${p.days_per_week === 5 ? 'selected' : ''}>5 ngày</option>
@@ -393,16 +394,33 @@ export const ProfileView = {
         const res = await API.profile.update(updatedPayload);
         Toast.success(res.message || "Cập nhật hồ sơ thành công!");
         if (res.schedule_updated && res.schedule_changes && res.schedule_changes.length > 0) {
+          const hasExerciseSwap = res.schedule_changes.some(
+            (c) => !String(c).includes("Thêm buổi tập") && !String(c).includes("Chuyển sang Ngày nghỉ")
+          );
+          const hasDaySync = res.schedule_changes.some(
+            (c) => String(c).includes("Thêm buổi tập") || String(c).includes("Chuyển sang Ngày nghỉ")
+          );
           setTimeout(() => {
-            Toast.success(`🛡️ AI đã tự động thay thế ${res.schedule_changes.length} bài tập trong Kế hoạch tuần để bảo vệ bạn khỏi chấn thương!`);
+            if (hasExerciseSwap && hasDaySync) {
+              Toast.success(`📅 Kế hoạch tuần đã được đồng bộ (${res.schedule_changes.length} cập nhật về bài tập và số ngày tập)!`);
+            } else if (hasDaySync) {
+              Toast.success(`📅 Đã tự động cập nhật các ngày sắp tới theo lịch ${days_per_week} ngày/tuần!`);
+            } else {
+              Toast.success(`🛡️ AI đã tự động thay thế ${res.schedule_changes.length} bài tập trong Kế hoạch tuần để bảo vệ bạn khỏi chấn thương!`);
+            }
           }, 800);
         }
         const savedProfile = res.profile || updatedPayload;
         this.profileData = savedProfile;
         Store.set("user", savedProfile);
         document.dispatchEvent(new CustomEvent("capy:plan-updated", {
-          detail: { source: "profile", profile: savedProfile },
+          detail: { source: "profile", profile: savedProfile, scheduleUpdated: Boolean(res.schedule_updated) },
         }));
+        if (res.schedule_updated) {
+          document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+            detail: { source: "profile", message: res.message || "Kế hoạch tuần đã được cập nhật theo hồ sơ." },
+          }));
+        }
 
         // Update user badge and initial avatar in navbar
         const navName = document.querySelector(".user-name");

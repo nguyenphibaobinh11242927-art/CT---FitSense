@@ -1239,3 +1239,13 @@ export const PlannerView = {
     }
   },
 };
+
+if (typeof document !== "undefined") {
+  document.addEventListener("capy:plan-updated", () => {
+    PlannerView.scheduleData = null;
+    const viewEl = document.getElementById("view-planner");
+    if (viewEl?.classList.contains("active")) {
+      void PlannerView.render(true);
+    }
+  });
+}

@@ -92,6 +92,7 @@ def generate_workout_plan(
     available_equipment: Collection[str],
     catalog: Mapping[str, Exercise],
     complete: Callable[[str], str],
+    days_per_week: int | None = None,
 ) -> dict[str, Any]:
     """Pass a prompt to ``complete`` and return a JSON-serializable plan.
 
@@ -101,6 +102,10 @@ def generate_workout_plan(
     """
     if goal not in GOALS or experience_level not in EXPERIENCE_LEVELS:
         raise WorkoutPlanError("Mục tiêu hoặc trình độ tập luyện chưa được hỗ trợ.")
+
+    if days_per_week is not None:
+        if isinstance(days_per_week, bool) or not isinstance(days_per_week, int) or not 2 <= days_per_week <= 6:
+            raise WorkoutPlanError("Số ngày tập/tuần phải là số nguyên từ 2 đến 6.")
 
     injuries = _read_tags(injury_regions, "vùng chấn thương")
     if not injuries <= INJURY_REGIONS:
@@ -120,18 +125,28 @@ def generate_workout_plan(
     if not eligible:
         raise WorkoutPlanError("Không có bài tập phù hợp với giới hạn và dụng cụ đã khai báo.")
 
-    prompt_data = {
+    prompt_data: dict[str, Any] = {
         "goal": goal,
         "goal_label": GOALS[goal],
         "experience_level": experience_level,
         "eligible_exercises": eligible,
         "response_schema": WEEKLY_PLAN_SCHEMA,
     }
+    if days_per_week is not None:
+        prompt_data["days_per_week"] = days_per_week
+        prompt_data["rest_days_per_week"] = 7 - days_per_week
+        day_rule = (
+            f"Xếp ngày 1 đến 7 theo thứ tự, với đúng {days_per_week} ngày tập (exercises không rỗng) "
+            f"và đúng {7 - days_per_week} ngày nghỉ (exercises=[]), phân bổ ngày nghỉ hợp lý. "
+        )
+    else:
+        day_rule = "Xếp ngày 1 đến 7 theo thứ tự, với ít nhất một ngày tập và dùng exercises=[] cho ngày nghỉ. "
+
     prompt = (
         "Lập giáo án Calisthenics/Bodyweight trong một tuần theo mục tiêu và trình độ đã cho. "
         "Chỉ trả về một object JSON theo response_schema, không dùng Markdown. "
-        "Xếp ngày 1 đến 7 theo thứ tự, với ít nhất một ngày tập và dùng exercises=[] cho ngày nghỉ. "
-        "Cả bài chính và bài thay thế chỉ dùng ID trong eligible_exercises. "
+        + day_rule
+        + "Cả bài chính và bài thay thế chỉ dùng ID trong eligible_exercises. "
         "Chọn bài thay thế khác bài chính và cùng mục đích; dùng null nếu không có bài phù hợp. "
         "Dùng số nguyên cho mọi số liệu. hold_seconds là số giây giữ mỗi lần lặp (0 nếu không giữ). "
         "rest_seconds là số giây nghỉ giữa các hiệp.\n"

@@ -492,9 +492,22 @@ def restructure_schedule_for_new_week(
     """Restructure next week's schedule from prior week's performance, RPE, recovery, and profile."""
     from src.adaptive_deload import adjust_exercises_for_strategy
     from src.exercise_library import LEVELS, compatible_replacements, resolve_exercise
-    from src.planner_generation import extract_supported_profile_filters
+    from src.planner_generation import (
+        adjust_schedule_workout_days,
+        extract_days_per_week,
+        extract_supported_profile_filters,
+    )
 
     updated = generate_next_week_schedule(current_schedule, week_number=week_number)
+    target_days = extract_days_per_week(profile)
+    if target_days is not None:
+        updated, _ = adjust_schedule_workout_days(
+            updated,
+            target_days,
+            profile=profile,
+            catalog=catalog,
+            min_editable_index=0,
+        )
     today = reference_date or date.today()
     curr_monday = today - timedelta(days=today.weekday())
     prev_workouts, prev_evals = _collect_prior_week_data(workouts, evaluations, curr_monday)
