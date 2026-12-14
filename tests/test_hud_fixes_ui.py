@@ -110,8 +110,8 @@ class TestHudFixesUI(unittest.TestCase):
 
         self.assertIn("/css/style.css?v=3.1.6", html)
         self.assertIn("/css/workout.css?v=3.0.10", html)
-        self.assertIn("/js/app.js?v=3.1.34", html)
-        self.assertIn("./views/workout.js?v=3.0.30", app_js)
+        self.assertIn("/js/app.js?v=3.1.35", html)
+        self.assertIn("./views/workout.js?v=3.0.31", app_js)
         self.assertIn("./components/capybara_chat.js?v=3.0.10", app_js)
         self.assertIn("./views/library.js?v=3.0.9", app_js)
         self.assertIn("./views/progress.js?v=3.0.16", app_js)
@@ -170,6 +170,9 @@ class TestHudFixesUI(unittest.TestCase):
         self.assertIn("handleVoiceQuery(", workout_js)
         self.assertIn('case "skip_rest":', workout_js)
         self.assertIn("if (!data.skipped)", workout_js)
+        self.assertIn("CHƯA XONG", workout_js)
+        self.assertIn("Quay lại tập", workout_js)
+        self.assertNotIn("const isCompleted = idx < this.currentExerciseIdx", workout_js)
         for token in (
             "hud-voice-card",
             "hud-voice-bar-top",

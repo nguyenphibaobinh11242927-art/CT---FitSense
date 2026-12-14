@@ -2037,8 +2037,15 @@ export const WorkoutView = {
   },
 
   recordCurrentExerciseProgressBeforeLeave() {
-    if (this.workoutMode !== "ai" || !(this.targetReps > 0) || this.repCount < this.targetReps) return;
     this.ensureExerciseTrackingMaps();
+    if (
+      this.currentExerciseIdx >= 0
+      && this.currentExerciseIdx < (this.exerciseList?.length || 0)
+      && !this.completedExercises.has(this.currentExerciseIdx)
+    ) {
+      this.exerciseNextSet.set(this.currentExerciseIdx, Math.max(1, this.currentSet || 1));
+    }
+    if (this.workoutMode !== "ai" || !(this.targetReps > 0) || this.repCount < this.targetReps) return;
     if (this.currentSet < this.totalSets) {
       this.exerciseNextSet.set(this.currentExerciseIdx, this.currentSet + 1);
     } else {
@@ -2566,18 +2573,26 @@ export const WorkoutView = {
     }
 
     container.innerHTML = this.exerciseList.map((ex, idx) => {
-      const isCompleted = idx < this.currentExerciseIdx ||
-        (typeof this.completedExercises?.has === "function" && this.completedExercises.has(idx) && idx !== this.currentExerciseIdx);
+      const isCompleted =
+        typeof this.completedExercises?.has === "function" &&
+        this.completedExercises.has(idx) &&
+        idx !== this.currentExerciseIdx;
       const isActive = idx === this.currentExerciseIdx;
-      const isUpcoming = idx > this.currentExerciseIdx;
 
       const totalSets = ex.sets || 3;
       const reps = ex.reps || 12;
       const repsDisplay = this.formatTargetRepsDisplay(ex, reps);
       const restSec = ex.rest_sec || 60;
       const muscle = ex.primary_muscle || "Toàn thân";
-      const substitute = ex.substitute || "Biến thể tương đương";
-      const substituteId = ex.substitute_id || null;
+
+      const savedNextSet = typeof this.exerciseNextSet?.get === "function" ? this.exerciseNextSet.get(idx) : undefined;
+      const videoLoggedReps = typeof this.videoExerciseReps?.get === "function" ? (this.videoExerciseReps.get(idx)?.reps || 0) : 0;
+      const bulkEntry = typeof this.manualBulkEntries?.get === "function" ? this.manualBulkEntries.get(idx) : null;
+      const isPausedOrPartial = !isCompleted && !isActive && (
+        idx < this.currentExerciseIdx ||
+        (Number.isInteger(savedNextSet) && savedNextSet > 1) ||
+        videoLoggedReps > 0
+      );
 
       if (isCompleted) {
         return `
@@ -2605,6 +2620,33 @@ export const WorkoutView = {
                 <b>Tiến độ:</b> Hiệp ${this.currentSet}/${escapeHtml(totalSets)} • <b>Mục tiêu:</b> ${escapeHtml(repsDisplay)} • Nghỉ: ${escapeHtml(restSec)}s • ${escapeHtml(muscle)}
               </div>
               ${ex.form_tip ? `<div class="up-next-tip">💡 ${escapeHtml(ex.form_tip)}</div>` : ""}
+            </div>
+          </div>
+        `;
+      } else if (isPausedOrPartial) {
+        const currentSetDisplay = Number.isInteger(savedNextSet) ? savedNextSet : 1;
+        let progressDetail = `Tạm dừng ở Hiệp ${escapeHtml(currentSetDisplay)}/${escapeHtml(totalSets)} • Mục tiêu: ${escapeHtml(repsDisplay)}`;
+        if (this.workoutMode === "manual" && bulkEntry) {
+          const loggedTotal = (Number(bulkEntry.sets) || 0) * (Number(bulkEntry.reps) || 0);
+          progressDetail = `Đã ghi ${escapeHtml(loggedTotal)}${bulkEntry.isTimed ? "s" : " reps"} (${escapeHtml(bulkEntry.sets)}×${escapeHtml(bulkEntry.reps)}${bulkEntry.isTimed ? "s" : ""}) • ${escapeHtml(muscle)}`;
+        } else if (videoLoggedReps > 0) {
+          progressDetail = `Đã tập ${escapeHtml(videoLoggedReps)} reps • Hiệp ${escapeHtml(currentSetDisplay)}/${escapeHtml(totalSets)} • ${escapeHtml(muscle)}`;
+        }
+        return `
+          <div class="up-next-item upcoming" style="border-left-color: var(--accent-amber); opacity: 0.96;">
+            <div class="up-next-item-main">
+              <div class="up-next-title-row">
+                <span class="up-next-name">⏸️ ${idx + 1}. ${escapeHtml(ex.name)}</span>
+                <span class="badge badge-intermediate" style="font-size: 0.72rem; padding: 0.15rem 0.5rem;">CHƯA XONG</span>
+              </div>
+              <div class="up-next-sub">
+                ${progressDetail}
+              </div>
+            </div>
+            <div class="up-next-actions">
+              <button class="btn btn-outline btn-xs btn-jump-exercise" data-idx="${idx}" title="Quay lại hoàn thành bài tập này">
+                ↩️ Quay lại tập
+              </button>
             </div>
           </div>
         `;
