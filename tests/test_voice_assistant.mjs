@@ -23,6 +23,7 @@ function setup({Recognition = class {}, voices = [{lang: "vi-VN"}], supportedSyn
     Recognition: RecognitionConstructor,
     synthesis,
     Utterance: class { constructor(text) { this.text = text; } },
+    storage: null,
     onTranscript: (text) => transcripts.push(text),
     onStatus: (text) => statuses.push(text),
     onListeningChange: (value) => listening.push(value),

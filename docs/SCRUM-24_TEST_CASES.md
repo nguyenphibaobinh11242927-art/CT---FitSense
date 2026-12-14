@@ -3,7 +3,7 @@
 - Lead: Đậu Cao Dũng (M03); Review & Merge: Nguyễn Minh Huy (M06)
 - Sprint 4; 4.5 SP; branch `25127301`
 - Baseline: ZIP `CT---FitSense-main(1).zip`, commit `5bbca4b018927985f893e8a780b3977b227899d5` (archive metadata).
-- Scope: camera occlusion (simulated missing tracking), squat depth, X stop gesture, and Streak qualification at completion >= 50% OR >= 10 minutes (`>= 600` active seconds) of completed exercise; Python regression; webcam manual validation.
+- Scope: camera occlusion (simulated missing tracking), squat depth, Python X FSM regression, browser X set-completion/Rest Timer behavior, and Streak qualification at completion >= 50% OR >= 10 minutes (`>= 600` active seconds) of a completed exercise; webcam manual validation.
 
 ## 1. Acceptance rules and assumptions
 
@@ -12,7 +12,7 @@
 - Streak (aligned with `SCRUM-25` canonical contract in `docs/SCRUM-25-adaptive-deload.md`): a calendar day qualifies when at least one completed session (`status == "completed"` and `completed_reps > 0`) has valid completion in `[50, 100]` OR `>= 600` seconds (`>= 10` minutes) of active exercise (`599` active seconds does not qualify by duration; `600` qualifies). Resting, user pauses, tracking loss, and hidden-tab intervals do not contribute to active exercise duration. Same-day records count once; dates must be ISO calendar dates; future/invalid dates do not qualify. Missing completion may still qualify through active duration. Consecutive calendar days count; scheduled Rest Days in the weekly plan are preserved as neutral days.
 - Active time is tracked in the SPA (`WorkoutView.syncActiveTimer`, excluding rests, user pauses, tracking loss, and hidden tabs via `visibilitychange`) and sent optionally as `active_seconds` on `/api/session/finish` and `/api/progress/evaluate`, with backward-compatible fallback to `duration_seconds`/`duration_sec` when `active_seconds` is omitted. Streak aggregation prefers `active_seconds` over `duration_sec`/`duration_seconds`.
 - Preserve existing 70% deload recommendation rule; it is not the Streak threshold. Avoid rounding the session percentage before qualification. Evaluation records keep their supplied percentage rather than defaulting to 100%. Existing self-report evaluation behavior is preserved; no deduplication of evaluation versus workout records beyond calendar-day Streak counting.
-- Browser X currently uses 35% shoulder width and completes the current set (rest timer), not necessarily the entire session; this differs from Python FSM. Do not claim browser end-to-end verification. M06 should clarify whether Jira requires ending the set or whole session and align the frontend with the agreed specification if necessary.
+- Browser X uses a 35% shoulder-width threshold; holding the gesture for 1.5 seconds completes the current set and starts its Rest Timer, preserving completed-set data rather than stopping the whole session. The Python FSM has separate geometry and stop-lock behavior; it does not define the browser behavior.
 
 ## 2. Automated test cases
 
@@ -52,7 +52,7 @@ Preconditions: launch `python run_server.py`; visit localhost:8000; sign in if n
 | M02 | Cover camera completely, then leave and re-enter frame | tracking warning/pause; no phantom rep; recover when upright | PASS (reviewer-confirmed) |
 | M03 | Perform shallow squat, then a full squat within comfortable range | shallow does not count; appropriate feedback; full squat counts | PASS (reviewer-confirmed) |
 | M04 | Hold X less than 1.5 s, release; hold X >= 1.5 s while active | no early trigger; one transition to rest for the current set; no duplicate rep after stop | PASS (reviewer-confirmed) |
-| M05 | Attempt X with wrist/head occlusion or outside active set | no unintended stop | PASS (reviewer-confirmed) |
+| M05 | Attempt X with wrist/head occlusion or outside active set | no unintended set completion or Rest Timer | PASS (reviewer-confirmed) |
 | M06 | Finish manual sessions below 50% and at 50%, each under 10 minutes; inspect Progress | first does not qualify; second qualifies once for that day | PASS (reviewer-confirmed for this completion-only scenario on 2026-12-01; does not verify active-duration policy) |
 | M07 | With completion below 50%, exercise actively for 599 seconds and then for 600 seconds in separate sessions; include a rest/pause/hidden-tab interval in one session; inspect Progress | 599 active seconds does not qualify; 600 active seconds qualifies; rest/paused/hidden seconds do not count | NOT RUN — automated SPA timer & API coverage passes; manual browser UAT remains |
 
@@ -82,5 +82,5 @@ git diff --check
 
 - Active-time tracking (`>= 600` active seconds, paused during rest/pause/tracking-loss/hidden tabs) and optional `active_seconds` API transport are integrated consistently with `SCRUM-25` (`>= 600s`, `completed_reps > 0`, `status == "completed"`, Rest Day preservation).
 - M07's manual/browser UAT remains outstanding, so do not mark the manual acceptance case complete until it is run and reviewer-confirmed.
-- Browser X uses 35% shoulder width and completes the current set (rest timer), unlike the Python FSM's 15% body-width geometry and stop lock. The manual PASS records the observed browser behavior; if the product requirement is to stop the entire session or match Python geometry, clarify and track that as a follow-up.
+- Browser X uses a 35% shoulder-width threshold and, after a 1.5-second hold, completes the current set and starts the Rest Timer. It does not stop the whole session. The Python FSM has separate 15% body-width geometry and stop-lock behavior.
 - Existing global in-memory history and legacy Streamlit state are outside this task's scope.

@@ -22,6 +22,10 @@ Với khối lượng thực tế \(V_{\text{actual}}\) và kế hoạch
 \text{ShouldDeload} \iff (\rho < 0.70) \lor (RPE \ge 9)
 \]
 
+Trong luồng hoàn tất buổi tập, `ρ` được tính trên tổng mục tiêu của toàn bộ kế hoạch
+đã bắt đầu. Bài tập bị bỏ qua vẫn nằm trong mẫu số; vì vậy skip một bài không làm
+tăng giả tạo tỷ lệ hoàn thành.
+
 Hệ số tải mới là \(\alpha = 0.85\). Khi deload, `weight_kg` được làm tròn đến
 bước 0.5 kg gần nhất (nửa bước làm tròn lên); `reps`/`target_reps` có sàn 1;
 `duration_sec`, `hold_sec` và `hold_seconds` có sàn 5 giây. Các trường không
