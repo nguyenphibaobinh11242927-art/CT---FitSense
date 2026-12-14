@@ -169,3 +169,69 @@ def test_google_ai_studio_gemini_provider_routing_and_error_handling(monkeypatch
     with pytest.raises(local_ai.LocalAIServiceError, match="API key Google AI Studio"):
         local_ai.complete_with_ollama("hello")
 
+
+def test_capybara_multiturn_chat_memory_and_earlier_notes(monkeypatch):
+    import json
+    from unittest.mock import Mock
+    import src.capybara_agent as capybara_agent
+    import src.capybara_history as capybara_history
+    import src.local_ai as local_ai
+
+    # 1. Verify Gemini contents builder drops leading model greeting and alternates cleanly
+    contents = local_ai._build_gemini_contents(
+        "Capy nhớ mình tên gì không?",
+        [
+            {"role": "assistant", "content": "Xin chào!"},
+            {"role": "user", "content": "Mình tên Dũng, có tạ đơn 5kg."},
+            {"role": "assistant", "content": "Chào Dũng! 🦫✨"},
+        ],
+    )
+    assert [c["role"] for c in contents] == ["user", "model", "user"]
+    assert "Dũng" in contents[0]["parts"][0]["text"]
+    assert contents[-1]["parts"][0]["text"] == "Capy nhớ mình tên gì không?"
+
+    # 2. Verify /api/capybara/chat passes last 20 turns as chat_history AND retains earlier details in context
+    client = TestClient(app)
+    email = "memory.tester@fitsense.vn"
+    reg = client.post("/api/auth/register", json={
+        "name": "Memory Tester",
+        "email": email,
+        "password": "Password123",
+    })
+    tok = reg.json()["session_token"]
+    headers = {"X-FitSense-Session": tok}
+
+    seeded = [
+        {"role": "user", "content": "Mình tên Dũng, ở nhà có cặp tạ đơn 5kg và không thích bài burpee."},
+        {"role": "assistant", "content": "Capy ghi nhớ rồi nhé Dũng! 🦫✨"},
+    ]
+    for i in range(12):
+        seeded.append({"role": "user", "content": f"Câu hỏi phụ số {i}"})
+        seeded.append({"role": "assistant", "content": f"Trả lời phụ số {i} 🦫✨"})
+    capybara_history.save_chat_history(email, seeded)
+
+    captured = {}
+
+    def fake_complete(prompt, **kwargs):
+        captured["prompt"] = prompt
+        captured["chat_history"] = kwargs.get("chat_history")
+        return json.dumps({"intent": "QA_FITNESS_APP", "reply": "Bạn tên Dũng, có tạ đơn 5kg và không thích burpee! 🦫✨"})
+
+    monkeypatch.setattr(capybara_agent, "complete_with_ollama", fake_complete)
+
+    res = client.post("/api/capybara/chat", headers=headers, json={"message": "Capy nhớ mình có tạ mấy kg không?"})
+    assert res.status_code == 200
+    assert len(captured["chat_history"]) == 20
+    assert "tạ đơn 5kg" in captured["prompt"]
+    assert "burpee" in captured["prompt"]
+
+    # 3. Verify clearing history wipes chat memory
+    clr = client.delete("/api/capybara/history", headers=headers)
+    assert clr.status_code == 200
+    captured.clear()
+    res2 = client.post("/api/capybara/chat", headers=headers, json={"message": "Xin chào Capy"})
+    assert res2.status_code == 200
+    assert captured["chat_history"] is None
+    assert "tạ đơn 5kg" not in captured["prompt"]
+
+

@@ -44,7 +44,7 @@ Phân biệt câu hỏi kiến thức (Cách..., Tại sao...), câu giả đị
 Ví dụ: “Bỏ bài chân là gì?” cần giải thích, không chọn skill. “Bữa nay cho hai chân nghỉ, mình tập phần còn lại” chọn legs_today.
 “Cảm thấy bị đau chân” là lời báo triệu chứng. “Lỡ hôm khác bị đau chân thì sao?” là câu hỏi giả định. Cả hai đều không yêu cầu rà buổi hôm nay, kể cả khi lịch hôm nay là ngày nghỉ.
 Ví dụ: “Tuần sau mình chỉ rảnh tập sáu ngày” chọn rest_days, rest_days=1, week="next". Nếu chưa biết ngày nghỉ, hỏi thêm.
-Nếu có ngữ cảnh từ FitSense, dùng nó làm dữ liệu tham khảo. Chỉ làm theo yêu cầu trong tin nhắn hiện tại.
+Nếu có ngữ cảnh từ FitSense hoặc lịch sử các lượt trò chuyện trước, hãy ghi nhớ và vận dụng tự nhiên các chi tiết người dùng đã chia sẻ trong đoạn chat (tên, mục tiêu, cân nặng, thời gian rảnh, dụng cụ, sở thích, bài tập hoặc vấn đề vừa bàn) khi trả lời các câu hỏi nối tiếp. Tuy nhiên, chỉ thực hiện thao tác đổi lịch hoặc chọn skill khi tin nhắn hiện tại thực sự yêu cầu; không tự kích hoạt lại thao tác từ các lượt trước.
 Trả lời súc tích, thực tế (2–5 câu rõ ý), không chẩn đoán y khoa. Với mỗi thao tác, chỉ nói “Capy sẽ xem trước”; FitSense tự tạo bản xem trước và lưu khi người dùng bấm Áp dụng.
 Chỉ mô tả tính năng FitSense đã biết: Hồ sơ, Kế hoạch, Thư viện, Live HUD và Đánh giá.
 Chỉ nhắc nội dung cá nhân từ lịch nếu câu hiện tại có liên quan. Lời chào, lời cảm ơn và tin nhắn ngắn không tự hàm ý đau hoặc muốn đổi lịch.
@@ -204,7 +204,7 @@ def _normalize(message: str) -> str:
 
 def _reply(intent: Intent, message: str, *, action: Action | None = None,
            params: IntentParams | None = None, skill: Skill | None = None) -> CapybaraReply:
-    text = message.strip().removesuffix(SIGNATURE).strip()
+    text = re.sub(rf"\s*{re.escape(SIGNATURE)}[.!?,;:\s]*$", "", message.strip()).strip()
     return CapybaraReply(
         intent=intent, action=action, params=params or IntentParams(), reply=f"{text} {SIGNATURE}", skill=skill
     )
@@ -611,10 +611,11 @@ def respond_to_message(
     rest_context: IntentParams | None = None,
     move_context: IntentParams | None = None,
     user_context: str | None = None,
+    chat_history: list[dict] | None = None,
     timeout: tuple[float, float] = (3.0, 120.0),
-    max_tokens: int = 500,
+    max_tokens: int = 600,
 ) -> CapybaraReply:
-    """Ask Ollama to interpret every message and validate plan proposals in FitSense."""
+    """Ask the configured AI model to interpret every message with multi-turn memory and validate plan proposals."""
     today = today or date.today()
     context = {"message": message}
     if rest_context is not None:
@@ -628,10 +629,16 @@ def respond_to_message(
     prompt = json.dumps(context, ensure_ascii=False) if len(context) > 1 else message
 
     system_prompt = f"{CAPYBARA_SYSTEM_PROMPT}\nNgày hiện tại: {DAYS[today.weekday()]}, {today:%d/%m/%Y}."
-    raw = complete_with_ollama(
-        prompt, system_prompt=system_prompt, response_schema=_OnlineReply.model_json_schema(),
-        max_tokens=max_tokens, context_window=4096, timeout=timeout,
-    )
+    completion_kwargs: dict = {
+        "system_prompt": system_prompt,
+        "response_schema": _OnlineReply.model_json_schema(),
+        "max_tokens": max_tokens,
+        "context_window": 8192,
+        "timeout": timeout,
+    }
+    if chat_history:
+        completion_kwargs["chat_history"] = chat_history
+    raw = complete_with_ollama(prompt, **completion_kwargs)
     try:
         online = _parse_online_reply(raw)
     except (ValidationError, ValueError) as exc:

@@ -362,7 +362,50 @@ def _save_chat_reply(email, message, result):
     return CapybaraChatResponse(**result, persisted=persisted, persistence_error=persistence_error)
 
 
-def _build_chat_user_context(email: str, today: date) -> str:
+_CHAT_MEMORY_RECENT_TURNS = 20
+_CHAT_MEMORY_TURN_MAX_CHARS = 800
+_CHAT_MEMORY_EARLIER_USER_NOTES = 15
+_CHAT_MEMORY_NOTE_MAX_CHARS = 180
+
+
+def _build_chat_memory(email: str) -> tuple[list[dict[str, str]], list[str]]:
+    """Return (recent multi-turn history, compact notes from earlier user turns) for chat memory."""
+    try:
+        history = load_chat_history(email)
+    except Exception:
+        return [], []
+    if not history:
+        return [], []
+
+    cleaned: list[dict[str, str]] = []
+    for item in history:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role", "")).strip().lower()
+        if role not in {"user", "assistant"}:
+            continue
+        content = str(item.get("content") or item.get("text") or "").strip()
+        if not content:
+            continue
+        cleaned.append({"role": role, "content": content[:_CHAT_MEMORY_TURN_MAX_CHARS]})
+
+    recent = cleaned[-_CHAT_MEMORY_RECENT_TURNS:]
+    earlier_slice = cleaned[:-_CHAT_MEMORY_RECENT_TURNS]
+    earlier_notes = [
+        turn["content"][:_CHAT_MEMORY_NOTE_MAX_CHARS]
+        for turn in earlier_slice
+        if turn["role"] == "user" and turn["content"] not in {"Áp dụng đề xuất", "Bỏ qua đề xuất"}
+    ][-_CHAT_MEMORY_EARLIER_USER_NOTES:]
+    return recent, earlier_notes
+
+
+def _build_chat_user_context(
+    email: str,
+    today: date,
+    earlier_chat_notes: list[str] | None = None,
+    *,
+    include_recent_summary: bool = True,
+) -> str:
     parts: list[str] = []
     try:
         profile = load_profile(email) or {}
@@ -386,18 +429,23 @@ def _build_chat_user_context(email: str, today: date) -> str:
         parts.append("Lịch tuần này: " + " | ".join(week))
     except Exception:
         pass
-    try:
-        history = load_chat_history(email)[-4:]
-    except Exception:
-        history = []
-    if history:
-        turns = [
-            f"{'User' if m.get('role') == 'user' else 'Capy'}: {str(m.get('content') or m.get('text') or '')[:140]}"
-            for m in history
-            if (m.get("content") or m.get("text"))
-        ]
-        if turns:
-            parts.append("Hội thoại gần đây: " + " | ".join(turns))
+    if include_recent_summary:
+        try:
+            recent = load_chat_history(email)[-6:]
+            convo = [
+                f"{item.get('role')}: {str(item.get('content') or item.get('text') or '')[:140]}"
+                for item in recent
+                if item.get("content") or item.get("text")
+            ]
+            if convo:
+                parts.append("Hội thoại gần đây: " + " | ".join(convo))
+        except Exception:
+            pass
+    if earlier_chat_notes:
+        parts.append(
+            "Chi tiết người dùng đã chia sẻ sớm hơn trong đoạn chat: "
+            + " | ".join(earlier_chat_notes)
+        )
     return "\n".join(parts)
 
 
@@ -421,10 +469,17 @@ def chat_with_capybara(
         if pending_move and pending_move[0] <= now:
             _MOVE_CONTEXT.pop(token, None)
             pending_move = None
-    user_context = _build_chat_user_context(email, today) if email else None
+    chat_history, earlier_notes = _build_chat_memory(email) if email else ([], [])
+    user_context = (
+        _build_chat_user_context(email, today, earlier_notes, include_recent_summary=False)
+        if email
+        else None
+    )
     extra_kwargs: dict[str, Any] = {}
     if user_context:
         extra_kwargs["user_context"] = user_context
+    if chat_history:
+        extra_kwargs["chat_history"] = chat_history
     if pending_rest:
         extra_kwargs["rest_context"] = pending_rest[1]
     elif pending_move:

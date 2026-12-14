@@ -45,11 +45,36 @@ def active_ai_model_label() -> str:
     return f"Ollama ({model})"
 
 
+def _build_gemini_contents(prompt: str, chat_history: list[dict] | None) -> list[dict]:
+    contents: list[dict] = []
+    for turn in chat_history or []:
+        if not isinstance(turn, dict):
+            continue
+        raw_role = str(turn.get("role", "")).strip().lower()
+        text = str(turn.get("content") or turn.get("text") or "").strip()
+        if not text:
+            continue
+        role = "model" if raw_role in {"assistant", "model"} else "user"
+        if contents and contents[-1]["role"] == role:
+            contents[-1]["parts"].append({"text": text})
+        else:
+            contents.append({"role": role, "parts": [{"text": text}]})
+    # Gemini generateContent requires conversation history to start with a user turn.
+    while contents and contents[0]["role"] == "model":
+        contents.pop(0)
+    if contents and contents[-1]["role"] == "user":
+        contents[-1]["parts"].append({"text": prompt})
+    else:
+        contents.append({"role": "user", "parts": [{"text": prompt}]})
+    return contents
+
+
 def complete_with_gemini(
     prompt: str,
     *,
     system_prompt: str | None = None,
     response_schema: dict | None = None,
+    chat_history: list[dict] | None = None,
     max_tokens: int = 2300,
     context_window: int = 8192,
     timeout: tuple[float, float] = (5, 90),
@@ -74,7 +99,7 @@ def complete_with_gemini(
         generation_config["responseJsonSchema"] = response_schema
 
     body: dict = {
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "contents": _build_gemini_contents(prompt, chat_history),
         "generationConfig": generation_config,
     }
     if system_prompt is not None:
@@ -125,6 +150,7 @@ def complete_with_ollama(
     *,
     system_prompt: str | None = None,
     response_schema: dict | None = None,
+    chat_history: list[dict] | None = None,
     max_tokens: int = 2300,
     context_window: int = 8192,
     timeout: tuple[float, float] = (3, 90),
@@ -135,6 +161,7 @@ def complete_with_ollama(
             prompt,
             system_prompt=system_prompt,
             response_schema=response_schema,
+            chat_history=chat_history,
             max_tokens=max_tokens,
             context_window=context_window,
             timeout=(max(5, timeout[0]) if isinstance(timeout, tuple) else timeout, timeout[1])
@@ -144,9 +171,19 @@ def complete_with_ollama(
 
     base_url = (os.getenv("OLLAMA_BASE_URL", "").strip() or OLLAMA_BASE_URL).rstrip("/")
     model = os.getenv("OLLAMA_MODEL", "").strip() or OLLAMA_MODEL
-    messages = [{"role": "user", "content": prompt}]
+    messages: list[dict] = []
     if system_prompt is not None:
-        messages.insert(0, {"role": "system", "content": system_prompt})
+        messages.append({"role": "system", "content": system_prompt})
+    for turn in chat_history or []:
+        if not isinstance(turn, dict):
+            continue
+        raw_role = str(turn.get("role", "")).strip().lower()
+        text = str(turn.get("content") or turn.get("text") or "").strip()
+        if not text:
+            continue
+        role = "assistant" if raw_role in {"assistant", "model"} else "user"
+        messages.append({"role": role, "content": text})
+    messages.append({"role": "user", "content": prompt})
 
     try:
         response = requests.post(
