@@ -167,7 +167,7 @@ export const DashboardView = {
 
                     <div class="ex-card-metrics">
                       <span class="ex-metric">🔢 <strong>${escapeHtml(ex.sets)}</strong> hiệp</span>
-                      <span class="ex-metric">🎯 <strong>${escapeHtml(ex.reps)}</strong> reps</span>
+                      <span class="ex-metric">🎯 <strong>${escapeHtml(ex.reps)}</strong>${/^\d+\s*(s|giây|sec)\b/i.test(String(ex.reps || "")) ? "" : " reps"}</span>
                       ${ex.hold_seconds > 0 ? `<span class="ex-metric">Giữ <strong>${escapeHtml(ex.hold_seconds)}s</strong> mỗi rep</span>` : ""}
                       <span class="ex-metric">⏱️ Nghỉ <strong>${escapeHtml(ex.rest_sec ?? 60)}s</strong></span>
                     </div>
