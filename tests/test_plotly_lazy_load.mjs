@@ -4,6 +4,7 @@ import test from "node:test";
 test("Plotly is loaded once on demand and reuses the loaded chart API", async () => {
   const previousWindow = globalThis.window;
   const previousDocument = globalThis.document;
+  const previousLocalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   const appendedScripts = [];
   let script;
 
@@ -20,8 +21,11 @@ test("Plotly is loaded once on demand and reuses the loaded chart API", async ()
       },
     },
   };
-
   try {
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {getItem: () => null},
+    });
     const {loadPlotly} = await import("../frontend/js/views/progress.js?lazy-plotly-test");
     const first = loadPlotly();
     const second = loadPlotly();
@@ -43,5 +47,10 @@ test("Plotly is loaded once on demand and reuses the loaded chart API", async ()
     else globalThis.window = previousWindow;
     if (previousDocument === undefined) delete globalThis.document;
     else globalThis.document = previousDocument;
+    if (previousLocalStorage) {
+      Object.defineProperty(globalThis, "localStorage", previousLocalStorage);
+    } else {
+      delete globalThis.localStorage;
+    }
   }
 });

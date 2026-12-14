@@ -75,11 +75,31 @@ test("does not use cache when the API has history or the cache is stale", () => 
     apiWithHistory,
   );
 
+  const staleStorage = new MemoryStorage();
+  saveStreakToLocal({
+    current_streak_days: 4,
+    longest_streak_days: 7,
+    has_worked_out_today: true,
+  }, "athlete@example.com", now, staleStorage);
   const nextDay = new Date(2026, 11, 15, 11, 0, 0);
   assert.equal(
-    resolveDisplayStreak(emptyStats, "athlete@example.com", nextDay, storage),
+    resolveDisplayStreak(emptyStats, "athlete@example.com", nextDay, staleStorage),
     emptyStats,
   );
+});
+
+test("restores the cached longest streak even when the current streak is zero", () => {
+  const storage = new MemoryStorage();
+  const now = new Date(2026, 11, 14, 11, 0, 0);
+  saveStreakToLocal({
+    current_streak_days: 0,
+    longest_streak_days: 7,
+    has_worked_out_today: false,
+  }, "athlete@example.com", now, storage);
+
+  const displayed = resolveDisplayStreak(emptyStats, "athlete@example.com", now, storage);
+  assert.equal(displayed.current_streak_days, 0);
+  assert.equal(displayed.longest_streak_days, 7);
 });
 
 test("does not allow a malformed cache to override API stats", () => {

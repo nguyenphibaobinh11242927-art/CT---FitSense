@@ -3,6 +3,7 @@
  */
 
 import { API } from "../api.js?v=3.0.2";
+import { Store } from "../state.js?v=3.0.0";
 import { resolveDisplayStreak } from "../streak_storage.js?v=1.0.0";
 
 function escapeHtml(str) {
@@ -39,7 +40,10 @@ export const DashboardView = {
         API.profile.get(),
         API.progress.heatmap().catch(() => null),
       ]);
-      const stats = resolveDisplayStreak(apiStats, user?.email);
+      const stats = resolveDisplayStreak(
+        apiStats,
+        Store.get("user")?.email || user?.email,
+      );
       this.lastRenderTime = Date.now();
 
       const todayName = weekData.today_name;

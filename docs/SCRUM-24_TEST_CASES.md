@@ -3,7 +3,7 @@
 - Lead: Đậu Cao Dũng (M03); Review & Merge: Nguyễn Minh Huy (M06)
 - Sprint 4; 4.5 SP; branch `25127301`
 - Baseline: ZIP `CT---FitSense-main(1).zip`, commit `5bbca4b018927985f893e8a780b3977b227899d5` (archive metadata).
-- Scope: camera occlusion (simulated missing tracking), squat depth, X stop gesture, and Streak qualification at completion >= 50% OR >= 10 minutes (`>= 600` active seconds) of completed exercise; Python regression; webcam manual validation.
+- Scope: camera occlusion (simulated missing tracking), squat depth, Python X FSM regression, browser X set-completion/Rest Timer behavior, and Streak qualification at completion >= 50% OR >= 10 minutes (`>= 600` active seconds) of a completed exercise; webcam manual validation.
 
 ## 1. Acceptance rules and assumptions
 
@@ -52,7 +52,7 @@ Preconditions: launch `python run_server.py`; visit localhost:8000; sign in if n
 | M02 | Cover camera completely, then leave and re-enter frame | tracking warning/pause; no phantom rep; recover when upright | PASS (reviewer-confirmed) |
 | M03 | Perform shallow squat, then a full squat within comfortable range | shallow does not count; appropriate feedback; full squat counts | PASS (reviewer-confirmed) |
 | M04 | Hold X less than 1.5 s, release; hold X >= 1.5 s while active | no early trigger; one transition to rest for the current set; no duplicate rep after stop | PASS (reviewer-confirmed) |
-| M05 | Attempt X with wrist/head occlusion or outside active set | no unintended stop | PASS (reviewer-confirmed) |
+| M05 | Attempt X with wrist/head occlusion or outside active set | no unintended set completion or Rest Timer | PASS (reviewer-confirmed) |
 | M06 | Finish manual sessions below 50% and at 50%, each under 10 minutes; inspect Progress | first does not qualify; second qualifies once for that day | PASS (reviewer-confirmed for this completion-only scenario on 2026-12-01; does not verify active-duration policy) |
 | M07 | With completion below 50%, exercise actively for 599 seconds and then for 600 seconds in separate sessions; include a rest/pause/hidden-tab interval in one session; inspect Progress | 599 active seconds does not qualify; 600 active seconds qualifies; rest/paused/hidden seconds do not count | NOT RUN — automated SPA timer & API coverage passes; manual browser UAT remains |
 

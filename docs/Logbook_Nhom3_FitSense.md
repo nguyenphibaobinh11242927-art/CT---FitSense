@@ -45,7 +45,7 @@
 ### Mô tả hành vi đã đối chiếu mã nguồn — SCRUM-16/18/25
 
 - **SCRUM-16 — Cử chỉ X:** Giữ cử chỉ chữ X trong 1,5 giây để hoàn thành hiệp hiện tại và chuyển sang Rest Timer. Cách này giữ nguyên dữ liệu các hiệp đã tập; cử chỉ không dừng đột ngột toàn bộ buổi tập.
-- **SCRUM-18 — Lưu trữ Streak:** Frontend lưu bản tóm tắt Streak theo tài khoản trong `localStorage` và dùng làm fallback giao diện khi API trả lịch sử rỗng trong cùng ngày. Backend vẫn là nguồn dữ liệu chính và hiện lưu lịch sử theo tài khoản trên server; chuyển lịch sử sang cơ sở dữ liệu là hướng phát triển tiếp theo.
+- **SCRUM-18 — Lưu trữ Streak:** Frontend lưu bản tóm tắt Streak theo tài khoản trong `localStorage` và dùng làm fallback giao diện khi API trả lịch sử rỗng trong cùng ngày. Backend vẫn là nguồn dữ liệu chính và hiện lưu lịch sử theo tài khoản vào tệp JSON trên server; chuyển lịch sử sang cơ sở dữ liệu là hướng phát triển tiếp theo.
 - **SCRUM-25 — Ngưỡng Deload:** Kích hoạt khi tỷ lệ hoàn thành `ρ < 70%` **hoặc** `RPE ≥ 9`. Tỷ lệ buổi tập vẫn lấy tổng rep thực tế chia cho tổng mục tiêu rep của kế hoạch; bài bị skip không bị loại khỏi mẫu số.
 
 ---

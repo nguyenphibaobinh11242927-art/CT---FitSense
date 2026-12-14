@@ -101,7 +101,7 @@ export function resolveDisplayStreak(apiStats, user, now = new Date(), storage) 
   if (
     apiStats.current_streak_days === 0
     && apiStats.total_workouts === 0
-    && cache?.current_streak_days > 0
+    && (cache?.current_streak_days > 0 || cache?.longest_streak_days > 0)
   ) {
     return {
       ...apiStats,
