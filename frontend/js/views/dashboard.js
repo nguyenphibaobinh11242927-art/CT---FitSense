@@ -3,6 +3,7 @@
  */
 
 import { API } from "../api.js?v=3.0.2";
+import { resolveDisplayStreak } from "../streak_storage.js?v=1.0.0";
 
 function escapeHtml(str) {
   return String(str ?? "")
@@ -32,12 +33,13 @@ export const DashboardView = {
     }
 
     try {
-      const [stats, weekData, user, heatmapData] = await Promise.all([
+      const [apiStats, weekData, user, heatmapData] = await Promise.all([
         API.progress.stats(),
         API.planner.getWeek(),
         API.profile.get(),
         API.progress.heatmap().catch(() => null),
       ]);
+      const stats = resolveDisplayStreak(apiStats, user?.email);
       this.lastRenderTime = Date.now();
 
       const todayName = weekData.today_name;

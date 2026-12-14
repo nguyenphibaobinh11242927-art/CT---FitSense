@@ -42,6 +42,12 @@
 | `c2f608e` | `origin/25127301` (merge chọn lọc) | Sprint 4–5 (`SCRUM-24`/`25`) | Bảo toàn toàn bộ quy tắc chuẩn `SCRUM-25` & `187e24c`; tích hợp bổ sung pause active timer khi ẩn tab (`visibilitychange`), truyền tham số tùy chọn `active_seconds` qua `/api/session/finish` & `/api/progress/evaluate` và đồng bộ `docs/SCRUM-24_TEST_CASES.md`. |
 | `PR #28` (`a20d562` + hậu kiểm E2E) | `feature/m01-scrum-28-logbook-packaging` → `main` | Sprint 5 (`SCRUM-28`) | Rà soát bảo mật & vệ sinh Repo, đồng bộ chéo `README.md`, chốt Logbook cuối kỳ, chạy kiểm thử E2E trình duyệt sống (`06/12/2026`) & khắc phục: `api.js?v=3.0.1` thống nhất, ghi nhận chi tiết nhiều bài tập trong 1 buổi trên `/api/session/finish` (cả Manual & AI) cho đánh giá từng bài & Heatmap đa cơ, bỏ qua `[GSI_LOGGER]` mặc định trên `localhost`, bổ sung biến CSS `--bg-body`/`--bg-card`/`--bg-card-hover`/`--radius-xl`, chống cắt `#auth-gate-card` ở màn hình thấp, thu gọn góc di chuyển Capybara, cô lập test khỏi `data/private/`, nhãn tiếng Việt khi đổi bài, `capy:plan-updated`, tương phản Light/Dark + đồng bộ trục Plotly và sửa mô tả `standing_w_raise` / `self_resisted_curl`. |
 
+### Mô tả hành vi đã đối chiếu mã nguồn — SCRUM-16/18/25
+
+- **SCRUM-16 — Cử chỉ X:** Giữ cử chỉ chữ X trong 1,5 giây để hoàn thành hiệp hiện tại và chuyển sang Rest Timer. Cách này giữ nguyên dữ liệu các hiệp đã tập; cử chỉ không dừng đột ngột toàn bộ buổi tập.
+- **SCRUM-18 — Lưu trữ Streak:** Frontend lưu bản tóm tắt Streak theo tài khoản trong `localStorage` và dùng làm fallback giao diện khi API trả lịch sử rỗng trong cùng ngày. Backend vẫn là nguồn dữ liệu chính và hiện lưu lịch sử theo tài khoản trên server; chuyển lịch sử sang cơ sở dữ liệu là hướng phát triển tiếp theo.
+- **SCRUM-25 — Ngưỡng Deload:** Kích hoạt khi tỷ lệ hoàn thành `ρ < 70%` **hoặc** `RPE ≥ 9`. Tỷ lệ buổi tập vẫn lấy tổng rep thực tế chia cho tổng mục tiêu rep của kế hoạch; bài bị skip không bị loại khỏi mẫu số.
+
 ---
 
 ## 3. Minh chứng Đóng góp theo Thành viên (Chốt Đợt cuối — 6/6 Thành viên)

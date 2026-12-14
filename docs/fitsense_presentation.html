@@ -1046,7 +1046,7 @@
             </div>
             <div class="card" style="padding: 13px 16px;">
               <div class="pill pill-purple" style="margin-bottom: 6px;">03 · Rảnh tay 2 chiều</div>
-              <div style="font-size: 13px; color: var(--text-secondary);">Cử chỉ Giơ tay (Start), Chữ X (Stop) &amp; Trợ lý Giọng nói TTS/STT tiếng Việt.</div>
+              <div style="font-size: 13px; color: var(--text-secondary);">Cử chỉ Giơ tay (Start), Chữ X giữ 1,5 giây để hoàn thành hiệp và bật Rest Timer &amp; Trợ lý Giọng nói TTS/STT tiếng Việt.</div>
             </div>
             <div class="card" style="padding: 13px 16px;">
               <div class="pill pill-amber" style="margin-bottom: 6px;">04 · Muscle Heatmap</div>
@@ -1071,7 +1071,7 @@
                 </div>
                 <ul class="clean-list">
                   <li>Phù hợp tập tại nhà / không gian riêng tư; hỗ trợ cả <strong>Webcam trực tiếp</strong> và <strong>Tải Video</strong>.</li>
-                  <li>Điều khiển bằng Cử chỉ Giơ tay / Chữ X và khẩu lệnh giọng nói không chạm màn hình.</li>
+                  <li>Điều khiển bằng Cử chỉ Giơ tay / Chữ X (hoàn thành hiệp, chuyển sang Rest Timer) và khẩu lệnh giọng nói không chạm màn hình.</li>
                   <li><strong>Khóa bảo vệ dữ liệu (Mục 39):</strong> Số reps do FSM đếm là <em>cố định (Non-editable)</em>, đảm bảo tính khách quan &amp; kỷ luật thể thao.</li>
                   <li><strong>Out-of-frame an toàn:</strong> Mất dấu cơ thể → tự tạm dừng &amp; phát âm báo, không bung popup cản trở.</li>
                 </ul>
@@ -1365,7 +1365,7 @@
             </div>
             <div class="card card-accent-purple" style="padding: 13px 15px;">
               <div style="font-size: 13.5px; font-weight: 800; color: var(--accent-purple); margin-bottom: 4px;">P3. Cử chỉ kép rảnh tay (Dual-Gesture)</div>
-              <p style="font-size: 12.2px; color: var(--text-secondary); line-height: 1.45;"><strong>Giơ tay cao quá đầu</strong> (Start) và <strong>Chéo cổ tay chữ X</strong> trước ngực (Stop) giữ liên tục <strong>1.5s (45 frames)</strong> để chống kích hoạt nhầm.</p>
+              <p style="font-size: 12.2px; color: var(--text-secondary); line-height: 1.45;"><strong>Giơ tay cao quá đầu</strong> (Start) và <strong>chéo cổ tay chữ X</strong> trước ngực giữ liên tục <strong>1,5 giây</strong>; X hoàn thành hiệp hiện tại và chuyển sang Rest Timer, không dừng toàn buổi.</p>
             </div>
             <div class="card card-accent-emerald" style="padding: 13px 15px;">
               <div style="font-size: 13.5px; font-weight: 800; color: var(--accent-emerald); margin-bottom: 4px;">P4. Giọng nói 2 chiều (Voice Coach)</div>
@@ -1377,7 +1377,7 @@
             </div>
             <div class="card card-accent-emerald" style="padding: 13px 15px;">
               <div style="font-size: 13.5px; font-weight: 800; color: var(--accent-emerald); margin-bottom: 4px;">P6. Thói quen tối thiểu (Atomic Habit)</div>
-              <p style="font-size: 12.2px; color: var(--text-secondary); line-height: 1.45;">Hoàn thành <strong>≥ 50% khối lượng</strong> hoặc <strong>≥ 10 phút</strong> vẫn được giữ Streak → tháo gỡ áp lực tâm lý “tất cả hoặc không gì cả”.</p>
+              <p style="font-size: 12.2px; color: var(--text-secondary); line-height: 1.45;">Buổi hoàn tất có reps được tính Streak khi <strong>≥ 50% khối lượng</strong> hoặc <strong>≥ 600 giây vận động thực tế</strong>. Tóm tắt Streak được cache theo tài khoản trong <code>localStorage</code> làm fallback giao diện trong cùng ngày; server vẫn là nguồn dữ liệu chính, chuyển lịch sử sang database là hướng phát triển tiếp theo.</p>
             </div>
           </div>
 
@@ -1453,7 +1453,7 @@
                 <div style="font-size: 14px; font-weight: 800; margin-bottom: 8px; color: var(--accent-purple);">✋ 2. Điều kiện hình học Cử chỉ kép (1.5s)</div>
                 <div class="formula-box" style="font-size: 12.2px; border-left-color: var(--accent-purple);">
                   <span class="formula-em">Start (Giơ tay):</span> y<sub>wrist</sub> &lt; y<sub>nose</sub> − 0.15·H<sub>body</sub> &amp; θ<sub>vai</sub> ≥ 140°<br/>
-                  <span class="formula-cr">Stop (Chữ X):</span> y<sub>shoulder</sub> &lt; y<sub>wrist L,R</sub> &lt; y<sub>hip</sub><br/>
+                  <span class="formula-cr">X Gesture:</span> y<sub>shoulder</sub> &lt; y<sub>wrist L,R</sub> &lt; y<sub>hip</sub><br/>
                   &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&amp; |x<sub>wrist L</sub> − x<sub>wrist R</sub>| &lt; 0.08·W<sub>body</sub>
                 </div>
                 <div style="margin-top: 10px; font-size: 12px; color: var(--text-secondary);">
@@ -2006,7 +2006,7 @@
               <div class="card card-accent-amber" style="padding: 16px;">
                 <div style="font-size: 14.5px; font-weight: 800; color: var(--accent-amber); margin-bottom: 8px;">🔥 Công thức Chuỗi Streak Ngưỡng tối thiểu (CT 4.5)</div>
                 <div class="formula-box" style="font-size: 12.5px; border-left-color: var(--accent-amber); margin-bottom: 10px;">
-                  <span class="formula-em">Is_Streak_Earned = True</span> &nbsp;nếu (ρ ≥ 50%) ∨ (T<sub>active</sub> ≥ 600s)<br/>
+                  <span class="formula-em">Is_Streak_Earned = True</span> &nbsp;nếu session hoàn tất, có reps và ((ρ ≥ 50%) ∨ (T<sub>active</sub> ≥ 600s))<br/>
                   <span class="formula-hl">Streak<sub>t</sub> = Streak<sub>t-1</sub> + 1</span> &nbsp;khi đạt ngưỡng hôm nay<br/>
                   <span class="formula-am">Streak<sub>t</sub> = Streak<sub>t-1</sub></span> &nbsp;khi là ngày Nghỉ phục hồi (Rest Day)
                 </div>
@@ -2126,7 +2126,7 @@
               <text x="456" y="65" fill="#f8fafc" font-size="13" font-weight="800">Voice &amp; Stop</text>
               <text x="418" y="96" fill="#cbd5e1" font-size="11.5">• TTS đếm nhịp &amp; sửa form</text>
               <text x="418" y="118" fill="#cbd5e1" font-size="11.5">• STT bắt khẩu lệnh</text>
-              <text x="418" y="140" fill="#ef4444" font-size="11.5" font-weight="700">• Chữ X 1.5s dừng bài</text>
+              <text x="418" y="140" fill="#ef4444" font-size="11.5" font-weight="700">• X 1.5s: hết hiệp → nghỉ</text>
               <text x="418" y="162" fill="#94a3b8" font-size="11">Khóa số Rep AI 🔒</text>
 
               <line x1="570" y1="119" x2="596" y2="119" stroke="#38bdf8" stroke-width="2.4" marker-end="url(#flowArr)"/>

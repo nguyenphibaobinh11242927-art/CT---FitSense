@@ -5,7 +5,9 @@
  */
 
 import { API } from "../api.js?v=3.0.2";
+import { Store } from "../state.js?v=3.0.0";
 import { Toast } from "../components/toast.js?v=3.0.1";
+import { resolveDisplayStreak } from "../streak_storage.js?v=1.0.0";
 import {
   cleanupMuscleHeatmapTimer,
   mountMuscleHeatmapSection,
@@ -125,7 +127,7 @@ export const ProgressView = {
     }
 
     try {
-      const [heatmapData, historyData, statsData, evalMetaData, evalsData, weekData, analyticsData] = await Promise.all([
+      const [heatmapData, historyData, apiStats, evalMetaData, evalsData, weekData, analyticsData] = await Promise.all([
         API.progress.heatmap(),
         API.progress.history(),
         API.progress.stats(),
@@ -137,6 +139,10 @@ export const ProgressView = {
           return { __error: err.message || "Không thể tải dữ liệu biểu đồ." };
         }),
       ]);
+      const statsData = resolveDisplayStreak(
+        apiStats,
+        Store.get("user")?.email,
+      );
       this.lastRenderTime = Date.now();
 
       this.evalMeta = evalMetaData;
