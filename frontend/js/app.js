@@ -12,9 +12,9 @@ import { SpaceBg } from "./components/space-bg.js?v=3.1.2";
 
 import { DashboardView } from "./views/dashboard.js?v=3.0.4";
 import { PlannerView } from "./views/planner.js?v=3.0.13";
-import { LibraryView } from "./views/library.js?v=3.0.8";
-import { WorkoutView } from "./views/workout.js?v=3.0.28";
-import { ProgressView } from "./views/progress.js?v=3.0.15";
+import { LibraryView } from "./views/library.js?v=3.0.9";
+import { WorkoutView } from "./views/workout.js?v=3.0.30";
+import { ProgressView } from "./views/progress.js?v=3.0.16";
 import { ProfileView } from "./views/profile.js?v=3.0.8";
 
 function escapeHtml(value) {
@@ -42,7 +42,7 @@ class FitSenseApp {
     this.pendingGoogleAccessToken = null;
     this._activeUserEmail = null;
     this._capybaraInitialized = false;
-    this.useLocalGoogleChooser = this._isLocalDevHost();
+    this.useLocalGoogleChooser = false;
   }
 
   _isLocalDevHost() {
@@ -720,7 +720,7 @@ class FitSenseApp {
         } catch {}
         this.googleClientId = "";
         this.googleTokenClient = null;
-        this.useLocalGoogleChooser = this._isLocalDevHost();
+        this.useLocalGoogleChooser = true;
         this._gsiInitialized = false;
         if (statusEl) {
           statusEl.innerHTML = `<span style="color: #5f6368;">Đã xóa Client ID cá nhân.</span>`;
@@ -812,22 +812,17 @@ class FitSenseApp {
       const stored = localStorage.getItem("fitsense_saved_google_users");
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed)) {
+          // Only keep accounts actually authenticated on this browser; discard legacy hardcoded seeds.
+          const verified = parsed.filter((item) => item && typeof item.email === "string" && item.last_used);
+          if (verified.length !== parsed.length) {
+            localStorage.setItem("fitsense_saved_google_users", JSON.stringify(verified));
+          }
+          return verified;
+        }
       }
     } catch {}
-    // Default available Google accounts on this machine (matching Image 2)
-    return [
-      {
-        name: "nntkhanh2540",
-        email: "nntkhanh2540@clc.fitus.edu.vn",
-        avatar_url: null,
-      },
-      {
-        name: "Thùy Khanh",
-        email: "nguyenkhanhyu07@gmail.com",
-        avatar_url: null,
-      },
-    ];
+    return [];
   }
 
   saveGoogleAccount(acc) {
@@ -889,10 +884,16 @@ class FitSenseApp {
                 <div style="font-weight: 500; font-size: 0.95rem; color: #1f1f1f; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${safeEmail}</div>
               `}
             </div>
+            <button type="button" class="google-acc-remove-btn" data-email="${safeEmail}" title="Gỡ khỏi trình duyệt này" aria-label="Gỡ tài khoản ${safeEmail}" style="background: transparent; border: none; color: #5f6368; font-size: 1rem; padding: 6px 8px; cursor: pointer; border-radius: 50%; line-height: 1; margin-left: 6px;">✕</button>
           </div>
         `;
       })
       .join("");
+
+    const emptyHintHtml =
+      accounts.length === 0
+        ? `<div style="padding: 12px 10px; font-size: 0.88rem; color: #5f6368; border-bottom: 1px solid #e0e0e0;">Chưa có tài khoản Google nào được lưu trên trình duyệt này. Nhấn <strong>Use another account</strong> để nhập email của bạn hoặc cấu hình Google Client ID bên dưới.</div>`
+        : "";
 
     const useAnotherHtml = `
       <div id="btn-use-another-account" style="display: flex; align-items: center; padding: 14px 10px; cursor: pointer; transition: background 0.15s; border-radius: 4px;">
@@ -907,7 +908,15 @@ class FitSenseApp {
       </div>
     `;
 
-    container.innerHTML = rowsHtml + useAnotherHtml;
+    container.innerHTML = emptyHintHtml + rowsHtml + useAnotherHtml;
+
+    container.querySelectorAll(".google-acc-remove-btn").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const email = btn.getAttribute("data-email");
+        if (email) this.removeSavedGoogleAccount(email);
+      });
+    });
 
     container.querySelectorAll(".google-acc-row").forEach((row) => {
       const idx = Number(row.getAttribute("data-acc-idx"));
@@ -982,6 +991,8 @@ class FitSenseApp {
           console.warn("Google Token Client error:", err);
           if (err?.type === "popup_failed_to_open") {
             Toast.warning("Trình duyệt đang chặn cửa sổ Popup. Vui lòng cho phép popup để chọn tài khoản Google.");
+          } else if (err?.type && err.type !== "popup_closed") {
+            Toast.warning("Không thể mở Google Sign-In (" + err.type + "). Hãy truy cập qua http://localhost:8000 hoặc dùng Client ID riêng.");
           }
         },
       });
@@ -1011,9 +1022,7 @@ class FitSenseApp {
         clientId = localStorage.getItem("fitsense_google_client_id") || "211629740739-utd4fhgshgoddif6puq44bq69tl5up8m.apps.googleusercontent.com";
       }
 
-      const isLocalDev = this._isLocalDevHost();
-      const isCustomConfigured = Boolean(localStorage.getItem("fitsense_google_client_id_custom")) || !isDefaultClientId;
-      this.useLocalGoogleChooser = isLocalDev && !isCustomConfigured;
+      this.useLocalGoogleChooser = !clientId;
 
       this.googleClientId = clientId || "";
       if (clientId) {

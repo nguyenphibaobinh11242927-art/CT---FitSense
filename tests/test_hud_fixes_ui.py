@@ -109,12 +109,12 @@ class TestHudFixesUI(unittest.TestCase):
             app_js = f.read()
 
         self.assertIn("/css/style.css?v=3.1.6", html)
-        self.assertIn("/css/workout.css?v=3.0.8", html)
-        self.assertIn("/js/app.js?v=3.1.30", html)
-        self.assertIn("./views/workout.js?v=3.0.28", app_js)
+        self.assertIn("/css/workout.css?v=3.0.10", html)
+        self.assertIn("/js/app.js?v=3.1.33", html)
+        self.assertIn("./views/workout.js?v=3.0.30", app_js)
         self.assertIn("./components/capybara_chat.js?v=3.0.10", app_js)
-        self.assertIn("./views/library.js?v=3.0.8", app_js)
-        self.assertIn("./views/progress.js?v=3.0.15", app_js)
+        self.assertIn("./views/library.js?v=3.0.9", app_js)
+        self.assertIn("./views/progress.js?v=3.0.16", app_js)
         self.assertIn("./components/space-bg.js?v=3.1.2", app_js)
 
         style_css = open(os.path.join(self.base_dir, "frontend", "css", "style.css"), "r", encoding="utf-8").read()
@@ -158,7 +158,8 @@ class TestHudFixesUI(unittest.TestCase):
         self.assertIn("handleAutoExerciseSync", workout_js)
         self.assertIn("videoReviewInspectionMode", workout_js)
         self.assertIn("../voice_commands.mjs?v=3.0.4", workout_js)
-        self.assertIn('id="voice-commands-guide"', workout_js)
+        self.assertNotIn('id="voice-commands-guide"', workout_js)
+        self.assertNotIn('id="btn-hud-voice-guide-jump"', workout_js)
         self.assertIn('id="hud-voice-bar"', workout_js)
         self.assertIn('id="btn-rest-voice-toggle"', workout_js)
         self.assertIn("handleVoiceTranscript(", workout_js)
@@ -169,6 +170,14 @@ class TestHudFixesUI(unittest.TestCase):
         self.assertIn("handleVoiceQuery(", workout_js)
         self.assertIn('case "skip_rest":', workout_js)
         self.assertIn("if (!data.skipped)", workout_js)
+        for token in (
+            "hud-voice-card",
+            "hud-voice-bar-top",
+            "hud-voice-feedback-box",
+            "btn-hud-voice-clear",
+            "trimCoachReply(",
+        ):
+            self.assertIn(token, workout_js)
 
     def test_hud_canvas_preserves_video_aspect_ratio(self):
         with open(self.workout_css_path, "r", encoding="utf-8") as f:
@@ -209,6 +218,8 @@ class TestHudFixesUI(unittest.TestCase):
         self.assertIn("formatTargetRepsDisplay(", workout_src)
         self.assertIn("renderFallbackSvgCharts(", prog_src)
         self.assertIn("const timeoutMs = 6000;", prog_src)
+        self.assertIn("hasMultipleExercises", prog_src)
+        self.assertLess(prog_src.index('id="eval-session-select"'), prog_src.index('id="eval-scope-container"'))
 
     def test_workout_hud_respects_rest_days_without_default_exercises(self):
         with open(self.workout_js_path, "r", encoding="utf-8") as f:

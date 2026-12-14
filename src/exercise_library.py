@@ -179,6 +179,10 @@ MUSCLE_ALIASES = {
     'hip_flexors': ('gap hong', 'hip flexor'),
 }
 
+TIMED_EXERCISE_IDS = frozenset({"plank", "side_plank", "superman", "jumping_jack", "march_in_place"})
+_UPPER_MUSCLES = frozenset({"chest", "back", "shoulders", "biceps", "triceps"})
+_LOWER_MUSCLES = frozenset({"quads", "glutes", "hamstrings", "calves", "hip_flexors"})
+
 
 def _muscle_codes(value: object) -> set[str]:
     """Parse old Vietnamese/English labels; do not infer muscles from arbitrary text."""
@@ -204,7 +208,9 @@ def planner_target_muscles(current: dict, catalog: list[dict]) -> tuple[set[str]
 
 def replacement_matches(current: dict, catalog: list[dict],
                         available_equipment: set[str] | None = None,
-                        limitations: set[str] | None = None) -> list[dict]:
+                        limitations: set[str] | None = None,
+                        exclude_ids: set[str] | None = None,
+                        day_focus: str = "") -> list[dict]:
     """Candidates must exercise at least one of the original primary/secondary muscles.
 
     Annotate each result with a human-readable main/assisting muscle match.
@@ -216,13 +222,42 @@ def replacement_matches(current: dict, catalog: list[dict],
         return []  # Unknown muscle group: do not suggest unrelated exercises.
     limit = set(limitations or ())
     available = set(available_equipment) if available_equipment is not None else None
+    excluded = {str(eid).strip().lower() for eid in (exclude_ids or ()) if eid}
     current_id = current.get('exercise_id') or current.get('id')
     current_name = normalize(current.get('name', ''))
+    source_record = current if current.get('alternatives') else resolve_exercise(
+        current_id or current.get('name', ''), catalog
+    )
+    source_alts = set(source_record.get('alternatives', [])) if source_record else set()
+
+    focus_muscles: set[str] = set()
+    is_upper_day = False
+    is_lower_day = False
+    if day_focus:
+        norm_focus = normalize(day_focus)
+        focus_muscles = _muscle_codes(day_focus)
+        if 'pull' in norm_focus:
+            focus_muscles |= {'back', 'biceps'}
+        if 'push' in norm_focus:
+            focus_muscles |= {'chest', 'triceps'}
+        if 'than duoi' in norm_focus or 'lower' in norm_focus:
+            focus_muscles |= {'quads', 'glutes', 'hamstrings', 'calves'}
+        is_fullbody = any(tok in norm_focus for tok in ('toan than', 'fullbody', 'full body'))
+        is_upper_day = not is_fullbody and (
+            any(tok in norm_focus for tok in ('than tren', 'upper', 'push', 'pull'))
+            or (bool(focus_muscles) and focus_muscles <= _UPPER_MUSCLES)
+        )
+        is_lower_day = not is_fullbody and (
+            any(tok in norm_focus for tok in ('than duoi', 'lower'))
+            or (bool(focus_muscles) and focus_muscles <= _LOWER_MUSCLES)
+        )
+
     ranked = []
     for candidate in catalog:
         if not isinstance(candidate, dict) or not candidate.get('id'):
             continue
         if (candidate['id'] == current_id or
+                candidate['id'].lower() in excluded or
                 normalize(candidate.get('name','')) == current_name or
                 normalize(candidate.get('name_en','')) == current_name):
             continue
@@ -241,6 +276,16 @@ def replacement_matches(current: dict, catalog: list[dict],
                  4 * len(cs & target_primary) +
                  2 * len(cp & target_secondary) +
                  len(cs & target_secondary))
+        if day_focus:
+            focus_bonus = 6 * len(cp & focus_muscles) + 2 * len(cs & focus_muscles)
+            if candidate['id'] in source_alts:
+                focus_bonus += 2
+            if candidate.get('category') != 'Cardio':
+                if is_upper_day and cp and cp <= _LOWER_MUSCLES:
+                    focus_bonus -= 6
+                elif is_lower_day and cp and cp <= _UPPER_MUSCLES:
+                    focus_bonus -= 6
+            score += focus_bonus
         enriched = dict(candidate)
         enriched['match_primary'] = sorted(main_match)
         enriched['match_secondary'] = sorted(assist_match)
@@ -252,6 +297,15 @@ def replacement_matches(current: dict, catalog: list[dict],
 
 def compatible_replacements(current: dict, catalog: list[dict],
                             available_equipment: set[str] | None = None,
-                            limitations: set[str] | None = None) -> list[dict]:
+                            limitations: set[str] | None = None,
+                            exclude_ids: set[str] | None = None,
+                            day_focus: str = "") -> list[dict]:
     """Backwards-compatible API returning only muscle-compatible exercise records."""
-    return replacement_matches(current, catalog, available_equipment, limitations)
+    return replacement_matches(
+        current,
+        catalog,
+        available_equipment,
+        limitations,
+        exclude_ids=exclude_ids,
+        day_focus=day_focus,
+    )

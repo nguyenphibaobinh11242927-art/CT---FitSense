@@ -1713,8 +1713,11 @@ def test_auth_switch_local_google_avatar_and_focus_ring_regressions():
     assert "this.resetUserViewCaches();" in app_js
     assert 'this.switchView(VIEWS[initialHash] ? initialHash : "dashboard", true, true)' in app_js
 
-    # A2-05: localhost chooser gating + onboarding avatar fallback
+    # A2-05: real Google OAuth chooser on configured client + no hardcoded personal seeds + onboarding avatar fallback
     assert "!this.useLocalGoogleChooser && this.googleClientId && window.google?.accounts?.oauth2" in app_js
+    assert "this.useLocalGoogleChooser = !clientId;" in app_js
+    assert "nntkhanh2540" not in app_js
+    assert "nguyenkhanhyu07" not in app_js
     assert "_renderAvatarNode" in app_js
     assert 'img.addEventListener("error"' in app_js
     assert "onboardAvatar" in app_js
@@ -1985,6 +1988,134 @@ def test_equipment_realignment_mixed_timed_manual_finish_and_dynamic_weekly_volu
                 self.assertEqual(body["rep_count"], 5)
                 self.assertFalse(body["rep_incremented"])
                 self.assertTrue(body["set_target_reached"])
+
+
+def test_realign_and_restructure_avoid_duplicate_exercises_and_auto_repair(tmp_path):
+    from copy import deepcopy
+    from datetime import date, timedelta
+    from backend import weekly_action_storage
+    from backend.routers import planner
+    from src.adaptive_weekly_plan import restructure_schedule_for_new_week
+    from src.exercise_library import TIMED_EXERCISE_IDS
+
+    catalog = planner.get_catalog()
+    cat_by_id = {c["id"]: c for c in catalog}
+
+    with (
+        patch.object(weekly_action_storage, "STORE", tmp_path / "api_weekly_plans"),
+        patch.dict(planner.USER_SCHEDULES, {}, clear=True),
+        patch.dict(planner.USER_WEEK_NUMBERS, {}, clear=True),
+        patch.dict(planner._LOADED_PLAN_WEEKS, {}, clear=True),
+    ):
+        email = "dedup.realign@fitsense.vn"
+        planner.USER_SCHEDULES[email] = deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)
+
+        # 1) Bodyweight-only realign: zero same-day duplicates, split-aware substitutions, no "45s" on rep exercises
+        bw_profile = {
+            "equipment": ["Không có dụng cụ (Chỉ tập Bodyweight)"],
+            "restrictions": ["Không có hạn chế nào (Thể trạng hoàn toàn khỏe mạnh)"],
+        }
+        changes = planner.realign_schedule_with_profile(email, bw_profile)
+        assert changes
+        realigned = planner.USER_SCHEDULES[email]
+        for day in realigned:
+            ids = [e["id"] for e in day.get("exercises", [])]
+            assert len(ids) == len(set(ids)), f"Duplicate IDs in {day['day']}: {ids}"
+            for ex in day.get("exercises", []):
+                if isinstance(ex.get("reps"), str) and ex["reps"].strip().lower().endswith("s"):
+                    assert ex["id"] in TIMED_EXERCISE_IDS, f"Timed reps remained on {ex}"
+
+        push_day = next(d for d in realigned if d["day"] == "Thứ 2")
+        pull_day = next(d for d in realigned if d["day"] == "Thứ 5")
+        assert [e["id"] for e in push_day["exercises"]] == ["push_up", "wall_push_up", "jumping_jack"]
+        assert [e["id"] for e in pull_day["exercises"]] == ["standing_w_raise", "self_resisted_curl"]
+
+        # 2) Order independence + Bodyweight-only with knee/wrist limits
+        for restrictions, forbidden_tag in (
+            (["Khớp gối yếu (Tránh Squat quá sâu, Jumping)"], "knee"),
+            (["Cổ tay đau (Tránh Hít đất áp lực cao, Plank thẳng tay)"], "wrist"),
+        ):
+            email_lim = f"lim.{forbidden_tag}@fitsense.vn"
+            plan_rev = deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)
+            plan_rev[0]["exercises"] = [
+                deepcopy(plan_rev[0]["exercises"][1]),  # bench_dip first
+                deepcopy(plan_rev[0]["exercises"][0]),  # push_up second
+                deepcopy(plan_rev[0]["exercises"][2]),  # plank third
+            ]
+            planner.USER_SCHEDULES[email_lim] = plan_rev
+            planner.realign_schedule_with_profile(
+                email_lim,
+                {"equipment": ["Không có dụng cụ (Chỉ tập Bodyweight)"], "restrictions": restrictions},
+            )
+            for day in planner.USER_SCHEDULES[email_lim]:
+                ids = [e["id"] for e in day.get("exercises", [])]
+                assert len(ids) == len(set(ids)), f"Duplicate IDs under {forbidden_tag} in {day['day']}: {ids}"
+                for ex in day.get("exercises", []):
+                    cat = cat_by_id.get(ex["id"])
+                    if cat:
+                        assert forbidden_tag not in cat.get("avoid_if", [])
+                        if "Thay thế" in (ex.get("substitute") or ""):
+                            assert cat.get("equipment", []) == []
+
+        # 3) Legacy auto-duplicated saved plan is repaired on load, while manual duplicates are untouched
+        legacy_email = "legacy.dup@fitsense.vn"
+        legacy_plan = deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)
+        pull_idx = next(i for i, d in enumerate(legacy_plan) if d["day"] == "Thứ 5")
+        legacy_plan[pull_idx]["exercises"] = [
+            deepcopy(legacy_plan[pull_idx]["exercises"][0]),
+            {
+                "id": "standing_w_raise",
+                "name": "Đưa tay chữ W đứng",
+                "sets": 3,
+                "reps": "15",
+                "rest_sec": 45,
+                "primary_muscle": "Lưng / xô, Vai",
+                "secondary_muscle": "Tay sau",
+                "equipment": "Bodyweight",
+                "difficulty": "Beginner",
+                "substitute": "Thay thế cho Superman giữ tĩnh (Superman Hold) do thiếu dụng cụ (Thảm)",
+            },
+        ]
+        # Manual duplicate without auto-substitute prefix on Thứ 6
+        fri_idx = next(i for i, d in enumerate(legacy_plan) if d["day"] == "Thứ 6")
+        legacy_plan[fri_idx]["exercises"] = [
+            deepcopy(legacy_plan[fri_idx]["exercises"][0]),
+            deepcopy(legacy_plan[fri_idx]["exercises"][0]),
+        ]
+        today_ref = date.today()
+        weekly_action_storage.save_plan(legacy_email, legacy_plan, today_ref)
+        with patch("backend.routers.planner._safe_load_profile", return_value=bw_profile):
+            loaded = planner.get_user_schedule(legacy_email, today=today_ref)
+        assert [e["id"] for e in loaded[pull_idx]["exercises"]] == ["standing_w_raise", "self_resisted_curl"]
+        assert [e["id"] for e in loaded[fri_idx]["exercises"]] == ["jumping_jack", "jumping_jack"]
+        persisted = weekly_action_storage.read_plan(legacy_email, today_ref)
+        assert [e["id"] for e in persisted[pull_idx]["exercises"]] == ["standing_w_raise", "self_resisted_curl"]
+
+        # 4) Weekly restructure avoids same-day duplicates on both profile alignment & RPE >= 9 downgrade
+        curr_plan = deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)
+        curr_plan[0]["exercises"] = [
+            {"id": "push_up", "name": "Hít đất chuẩn", "sets": 3, "reps": "12", "rest_sec": 60, "difficulty": "Intermediate"},
+            {"id": "bench_dip", "name": "Dips trên ghế", "sets": 3, "reps": "12", "rest_sec": 60, "difficulty": "Beginner"},
+            {"id": "wall_push_up", "name": "Hít đất vào tường", "sets": 3, "reps": "12", "rest_sec": 60, "difficulty": "Beginner"},
+        ]
+        prev_day = (today_ref - timedelta(days=today_ref.weekday() + 3)).isoformat()
+        new_plan, _ = restructure_schedule_for_new_week(
+            curr_plan,
+            week_number=2,
+            workouts=[{
+                "actual_date": prev_day,
+                "completion_rate": 85.0,
+                "rpe": 8.0,
+                "exercises": [{"id": "push_up", "name": "Hít đất chuẩn", "rpe": 9.5, "completion_rate": 70.0}],
+            }],
+            evaluations=[],
+            profile=bw_profile,
+            catalog=catalog,
+            reference_date=today_ref,
+        )
+        for day in new_plan:
+            ids = [e["id"] for e in day.get("exercises", [])]
+            assert len(ids) == len(set(ids)), f"Duplicate IDs after weekly restructure in {day['day']}: {ids}"
 
 
 if __name__ == "__main__":

@@ -452,13 +452,21 @@ def _collect_fatigued_muscles(
 
 
 def _build_prescription_from_catalog(old_ex: dict, replacement: dict, note: str | None = None) -> dict:
-    from src.exercise_library import EQUIPMENT, MUSCLES
+    from src.exercise_library import EQUIPMENT, MUSCLES, TIMED_EXERCISE_IDS
+
+    raw_reps = old_ex.get("reps", 12)
+    if (
+        isinstance(raw_reps, str)
+        and raw_reps.strip().lower().endswith("s")
+        and str(replacement.get("id") or "") not in TIMED_EXERCISE_IDS
+    ):
+        raw_reps = "15"
 
     new_ex = {
         "id": replacement["id"],
         "name": f"{replacement['name']} ({replacement['name_en']})",
         "sets": old_ex.get("sets", 3),
-        "reps": old_ex.get("reps", 12),
+        "reps": raw_reps,
         "hold_seconds": old_ex.get("hold_seconds", 0),
         "rest_sec": old_ex.get("rest_sec", 60),
         "primary_muscle": ", ".join(MUSCLES.get(m, m) for m in replacement.get("primary_muscles", [])),
@@ -498,24 +506,49 @@ def restructure_schedule_for_new_week(
         for day in updated:
             if day.get("is_rest") or not day.get("exercises"):
                 continue
-            realigned: list[dict] = []
+            inspected: list[tuple[dict, dict | None, bool]] = []
+            used_ids: set[str] = set()
             for ex in day["exercises"]:
                 if ex.get("paused"):
-                    realigned.append(ex)
+                    inspected.append((ex, None, False))
+                    eid = str(ex.get("id") or "").strip().lower()
+                    if eid:
+                        used_ids.add(eid)
                     continue
                 cat_ex = resolve_exercise(ex.get("id") or ex.get("name", ""), catalog)
                 avoid = set(cat_ex.get("avoid_if", [])) if cat_ex else set()
                 req_eq = set(cat_ex.get("equipment", [])) if cat_ex else set()
-                if (avoid & injury_limits) or (effective_eq is not None and cat_ex and (req_eq - effective_eq)):
+                conflicts = bool((avoid & injury_limits) or (effective_eq is not None and cat_ex and (req_eq - effective_eq)))
+                inspected.append((ex, cat_ex, conflicts))
+                if not conflicts:
+                    eid = str((cat_ex or ex).get("id") or "").strip().lower()
+                    if eid:
+                        used_ids.add(eid)
+
+            realigned: list[dict] = []
+            day_focus = day.get("focus", "")
+            for idx, (ex, cat_ex, conflicts) in enumerate(inspected):
+                if conflicts:
                     reps_list = compatible_replacements(
-                        cat_ex or ex, catalog, available_equipment=effective_eq, limitations=injury_limits
+                        cat_ex or ex,
+                        catalog,
+                        available_equipment=effective_eq,
+                        limitations=injury_limits,
+                        exclude_ids=used_ids,
+                        day_focus=day_focus,
                     )
                     if reps_list:
                         cand = reps_list[0]
+                        cand_key = str(cand.get("id") or "").strip().lower()
+                        if cand_key:
+                            used_ids.add(cand_key)
                         old_label = ex.get("name") or ex.get("id")
                         new_ex = _build_prescription_from_catalog(ex, cand, f"Thay {old_label} (phù hợp hồ sơ)")
                         realigned.append(new_ex)
                         swapped_exercises.append(f"{old_label} → {cand['name']}")
+                        continue
+                    remaining_kept = any(not rem_conf for _, _, rem_conf in inspected[idx + 1 :])
+                    if realigned or remaining_kept:
                         continue
                 realigned.append(ex)
             day["exercises"] = realigned
@@ -613,12 +646,19 @@ def restructure_schedule_for_new_week(
     for day in updated:
         if day.get("is_rest") or not day.get("exercises"):
             continue
+        day_id_counts: dict[str, int] = {}
+        for item in day["exercises"]:
+            item_key = str(item.get("id") or "").strip().lower()
+            if item_key:
+                day_id_counts[item_key] = day_id_counts.get(item_key, 0) + 1
+        day_focus = day.get("focus", "")
         new_day_exs: list[dict] = []
         for ex in day["exercises"]:
             if ex.get("paused"):
                 new_day_exs.append(ex)
                 continue
             eid = str(ex.get("id") or "")
+            eid_key = eid.strip().lower()
             ex_max_rpe = max(per_ex_rpe.get(eid, []), default=None)
             ex_avg_comp = (
                 sum(per_ex_comp[eid]) / len(per_ex_comp[eid])
@@ -632,14 +672,30 @@ def restructure_schedule_for_new_week(
                 cat_ex = resolve_exercise(eid or ex.get("name", ""), catalog)
                 if cat_ex and cat_ex.get("difficulty") in LEVELS:
                     curr_lvl = LEVELS.index(cat_ex["difficulty"])
+                    other_ids = {
+                        k for k, count in day_id_counts.items()
+                        if k != eid_key or count > 1
+                    }
                     easier = [
                         c for c in compatible_replacements(
-                            cat_ex, catalog, available_equipment=effective_eq, limitations=injury_limits
+                            cat_ex,
+                            catalog,
+                            available_equipment=effective_eq,
+                            limitations=injury_limits,
+                            exclude_ids=other_ids,
+                            day_focus=day_focus,
                         )
                         if c.get("difficulty") in LEVELS and LEVELS.index(c["difficulty"]) < curr_lvl
                     ]
                     if easier:
                         cand = easier[0]
+                        cand_key = str(cand.get("id") or "").strip().lower()
+                        if eid_key in day_id_counts:
+                            day_id_counts[eid_key] -= 1
+                            if day_id_counts[eid_key] <= 0:
+                                del day_id_counts[eid_key]
+                        if cand_key:
+                            day_id_counts[cand_key] = day_id_counts.get(cand_key, 0) + 1
                         old_label = ex.get("name") or cat_ex["name"]
                         working_ex = _build_prescription_from_catalog(
                             ex, cand, f"Biến thể nhẹ hơn thay {old_label} (RPE cao)"

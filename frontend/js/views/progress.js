@@ -179,8 +179,12 @@ export const ProgressView = {
         : (preferredDefault ? preferredDefault.id : null);
       this.selectedSessionId = initialSelectedSessionId;
       const selectedHistoryItem = history.find((h) => h.id === initialSelectedSessionId) || (history.length > 0 ? history[0] : null);
-      const isExerciseScope = this.evalScope === "exercise";
       const sessionExercises = selectedHistoryItem?.exercises || [];
+      const hasMultipleExercises = sessionExercises.length > 1;
+      if (!hasMultipleExercises && this.evalScope === "exercise") {
+        this.evalScope = "session";
+      }
+      const isExerciseScope = this.evalScope === "exercise" && hasMultipleExercises;
       const hasSelectedEx = sessionExercises.some((e) => e.id === this.selectedExerciseId);
       const activeExerciseId = sessionExercises.length > 0
         ? (hasSelectedEx ? this.selectedExerciseId : sessionExercises[0].id)
@@ -388,35 +392,10 @@ export const ProgressView = {
             </div>
 
             <form id="form-post-workout-evaluation" onsubmit="return false;">
-              <!-- Scope Selector (Theo Buổi / Theo Bài) -->
-              <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1.25rem; padding: 0.65rem 0.9rem; background: var(--bg-card); border-radius: var(--radius-md); border: 1px solid var(--border-color);">
-                <div style="display: flex; align-items: center; gap: 0.65rem;">
-                  <span style="font-weight: 700; font-size: 0.88rem; color: var(--text-primary);">🎯 Phạm vi khảo sát:</span>
-                  <div style="display: inline-flex; background: var(--bg-surface); padding: 3px; border-radius: 8px; border: 1px solid var(--border-color);">
-                    <button type="button" id="eval-scope-session-btn" class="btn btn-sm ${this.evalScope !== 'exercise' ? 'btn-primary' : 'btn-ghost'}" style="font-size: 0.78rem; padding: 0.25rem 0.75rem; border-radius: 6px; font-weight: 700;">
-                      📋 Toàn bộ Buổi tập
-                    </button>
-                    <button type="button" id="eval-scope-exercise-btn" class="btn btn-sm ${this.evalScope === 'exercise' ? 'btn-primary' : 'btn-ghost'}" style="font-size: 0.78rem; padding: 0.25rem 0.75rem; border-radius: 6px; font-weight: 700;">
-                      🎯 Từng Bài tập trong buổi
-                    </button>
-                  </div>
-                </div>
-
-                <div id="eval-exercise-select-wrapper" style="display: ${this.evalScope === 'exercise' ? 'flex' : 'none'}; align-items: center; gap: 0.5rem; flex: 1; min-width: 260px; justify-content: flex-end;">
-                  <label style="font-size: 0.82rem; font-weight: 700; color: var(--accent-cyan); white-space: nowrap;">Chọn bài tập:</label>
-                  <select class="form-control" id="eval-exercise-select" style="padding: 0.35rem 0.65rem; font-size: 0.85rem; max-width: 340px;">
-                    ${sessionExercises.length > 0 ? sessionExercises.map((ex, idx) => `
-                      <option value="${escapeHtml(ex.id)}" data-name="${escapeHtml(ex.name)}" data-comp="${parseCompletionRate(ex.completion_rate, 100)}" data-reps="${ex.reps}" data-target="${ex.target_reps || ex.reps}" data-muscle="${escapeHtml(ex.primary_muscle || '')}" data-substitute="${escapeHtml(ex.substitute || '')}" ${ex.id === activeExerciseId ? 'selected' : ''}>
-                        Bài ${idx + 1}: ${escapeHtml((ex.name || '').split('(')[0].trim())} (${ex.is_timed && ex.duration_sec > 0 ? `${ex.duration_sec}s` : `${ex.reps} reps`} · AI: ${formatCompletionRate(ex.completion_rate ?? 100)}%)
-                      </option>
-                    `).join("") : '<option value="" data-comp="0">Buổi này chưa có danh sách bài</option>'}
-                  </select>
-                </div>
-              </div>
-
+              <!-- Bước 1: Chọn buổi tập trong lịch sử & xem tỉ lệ AI đo -->
               <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1.25rem; margin-bottom: 1.25rem;">
                 <div class="form-group" style="margin-bottom: 0;">
-                  <label class="form-label" style="font-weight: 700;">Chọn buổi tập cần đánh giá:</label>
+                  <label class="form-label" style="font-weight: 700;">1. Chọn buổi tập trong lịch sử:</label>
                   <select class="form-control" id="eval-session-select">
                     ${hasHistory ? history.map((h, i) => {
                       const isSelected = initialSelectedSessionId ? (h.id === initialSelectedSessionId) : (i === 0);
@@ -432,7 +411,7 @@ export const ProgressView = {
                 <!-- AI Estimated Completion Rate (Cố định khách quan cho 1 buổi tập hoặc 1 bài tập được chọn) -->
                 <div class="form-group" style="margin-bottom: 0;">
                   <label class="form-label" style="display: flex; justify-content: space-between; align-items: center; font-weight: 700;">
-                    <span id="eval-comp-label">🤖 ${this.evalScope === 'exercise' ? 'Tỉ lệ hoàn thành của bài tập này:' : 'Tỉ lệ hoàn thành của buổi tập này:'}</span>
+                    <span id="eval-comp-label">🤖 ${isExerciseScope ? 'Tỉ lệ hoàn thành của bài tập này:' : 'Tỉ lệ hoàn thành của buổi tập này:'}</span>
                     <div style="display: flex; align-items: center; gap: 0.5rem;">
                       <span class="badge ${hasHistory ? 'badge-intermediate' : 'badge-outline'}" style="font-size: 0.72rem; padding: 0.2rem 0.5rem;" id="eval-comp-badge">${hasHistory ? '🔒 AI Verified' : 'Chưa có dữ liệu'}</span>
                       <strong id="eval-comp-rate-val" style="color: var(--accent-cyan); font-size: 1.15rem;">${formatCompletionRate(initialCompRate)}%</strong>
@@ -446,6 +425,32 @@ export const ProgressView = {
                   <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.4rem; display: flex; align-items: center; gap: 0.35rem;">
                     <span id="eval-comp-hint">${hasHistory ? "🔒 Đo đạc độc lập cho mục tiêu được chọn (không cộng dồn hay chia trung bình)." : "⚠️ Chưa ghi nhận dữ liệu buổi tập. Hãy hoàn thành buổi tập tại Phòng tập để AI đo đạc tỉ lệ thực tế."}</span>
                   </div>
+                </div>
+              </div>
+
+              <!-- Bước 2: Phạm vi đánh giá bên trong buổi đã chọn (chỉ hiện khi buổi có >= 2 bài) -->
+              <div id="eval-scope-container" style="display: ${hasMultipleExercises ? 'flex' : 'none'}; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1.25rem; padding: 0.65rem 0.9rem; background: var(--bg-card); border-radius: var(--radius-md); border: 1px solid var(--border-color);">
+                <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+                  <span style="font-weight: 700; font-size: 0.88rem; color: var(--text-primary);">🎯 2. Phạm vi đánh giá buổi này:</span>
+                  <div style="display: inline-flex; background: var(--bg-surface); padding: 3px; border-radius: 8px; border: 1px solid var(--border-color);">
+                    <button type="button" id="eval-scope-session-btn" class="btn btn-sm ${!isExerciseScope ? 'btn-primary' : 'btn-ghost'}" style="font-size: 0.78rem; padding: 0.25rem 0.75rem; border-radius: 6px; font-weight: 700;">
+                      📋 Cả buổi này
+                    </button>
+                    <button type="button" id="eval-scope-exercise-btn" class="btn btn-sm ${isExerciseScope ? 'btn-primary' : 'btn-ghost'}" style="font-size: 0.78rem; padding: 0.25rem 0.75rem; border-radius: 6px; font-weight: 700;">
+                      🎯 Từng bài trong buổi này (${sessionExercises.length} bài)
+                    </button>
+                  </div>
+                </div>
+
+                <div id="eval-exercise-select-wrapper" style="display: ${isExerciseScope ? 'flex' : 'none'}; align-items: center; gap: 0.5rem; flex: 1; min-width: 260px; justify-content: flex-end;">
+                  <label style="font-size: 0.82rem; font-weight: 700; color: var(--accent-cyan); white-space: nowrap;">Chọn bài tập:</label>
+                  <select class="form-control" id="eval-exercise-select" style="padding: 0.35rem 0.65rem; font-size: 0.85rem; max-width: 340px;">
+                    ${sessionExercises.length > 0 ? sessionExercises.map((ex, idx) => `
+                      <option value="${escapeHtml(ex.id)}" data-name="${escapeHtml(ex.name)}" data-comp="${parseCompletionRate(ex.completion_rate, 100)}" data-reps="${ex.reps}" data-target="${ex.target_reps || ex.reps}" data-muscle="${escapeHtml(ex.primary_muscle || '')}" data-substitute="${escapeHtml(ex.substitute || '')}" ${ex.id === activeExerciseId ? 'selected' : ''}>
+                        Bài ${idx + 1}: ${escapeHtml((ex.name || '').split('(')[0].trim())} (${ex.is_timed && ex.duration_sec > 0 ? `${ex.duration_sec}s` : `${ex.reps} reps`} · AI: ${formatCompletionRate(ex.completion_rate ?? 100)}%)
+                      </option>
+                    `).join("") : '<option value="" data-comp="0">Buổi này chưa có danh sách bài</option>'}
+                  </select>
                 </div>
               </div>
 
@@ -865,10 +870,30 @@ export const ProgressView = {
     });
 
     const sessionSelect = document.getElementById("eval-session-select");
+    const scopeContainer = document.getElementById("eval-scope-container");
     const scopeSessionBtn = document.getElementById("eval-scope-session-btn");
     const scopeExerciseBtn = document.getElementById("eval-scope-exercise-btn");
     const exSelectWrapper = document.getElementById("eval-exercise-select-wrapper");
     const exSelect = document.getElementById("eval-exercise-select");
+
+    const syncScopeVisibilityForSelectedSession = () => {
+      const selectedId = sessionSelect?.value;
+      const selectedSession = history.find((h) => h.id === selectedId);
+      const exCount = selectedSession?.exercises?.length || 0;
+      const hasMulti = exCount > 1;
+      if (scopeContainer) {
+        scopeContainer.style.display = hasMulti ? "flex" : "none";
+      }
+      if (scopeExerciseBtn) {
+        scopeExerciseBtn.textContent = `🎯 Từng bài trong buổi này (${exCount} bài)`;
+      }
+      if (!hasMulti && this.evalScope === "exercise") {
+        this.evalScope = "session";
+        if (scopeSessionBtn) scopeSessionBtn.className = "btn btn-sm btn-primary";
+        if (scopeExerciseBtn) scopeExerciseBtn.className = "btn btn-sm btn-ghost";
+        if (exSelectWrapper) exSelectWrapper.style.display = "none";
+      }
+    };
 
     const refreshExerciseSelectOptions = () => {
       const selectedId = sessionSelect?.value;
@@ -1041,6 +1066,7 @@ export const ProgressView = {
     sessionSelect?.addEventListener("change", () => {
       const selectedId = sessionSelect.value;
       this.selectedSessionId = selectedId;
+      syncScopeVisibilityForSelectedSession();
       if (this.evalScope === "exercise") {
         refreshExerciseSelectOptions();
       }
@@ -1049,6 +1075,7 @@ export const ProgressView = {
 
     // Sync form controls and recommendation box with current session/exercise selection on load
     if (history.length > 0) {
+      syncScopeVisibilityForSelectedSession();
       updateEvaluationViewForCurrentScope();
     }
 

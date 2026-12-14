@@ -7,7 +7,7 @@ import { API } from "../api.js?v=3.0.2";
 import { Toast } from "../components/toast.js?v=3.0.1";
 import { createVoiceCoach } from "/assets/webcam/voice_coach.mjs?v=voice-feedback-3";
 import { createCameraPositionMonitor, POSITION_MESSAGES } from "../camera_position.mjs?v=3.0.1";
-import { createVoiceCommands, VOICE_COMMAND_GUIDE } from "../voice_commands.mjs?v=3.0.4";
+import { createVoiceCommands } from "../voice_commands.mjs?v=3.0.4";
 import { createVideoExerciseSync, createShallowRepTracker, formatVideoTime } from "../video_exercise_sync.mjs?v=3.0.4";
 
 function escapeHtml(value) {
@@ -17,6 +17,23 @@ function escapeHtml(value) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function trimCoachReply(raw, maxLen = 220) {
+  const clean = String(raw || "")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/[*_`#>]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean || clean.length <= maxLen) return clean;
+  const slice = clean.slice(0, maxLen);
+  const sentenceMatch = slice.match(/^([\s\S]*[.!?])(?:\s|$)/);
+  if (sentenceMatch && sentenceMatch[1].length >= Math.floor(maxLen * 0.55)) {
+    return sentenceMatch[1].trim();
+  }
+  const wordEnd = slice.lastIndexOf(" ");
+  const safeSlice = wordEnd >= Math.floor(maxLen * 0.5) ? slice.slice(0, wordEnd) : slice;
+  return `${safeSlice.trim()}…`;
 }
 
 // Helper: Calculate joint angle in degrees from three 2D/3D points [0, 180]
@@ -766,14 +783,21 @@ export const WorkoutView = {
           </div>
         </div>
         <div class="hud-voice-bar" id="hud-voice-bar">
-          <button type="button" class="btn btn-sm hud-voice-quick-btn" id="btn-hud-voice-quick" aria-pressed="false">🎙️ Bật Khẩu lệnh 1-1</button>
-          <div class="hud-voice-live-area">
-            <span class="hud-voice-dot" id="hud-voice-dot" aria-hidden="true"></span>
-            <span class="hud-voice-live-text" id="hud-voice-live-text" role="status" aria-live="polite">
-              Bấm để điều khiển rảnh tay &amp; hỏi đáp 1-1 (VD: “Bắt đầu”, “Vào hiệp ngay”, “Nghỉ hiệp”, “Được mấy rep rồi?”)
-            </span>
+          <div class="hud-voice-bar-top">
+            <div class="hud-voice-bar-left">
+              <button type="button" class="btn btn-sm hud-voice-quick-btn" id="btn-hud-voice-quick" aria-pressed="false">🎙️ Bật Khẩu lệnh 1-1</button>
+              <div class="hud-voice-status-chip">
+                <span class="hud-voice-dot" id="hud-voice-dot" aria-hidden="true"></span>
+                <span class="hud-voice-status-label" id="hud-voice-bar-status">Đang tắt · Bấm để nói rảnh tay</span>
+              </div>
+            </div>
+            <div class="hud-voice-bar-actions">
+              <button type="button" class="btn btn-outline btn-xs hud-voice-clear-btn" id="btn-hud-voice-clear" hidden>✕ Xóa</button>
+            </div>
           </div>
-          <button type="button" class="btn btn-outline btn-xs" id="btn-hud-voice-guide-jump">📖 Khẩu lệnh</button>
+          <div class="hud-voice-live-area" id="hud-voice-live-text" role="status" aria-live="polite">
+            <span class="hud-voice-hint-line">VD: “Bắt đầu”, “Vào hiệp ngay”, “Nghỉ hiệp”, hoặc hỏi “Được mấy rep rồi?”</span>
+          </div>
         </div>
         <div class="hud-viewport-grid">
           <div class="hud-main-column" style="display: flex; flex-direction: column; width: 100%;">
@@ -937,40 +961,45 @@ export const WorkoutView = {
         </div>
       </div>
       <div class="hud-actions-card">
+        <div class="hud-card-section-title">⚡ Điều khiển buổi tập</div>
         <button class="btn btn-emerald" id="btn-sidebar-finish-set" style="font-weight: 800; padding: 0.85rem 1rem; box-shadow: 0 0 16px rgba(74, 222, 128, 0.3);">✅ Hoàn thành hiệp</button>
         <button class="btn btn-outline" id="btn-sidebar-trigger-rest" style="font-weight: 700;">⏱️ Bật đồng hồ nghỉ (${this.restDurationSec}s)</button>
         <button class="btn ${this.isWorkingOut ? "btn-outline" : "btn-emerald"}" id="btn-toggle-workout" style="font-weight: 700;">
           ${this.isWorkingOut ? "⏸️ Tạm dừng tập" : this.sessionStartTime ? "▶️ Tiếp tục tập" : "▶️ Bắt đầu tập"}
         </button>
+        <div class="hud-card-divider"></div>
+        <div class="hud-card-section-title">📹 Camera &amp; Video</div>
         <div class="hud-actions-row">
           <button class="btn btn-outline" style="flex: 1; font-weight: 700;" id="btn-toggle-camera">📷 Bật Camera</button>
           <button class="btn btn-outline" style="flex: 1; font-weight: 700;" id="btn-sidebar-upload-video">📁 Tải Video</button>
         </div>
-        <div class="form-group">
+        <div class="hud-camera-select-group">
           <label for="hud-camera-device">Nguồn camera</label>
-          <select id="hud-camera-device"><option value="">Tự động (ưu tiên webcam tích hợp)</option></select>
+          <select id="hud-camera-device" class="hud-camera-select"><option value="">Tự động (ưu tiên webcam tích hợp)</option></select>
         </div>
-        <button type="button" class="voice-coach-toggle" id="btn-toggle-voice" aria-pressed="false">
-          <span style="font-weight: 600;"><span id="voice-toggle-icon" aria-hidden="true">🔇</span> HLV Giọng nói Tiếng Việt</span>
-          <span class="badge" id="voice-status-tag">TẮT</span>
-        </button>
-        <small id="voice-playback-status" role="status"></small>
-        <button type="button" class="voice-coach-toggle" id="btn-toggle-voice-commands" aria-pressed="false" aria-describedby="voice-commands-status">
-          <span>🎙️ Khẩu lệnh</span>
-          <span class="badge" id="voice-commands-tag">TẮT</span>
-        </button>
-        <small id="voice-commands-status" role="status"></small>
-        <small id="voice-commands-feedback" aria-live="polite"></small>
-        <details class="voice-commands-guide" id="voice-commands-guide">
-          <summary>📖 Danh sách khẩu lệnh &amp; hỏi đáp 1-1</summary>
-          <div class="voice-guide-list">
-            ${(typeof VOICE_COMMAND_GUIDE !== "undefined" ? VOICE_COMMAND_GUIDE : [])
-              .map((g) => `<div class="voice-guide-row"><strong>${escapeHtml(g.group)}:</strong> <span>${escapeHtml(g.phrases)}</span></div>`)
-              .join("")}
-          </div>
-        </details>
-        <button class="btn btn-primary" id="btn-finish-workout" style="margin-top: 0.5rem; font-weight: 700;">🏁 Hoàn thành buổi tập</button>
-        <button class="btn btn-outline" id="btn-abandon-workout" style="margin-top: 0.5rem;">Bỏ dở buổi tập</button>
+        <div class="hud-card-divider"></div>
+        <div class="hud-session-end-row">
+          <button class="btn btn-primary" id="btn-finish-workout" style="font-weight: 700;">🏁 Hoàn thành buổi tập</button>
+          <button class="btn btn-outline" id="btn-abandon-workout">Bỏ dở buổi tập</button>
+        </div>
+      </div>
+      <div class="hud-voice-card">
+        <div class="hud-card-section-title">🎧 Âm thanh &amp; Khẩu lệnh</div>
+        <div class="hud-voice-control-block">
+          <button type="button" class="voice-coach-toggle" id="btn-toggle-voice" aria-pressed="false">
+            <span style="font-weight: 600;"><span id="voice-toggle-icon" aria-hidden="true">🔇</span> HLV Giọng nói Tiếng Việt</span>
+            <span class="badge" id="voice-status-tag">TẮT</span>
+          </button>
+          <small id="voice-playback-status" class="hud-voice-substatus" role="status"></small>
+        </div>
+        <div class="hud-voice-control-block">
+          <button type="button" class="voice-coach-toggle" id="btn-toggle-voice-commands" aria-pressed="false" aria-describedby="voice-commands-status">
+            <span>🎙️ Khẩu lệnh</span>
+            <span class="badge" id="voice-commands-tag">TẮT</span>
+          </button>
+          <small id="voice-commands-status" class="hud-voice-substatus" role="status"></small>
+          <small id="voice-commands-feedback" class="hud-voice-feedback-box" aria-live="polite"></small>
+        </div>
       </div>
     `;
 
@@ -1046,12 +1075,10 @@ export const WorkoutView = {
     container.querySelector("#btn-toggle-voice-commands")?.addEventListener("click", handleVoiceCommandToggle);
     container.querySelector("#btn-hud-voice-quick")?.addEventListener("click", handleVoiceCommandToggle);
     container.querySelector("#btn-rest-voice-toggle")?.addEventListener("click", handleVoiceCommandToggle);
-    container.querySelector("#btn-hud-voice-guide-jump")?.addEventListener("click", () => {
-      const guide = document.getElementById("voice-commands-guide");
-      if (guide) {
-        guide.open = true;
-        guide.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
-      }
+    container.querySelector("#btn-hud-voice-clear")?.addEventListener("click", () => {
+      this.voiceLastTranscript = "";
+      this.voiceCommandFeedback = "";
+      this.updateVoiceCommandUI();
     });
 
     // Finish Workout
@@ -4572,12 +4599,7 @@ export const WorkoutView = {
       const contextMsg = `[Đang tập HUD: ${this.exerciseName}, hiệp ${this.currentSet}/${this.totalSets}, ${this.repCount}/${this.targetReps} reps${this.isResting ? `, đang nghỉ còn ${this.restRemainingSec}s` : ""}] ${text}`;
       const res = await API.capybara.chat(contextMsg);
       const raw = String(res?.reply || res?.message || "").trim();
-      const concise = raw
-        .replace(/```[\s\S]*?```/g, " ")
-        .replace(/[*_`#>]+/g, "")
-        .replace(/\s+/g, " ")
-        .trim()
-        .slice(0, 240);
+      const concise = trimCoachReply(raw, 220);
       const reply = concise || "Mình đã ghi nhận câu hỏi, hãy giữ đúng tư thế và nhịp thở đều nhé!";
       this.voiceCommandFeedback = reply;
       this.updateVoiceCommandUI();
@@ -4631,18 +4653,46 @@ export const WorkoutView = {
       restBtn.classList.toggle("is-active", enabled);
       restBtn.textContent = enabled ? "🎙️ Đang nghe (Tắt)" : "🎙️ Bật Khẩu lệnh";
     }
+    const barStatus = document.getElementById("hud-voice-bar-status");
+    if (barStatus) {
+      barStatus.textContent = !supported
+        ? "Trình duyệt chưa hỗ trợ"
+        : enabled
+          ? (statusText || "Đang nghe khẩu lệnh tiếng Việt…")
+          : "Đang tắt · Bấm để nói rảnh tay";
+    }
+    const clearBtn = document.getElementById("btn-hud-voice-clear");
+    if (clearBtn) {
+      clearBtn.hidden = !(this.voiceLastTranscript || this.voiceCommandFeedback);
+    }
     const liveText = document.getElementById("hud-voice-live-text");
     if (liveText) {
+      const setLiveDisplay = (html, plain) => {
+        if ("innerHTML" in liveText) liveText.innerHTML = html;
+        else liveText.textContent = plain;
+      };
       if (!supported) {
-        liveText.textContent = "Trình duyệt hiện tại chưa hỗ trợ Web Speech. Hãy dùng Chrome/Edge hoặc nút bấm.";
+        const msg = "Trình duyệt hiện tại chưa hỗ trợ Web Speech. Hãy dùng Chrome/Edge hoặc nút bấm.";
+        setLiveDisplay(`<span class="hud-voice-hint-line">${escapeHtml(msg)}</span>`, msg);
       } else if (this.voiceLastTranscript || this.voiceCommandFeedback) {
-        const heard = this.voiceLastTranscript ? `🗣️ Bạn nói: “${this.voiceLastTranscript}”` : "";
-        const reply = this.voiceCommandFeedback ? `🤖 ${this.voiceCommandFeedback}` : statusText;
-        liveText.textContent = [heard, reply].filter(Boolean).join(" · ");
-      } else if (enabled) {
-        liveText.textContent = statusText || "Đang nghe khẩu lệnh tiếng Việt…";
+        const rowsHtml = [];
+        const plainParts = [];
+        if (this.voiceLastTranscript) {
+          rowsHtml.push(
+            `<div class="hud-voice-heard-row"><span class="hud-voice-tag hud-voice-tag-user">🗣️ Bạn nói</span><span class="hud-voice-heard-text">“${escapeHtml(this.voiceLastTranscript)}”</span></div>`
+          );
+          plainParts.push(`🗣️ Bạn nói: “${this.voiceLastTranscript}”`);
+        }
+        if (this.voiceCommandFeedback) {
+          rowsHtml.push(
+            `<div class="hud-voice-reply-row"><span class="hud-voice-tag hud-voice-tag-ai">🤖 HLV</span><span class="hud-voice-reply-text">${escapeHtml(this.voiceCommandFeedback)}</span></div>`
+          );
+          plainParts.push(`🤖 ${this.voiceCommandFeedback}`);
+        }
+        setLiveDisplay(rowsHtml.join(""), plainParts.join(" · "));
       } else {
-        liveText.textContent = "Bấm để điều khiển rảnh tay & hỏi đáp 1-1 (VD: “Bắt đầu”, “Vào hiệp ngay”, “Nghỉ hiệp”, “Được mấy rep rồi?”)";
+        const hint = "VD: “Bắt đầu”, “Vào hiệp ngay”, “Nghỉ hiệp”, hoặc hỏi “Được mấy rep rồi?”";
+        setLiveDisplay(`<span class="hud-voice-hint-line">${escapeHtml(hint)}</span>`, hint);
       }
     }
   },

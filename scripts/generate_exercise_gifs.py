@@ -1032,13 +1032,16 @@ def _pose_front_upper(
     left_sh, right_sh = (chest[0] - 30, chest[1] - 12), (chest[0] + 30, chest[1] - 12)
 
     if variant == "w_raise":
-        # Upper arms go from down (+80/-) out to ~22 deg; forearms vertical (-90 deg) forming a clear "W"
-        r_u = lerp(65, 18, p)
+        # Upper arms lift symmetrically from relaxed sides (+74 deg) to W-shape (+34 deg);
+        # forearms mirror via (180 - r_f) so both arms swing outward and up into a crisp "W".
+        r_u = lerp(74, 34, p)
         l_u = 180 - r_u
         r_el = fk(right_sh, 54, r_u)
         l_el = fk(left_sh, 54, l_u)
-        r_wr = fk(r_el, 50, lerp(70, -76, p))
-        l_wr = fk(l_el, 50, lerp(110, -104, p))
+        r_f = lerp(64, -64, p)
+        l_f = 180 - r_f
+        r_wr = fk(r_el, 50, r_f)
+        l_wr = fk(l_el, 50, l_f)
         props = None
         label = "Ép bả vai tạo chữ W" if p > 0.6 else ("Nâng tay chữ W" if i < N_FRAMES // 2 else "Hạ tay kiểm soát")
     elif variant == "band_pull_apart":

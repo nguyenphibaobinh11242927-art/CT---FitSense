@@ -453,6 +453,38 @@ test("Voice transcript falls back to 1-1 AI coach for natural questions, toggles
   assert.ok(oscCreated >= 2);
 });
 
+test("HUD voice bar renders separated heard/reply blocks cleanly and never chops coach replies mid-word", async () => {
+  const nodes = new Map([
+    ["hud-voice-bar-status", {textContent: ""}],
+    ["btn-hud-voice-clear", {hidden: true}],
+    ["hud-voice-live-text", {innerHTML: "", textContent: ""}],
+    ["voice-commands-feedback", {textContent: ""}],
+  ]);
+  const source = readFileSync(new URL("../frontend/js/views/workout.js", import.meta.url), "utf8")
+    .replace(/import\.meta\.url/g, '"http://localhost/js/views/workout.js"')
+    .replace(/^import .*;\r?$/gm, "").replace("export const WorkoutView", "const WorkoutView");
+  const longText = "Squat thể dục: Đứng hai chân rộng bằng vai. Đẩy hông ra sau, gập gối trong biên độ thoải mái. Tránh lỗi: Đầu gối chụm vào trong hoặc gót chân nhấc khỏi sàn. Lưu ý an toàn: Dừng tập nếu đau, chóng mặt hoặc mất kiểm soát chuyển động. Chọn mức tạ nhẹ hơn.";
+  const view = runInNewContext(source + "\nWorkoutView", {
+    API: {session: {}, capybara: {chat: async () => ({reply: longText})}},
+    Toast: {success() {}, error() {}, info() {}},
+    setTimeout,
+    clearTimeout,
+    document: {getElementById: id => nodes.get(id) || null},
+    window: {speechSynthesis: {getVoices: () => [], cancel() {}, speak() {}}},
+    SpeechSynthesisUtterance: class {},
+  });
+  view.voiceCommands = {supported: true, enabled: true};
+  view.voiceLastTranscript = "bài tiếp theo";
+  const reply = await view.askHudVoiceCoach("Hỏi kỹ thuật squat");
+  assert.ok(reply.length <= 220);
+  assert.match(reply, /[.!?…]$/);
+  assert.ok(!reply.endsWith("Chọn mức"));
+  assert.equal(nodes.get("btn-hud-voice-clear").hidden, false);
+  const liveHtml = nodes.get("hud-voice-live-text").innerHTML;
+  assert.match(liveHtml, /hud-voice-heard-row/);
+  assert.match(liveHtml, /hud-voice-reply-row/);
+});
+
 test("SPA caps rep count at targetReps, prevents rep 6, and completes set on resume after pause", async () => {
   const sendCalls = [];
   const restCalls = [];

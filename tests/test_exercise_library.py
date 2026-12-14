@@ -141,5 +141,58 @@ class TestExerciseLibrary(unittest.TestCase):
                 vals = [s[seg] for s in samples]
                 self.assertLess(max(vals) - min(vals), 1.0, f"{ex_id} {seg} drifted: {vals}")
 
+    def test_standing_w_raise_gif_is_symmetric_and_forms_w(self):
+        import math
+        import sys
+        from PIL import Image, ImageDraw
+
+        scripts_dir = str(CATALOG_PATH.parents[1] / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import generate_exercise_gifs as gen
+
+        gif_path = CATALOG_PATH.parents[1] / "assets" / "exercises" / "standing_w_raise.gif"
+        with Image.open(gif_path) as im:
+            self.assertEqual(im.n_frames, gen.N_FRAMES)
+
+        orig_draw_front = gen.draw_front_figure
+        frames = []
+        try:
+            def capture_front(draw, **kw):
+                frames.append(kw)
+
+            gen.draw_front_figure = capture_front
+            img = Image.new("RGB", (gen.W2, gen.H2))
+            dr = ImageDraw.Draw(img)
+            for frame_idx in range(gen.N_FRAMES):
+                gen.POSE_DISPATCH["standing_w_raise"](dr, frame_idx, set())
+        finally:
+            gen.draw_front_figure = orig_draw_front
+
+        self.assertEqual(len(frames), gen.N_FRAMES)
+        uarm_lens = []
+        farm_lens = []
+        for idx, kw in enumerate(frames):
+            le, re = kw["left_elbow"], kw["right_elbow"]
+            lw, rw = kw["left_wrist"], kw["right_wrist"]
+            ls, rs = kw["left_shoulder"], kw["right_shoulder"]
+            self.assertLess(abs((le[0] + re[0]) - gen.W2), 0.5, f"frame {idx} elbow X asymmetric")
+            self.assertLess(abs(le[1] - re[1]), 0.5, f"frame {idx} elbow Y asymmetric")
+            self.assertLess(abs((lw[0] + rw[0]) - gen.W2), 0.5, f"frame {idx} wrist X asymmetric")
+            self.assertLess(abs(lw[1] - rw[1]), 0.5, f"frame {idx} wrist Y asymmetric")
+            self.assertLess(lw[0], ls[0], f"frame {idx} left wrist crossed shoulder")
+            self.assertGreater(rw[0], rs[0], f"frame {idx} right wrist crossed shoulder")
+            uarm_lens.append(math.hypot(re[0] - rs[0], re[1] - rs[1]))
+            farm_lens.append(math.hypot(rw[0] - re[0], rw[1] - re[1]))
+
+        self.assertLess(max(uarm_lens) - min(uarm_lens), 1.0)
+        self.assertLess(max(farm_lens) - min(farm_lens), 1.0)
+
+        peak = frames[gen.N_FRAMES // 2]
+        self.assertGreater(peak["right_elbow"][1], peak["right_shoulder"][1] + 20)
+        self.assertGreater(peak["right_elbow"][0], peak["right_shoulder"][0] + 35)
+        self.assertLess(peak["right_wrist"][1], peak["right_elbow"][1] - 35)
+        self.assertGreater(peak["right_wrist"][0], peak["right_elbow"][0] + 10)
+
 
 if __name__ == '__main__': unittest.main()

@@ -39,7 +39,7 @@ from src.adaptive_weekly_plan import (
     restructure_schedule_for_new_week,
     start_actual_workout,
 )
-from src.exercise_library import EQUIPMENT, MUSCLES, compatible_replacements, resolve_exercise
+from src.exercise_library import EQUIPMENT, MUSCLES, TIMED_EXERCISE_IDS, compatible_replacements, resolve_exercise
 from src.planner_view import parse_uploaded_plan
 from src.workout_planner import WorkoutPlanError
 
@@ -158,7 +158,7 @@ DEFAULT_WEEKLY_SCHEDULE = [
                 "reps": "12",
                 "rest_sec": 60,
                 "primary_muscle": "Lưng / xô, Vai",
-                "secondary_muscle": "Tay trước",
+                "secondary_muscle": "Tay sau",
                 "equipment": "Bodyweight",
                 "difficulty": "Beginner",
                 "substitute": "Superman giữ tĩnh",
@@ -337,6 +337,18 @@ def get_user_schedule(email: str, *, today: date | None = None) -> list[dict[str
                 raise HTTPException(500, "Không thể đọc lịch tuần đã lưu.") from exc
 
             if exact_plan is not None:
+                if any(
+                    not d.get("is_rest")
+                    and not d.get("is_completed")
+                    and d.get("workout_status") not in {"completed", "in_progress"}
+                    and len([e.get("id") for e in d.get("exercises", []) if e.get("id")])
+                    != len({e.get("id") for e in d.get("exercises", []) if e.get("id")})
+                    for d in exact_plan
+                ):
+                    if _repair_auto_duplicate_exercises(
+                        exact_plan, _safe_load_profile(email) or {}, get_catalog()
+                    ):
+                        _sync_action_plan(email, exact_plan, today=ref_today)
                 USER_SCHEDULES[email] = exact_plan
                 stored_week = action_storage.read_latest_week_number(email, ref_today)
                 if stored_week is not None:
@@ -837,7 +849,7 @@ def check_day_recovery(day: str, request: Request):
     }
 
 
-_TIMED_EXERCISE_IDS = {"plank", "side_plank", "wall_sit", "superman", "superman_hold", "hollow_body_hold"}
+_TIMED_EXERCISE_IDS = set(TIMED_EXERCISE_IDS) | {"wall_sit", "superman_hold", "hollow_body_hold"}
 
 
 def _is_timed_exercise_id(ex_id: str | None) -> bool:
@@ -849,34 +861,99 @@ def _is_timed_reps_value(reps_val: Any) -> bool:
     return bool(re.search(r"^\d+\s*(s|sec|giây)\b", str(reps_val or "").strip(), re.I))
 
 
-def _find_unique_safe_catalog_fallback(
-    cat_ex: dict | None,
-    ex: dict,
-    catalog: list[dict],
-    used_ids: set[str],
-    available: set[str] | None,
-    limits: set[str],
-) -> dict | None:
-    """Find a unique non-conflicting catalog exercise when direct muscle matches are all taken."""
-    target_cat = (cat_ex or {}).get("category")
-    target_muscles = set((cat_ex or {}).get("primary_muscles", []) + (cat_ex or {}).get("secondary_muscles", []))
-    candidates: list[tuple[int, int, str, dict]] = []
-    for item in catalog:
-        item_id = item.get("id")
-        if not item_id or item_id in used_ids:
+def _apply_replacement_fields(old_ex: dict, rep: dict, substitute_note: str) -> dict[str, Any]:
+    new_ex = deepcopy(old_ex)
+    rep_id = rep.get("id")
+    rep_name = rep.get("name") or rep.get("name_vi") or rep_id
+    new_ex["id"] = rep_id
+    new_ex["name"] = f"{rep_name} ({rep['name_en']})" if rep.get("name_en") else rep_name
+    if rep.get("primary_muscles"):
+        pm = rep["primary_muscles"]
+        new_ex["primary_muscle"] = (
+            ", ".join(MUSCLES.get(m, m) for m in pm) if isinstance(pm, list) else MUSCLES.get(pm, pm)
+        )
+    if rep.get("secondary_muscles"):
+        sm = rep["secondary_muscles"]
+        new_ex["secondary_muscle"] = (
+            ", ".join(MUSCLES.get(m, m) for m in sm) if isinstance(sm, list) else MUSCLES.get(sm, sm)
+        )
+    eq = rep.get("equipment")
+    if eq:
+        new_ex["equipment"] = (
+            ", ".join(EQUIPMENT.get(e, e) for e in eq) if isinstance(eq, list) else EQUIPMENT.get(eq, eq)
+        )
+    else:
+        new_ex["equipment"] = "Bodyweight"
+    new_ex["difficulty"] = rep.get("difficulty", old_ex.get("difficulty", "Beginner"))
+    was_timed = _is_timed_reps_value(old_ex.get("reps"))
+    is_now_timed = _is_timed_exercise_id(rep_id)
+    if was_timed and not is_now_timed:
+        new_ex["reps"] = "12"
+        new_ex.pop("hold_seconds", None)
+    elif not was_timed and is_now_timed:
+        new_ex["reps"] = "30s"
+    new_ex["substitute"] = substitute_note
+    return new_ex
+
+
+def _repair_auto_duplicate_exercises(
+    schedule: list[dict[str, Any]],
+    profile_data: dict[str, Any],
+    catalog: list[dict[str, Any]],
+) -> bool:
+    """Repair same-day duplicate exercises created by automatic profile/weekly replacements."""
+    available, limits = extract_supported_profile_filters(profile_data)
+    repaired = False
+    for day in schedule:
+        if (
+            day.get("is_rest")
+            or not day.get("exercises")
+            or day.get("is_completed")
+            or day.get("workout_status") in {"completed", "in_progress"}
+        ):
             continue
-        if set(item.get("avoid_if", [])) & limits:
-            continue
-        if available is not None and not set(item.get("equipment", [])).issubset(available):
-            continue
-        item_muscles = set(item.get("primary_muscles", []) + item.get("secondary_muscles", []))
-        cat_match = 1 if (target_cat and item.get("category") == target_cat) else 0
-        muscle_overlap = len(item_muscles & target_muscles)
-        candidates.append((-(cat_match * 4 + muscle_overlap), len(item.get("equipment", [])), item.get("name", item_id), item))
-    if not candidates:
-        return None
-    candidates.sort(key=lambda row: row[:3])
-    return candidates[0][3]
+        exercises = day.get("exercises", [])
+        day_used_ids = {
+            str(e.get("id") or "").strip().lower()
+            for e in exercises
+            if e.get("id")
+        }
+        seen_ids: set[str] = set()
+        fixed_exercises: list[dict[str, Any]] = []
+        for ex in exercises:
+            eid = str(ex.get("id") or "").strip().lower()
+            sub = str(ex.get("substitute") or "")
+            is_auto_sub = sub.startswith("Thay thế cho ") or sub.startswith("Thay ")
+            if eid and eid in seen_ids and is_auto_sub:
+                orig_name = ""
+                if sub.startswith("Thay thế cho "):
+                    orig_name = sub[len("Thay thế cho "):].split(" do ", 1)[0].strip()
+                source_ex = (
+                    (resolve_exercise(orig_name, catalog) if orig_name else None)
+                    or resolve_exercise(eid, catalog)
+                    or ex
+                )
+                reps = compatible_replacements(
+                    source_ex,
+                    catalog,
+                    available_equipment=available,
+                    limitations=limits,
+                    exclude_ids=day_used_ids,
+                    day_focus=day.get("focus", ""),
+                )
+                if reps:
+                    rep = reps[0]
+                    rep_key = str(rep["id"]).strip().lower()
+                    day_used_ids.add(rep_key)
+                    seen_ids.add(rep_key)
+                    fixed_exercises.append(_apply_replacement_fields(ex, rep, sub))
+                repaired = True
+            else:
+                if eid:
+                    seen_ids.add(eid)
+                fixed_exercises.append(ex)
+        day["exercises"] = fixed_exercises
+    return repaired
 
 
 @action_storage.synchronized_plan
@@ -899,37 +976,23 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
         ):
             continue
         day_exercises = day.get("exercises", [])
+        inspected: list[tuple[dict[str, Any], dict[str, Any] | None, set[str], set[str]]] = []
         used_ids: set[str] = set()
-        resolved_entries: list[tuple[dict, dict | None, set[str], set[str]]] = []
         for ex in day_exercises:
             cat_ex = resolve_exercise(ex.get("id") or ex.get("name", ""), catalog)
             avoid_tags = set(cat_ex.get("avoid_if", [])) if cat_ex else set()
             req_equip = set(cat_ex.get("equipment", [])) if cat_ex else set()
             injury_conflicts = avoid_tags & limits
             missing_equip = (req_equip - available) if (available is not None and cat_ex) else set()
+            inspected.append((ex, cat_ex, injury_conflicts, missing_equip))
             if not injury_conflicts and not missing_equip:
-                kept_id = (cat_ex or {}).get("id") or ex.get("id")
-                if kept_id:
-                    used_ids.add(kept_id)
-            resolved_entries.append((ex, cat_ex, injury_conflicts, missing_equip))
+                eid = str((cat_ex or ex).get("id") or "").strip().lower()
+                if eid:
+                    used_ids.add(eid)
 
-        new_exercises = []
-        for idx, (ex, cat_ex, injury_conflicts, missing_equip) in enumerate(resolved_entries):
+        new_exercises: list[dict[str, Any]] = []
+        for idx, (ex, cat_ex, injury_conflicts, missing_equip) in enumerate(inspected):
             if injury_conflicts or missing_equip:
-                reps = compatible_replacements(
-                    cat_ex or ex, catalog, available_equipment=available, limitations=limits
-                )
-                unique_reps = [r for r in reps if r.get("id") not in used_ids]
-                rep = unique_reps[0] if unique_reps else None
-                if rep is None:
-                    rep = _find_unique_safe_catalog_fallback(cat_ex, ex, catalog, used_ids, available, limits)
-                if rep is None and available is not None and injury_conflicts:
-                    injury_only = [
-                        r for r in compatible_replacements(cat_ex or ex, catalog, limitations=limits)
-                        if r.get("id") not in used_ids
-                    ]
-                    rep = injury_only[0] if injury_only else None
-
                 old_name = ex.get("name", ex.get("id"))
                 reasons: list[str] = []
                 if "knee" in injury_conflicts:
@@ -943,49 +1006,47 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
                     reasons.append(f"thiếu dụng cụ ({equip_labels})")
                 reason_text = " và ".join(reasons)
 
-                if rep:
-                    rep_id = rep.get("id")
-                    if rep_id:
-                        used_ids.add(rep_id)
-                    rep_name = rep.get("name") or rep.get("name_vi") or rep_id
-                    new_ex = deepcopy(ex)
-                    new_ex["id"] = rep_id
-                    new_ex["name"] = f"{rep_name} ({rep['name_en']})" if rep.get("name_en") else rep_name
-                    if rep.get("difficulty"):
-                        new_ex["difficulty"] = rep["difficulty"]
-                    was_timed = _is_timed_reps_value(ex.get("reps"))
-                    is_now_timed = _is_timed_exercise_id(rep_id)
-                    if was_timed and not is_now_timed:
-                        new_ex["reps"] = "12"
-                        new_ex.pop("hold_seconds", None)
-                    elif not was_timed and is_now_timed:
-                        new_ex["reps"] = "30s"
-                    if rep.get("primary_muscles"):
-                        pm = rep["primary_muscles"]
-                        new_ex["primary_muscle"] = (
-                            ", ".join(MUSCLES.get(m, m) for m in pm) if isinstance(pm, list) else MUSCLES.get(pm, pm)
-                        )
-                    if rep.get("secondary_muscles"):
-                        sm = rep["secondary_muscles"]
-                        new_ex["secondary_muscle"] = (
-                            ", ".join(MUSCLES.get(m, m) for m in sm) if isinstance(sm, list) else MUSCLES.get(sm, sm)
-                        )
-                    eq = rep.get("equipment")
-                    if eq:
-                        new_ex["equipment"] = (
-                            ", ".join(EQUIPMENT.get(e, e) for e in eq) if isinstance(eq, list) else EQUIPMENT.get(eq, eq)
-                        )
-                    else:
-                        new_ex["equipment"] = "Bodyweight"
-                    new_ex["substitute"] = f"Thay thế cho {old_name} do {reason_text}"
+                day_focus = day.get("focus", "")
+                reps = compatible_replacements(
+                    cat_ex or ex,
+                    catalog,
+                    available_equipment=available,
+                    limitations=limits,
+                    exclude_ids=used_ids,
+                    day_focus=day_focus,
+                )
+                if not reps and available and injury_conflicts:
+                    reps = compatible_replacements(
+                        cat_ex or ex,
+                        catalog,
+                        limitations=limits,
+                        exclude_ids=used_ids,
+                        day_focus=day_focus,
+                    )
+                if reps:
+                    rep = reps[0]
+                    rep_id_key = str(rep.get("id") or "").strip().lower()
+                    if rep_id_key:
+                        used_ids.add(rep_id_key)
+                    rep_name = rep.get("name") or rep.get("name_vi") or rep.get("id")
+                    new_ex = _apply_replacement_fields(
+                        ex, rep, f"Thay thế cho {old_name} do {reason_text}"
+                    )
                     new_exercises.append(new_ex)
                     changes.append(f"{day['day']}: '{old_name}' ➔ '{rep_name}' ({reason_text})")
-                elif new_exercises or any(
-                    not (inc or miss) for _, _, inc, miss in resolved_entries[idx + 1 :]
-                ):
-                    changes.append(f"{day['day']}: Bỏ '{old_name}' ({reason_text}) để tránh trùng bài")
                 else:
-                    new_exercises.append(ex)
+                    remaining_kept = any(
+                        not rem_inj and not rem_eq
+                        for _, _, rem_inj, rem_eq in inspected[idx + 1 :]
+                    )
+                    if new_exercises or remaining_kept:
+                        changes.append(f"{day['day']}: Bỏ '{old_name}' ({reason_text}, đã đủ bài thay thế)")
+                    elif injury_conflicts:
+                        day["is_rest"] = True
+                        day["ai_reason"] = f"Chuyển sang ngày nghỉ vì hạn chế ({reason_text})."
+                        changes.append(f"{day['day']}: Bỏ '{old_name}' ({reason_text}, chuyển ngày nghỉ)")
+                    else:
+                        new_exercises.append(ex)
             else:
                 new_exercises.append(ex)
         day["exercises"] = new_exercises
