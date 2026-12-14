@@ -264,15 +264,22 @@ def _preview_chat_action(email, token, reply, today):
     summary = "Capy đã chuẩn bị thay đổi. Bạn xem trước rồi chọn Áp dụng nhé."
     next_week = False
     if reply.skill == "rest_days":
-        if params.rest_days is None or params.week is None or (params.rest_days == 1 and not params.rest_day):
+        has_specific_days = bool(params.train_days or params.specific_rest_days)
+        needs_single_rest_day = not has_specific_days and params.rest_days == 1 and not params.rest_day
+        if (params.rest_days is None and not has_specific_days) or params.week is None or needs_single_rest_day:
             with weekly_action_storage.PLAN_LOCK:
                 _remember(_REST_CONTEXT, token, (monotonic() + _DRAFT_TTL, params))
-            if params.rest_days is None:
-                return {"reply": "Bạn muốn nghỉ bao nhiêu ngày mỗi tuần? 🦫✨"}
+            if params.rest_days is None and not has_specific_days:
+                return {"reply": "Bạn muốn nghỉ bao nhiêu ngày mỗi tuần hoặc muốn tập những ngày nào? 🦫✨"}
             if params.week is None:
-                question = f"Bạn muốn nghỉ {params.rest_days} ngày. Áp dụng tuần này hay tuần sau?"
-                if params.rest_days == 1 and not params.rest_day:
-                    question += " Bạn muốn giữ ngày nào để nghỉ?"
+                if params.train_days:
+                    question = f"Bạn muốn chỉ tập {', '.join(params.train_days)} và nghỉ các ngày còn lại. Áp dụng tuần này hay tuần sau?"
+                elif params.specific_rest_days:
+                    question = f"Bạn muốn nghỉ {', '.join(params.specific_rest_days)}. Áp dụng tuần này hay tuần sau?"
+                else:
+                    question = f"Bạn muốn nghỉ {params.rest_days} ngày. Áp dụng tuần này hay tuần sau?"
+                    if needs_single_rest_day:
+                        question += " Bạn muốn giữ ngày nào để nghỉ?"
                 return {"reply": f"{question} 🦫✨"}
             return {"reply": "Bạn muốn giữ ngày nào để nghỉ? 🦫✨"}
         next_week = params.week == "next"
@@ -287,10 +294,34 @@ def _preview_chat_action(email, token, reply, today):
             monday = _monday(today) + (timedelta(days=7) if next_week else timedelta())
             history, _ = progress.read_progress_snapshot(email)
             updated, changes = schedule_rest_days(
-                schedule, params.rest_days, params.rest_day, 0 if next_week else today.weekday(), monday, history,
+                schedule,
+                params.rest_days,
+                params.rest_day,
+                0 if next_week else today.weekday(),
+                monday,
+                history,
+                train_days=params.train_days,
+                specific_rest_days=params.specific_rest_days,
             )
             week_label = "Tuần sau" if next_week else "Tuần này"
-            summary = f"{week_label} ({monday:%d/%m}) sẽ có {params.rest_days} ngày nghỉ. Bạn xem các buổi thay đổi bên dưới nhé."
+            if params.train_days:
+                rest_total = sum(bool(d.get("is_rest")) for d in updated)
+                summary = (
+                    f"{week_label} ({monday:%d/%m}) sẽ chỉ tập {', '.join(params.train_days)} "
+                    f"và nghỉ {rest_total} ngày còn lại. Bạn xem các buổi thay đổi bên dưới nhé."
+                )
+            elif params.specific_rest_days:
+                summary = (
+                    f"{week_label} ({monday:%d/%m}) sẽ nghỉ {', '.join(params.specific_rest_days)}. "
+                    "Bạn xem các buổi thay đổi bên dưới nhé."
+                )
+            elif params.rest_days == 7:
+                summary = (
+                    f"{week_label} ({monday:%d/%m}) sẽ chuyển toàn bộ các ngày còn lại sang nghỉ ngơi phục hồi. "
+                    "Bạn xem các buổi thay đổi bên dưới nhé."
+                )
+            else:
+                summary = f"{week_label} ({monday:%d/%m}) sẽ có {params.rest_days} ngày nghỉ. Bạn xem các buổi thay đổi bên dưới nhé."
         elif reply.action == "swap_exercise_for_injury":
             equipment, limits = planner_profile_filters(load_profile(email) or {})
             updated, changes = swap_exercise_for_injury(
@@ -387,6 +418,14 @@ def _build_chat_memory(email: str) -> tuple[list[dict[str, str]], list[str]]:
         content = str(item.get("content") or item.get("text") or "").strip()
         if not content:
             continue
+        if role == "assistant" and isinstance(item.get("diff"), dict):
+            raw_changes = item["diff"].get("changes")
+            if isinstance(raw_changes, list) and raw_changes:
+                try:
+                    preview_lines = [_describe_change(ch) for ch in raw_changes[:7]]
+                    content = f"{content}\n[Đề xuất thay đổi trước đó: {'; '.join(preview_lines)}]"
+                except Exception:
+                    pass
         cleaned.append({"role": role, "content": content[:_CHAT_MEMORY_TURN_MAX_CHARS]})
 
     recent = cleaned[-_CHAT_MEMORY_RECENT_TURNS:]

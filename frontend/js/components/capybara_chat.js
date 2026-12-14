@@ -477,7 +477,7 @@ export const CapybaraChat = {
     this.modal.classList.add("active");
 
     // Lock companion wandering & speech bubble while chat is open
-    import("./capybara.js?v=3.0.10").then((m) => {
+    import("./capybara.js?v=3.0.11").then((m) => {
       m.Capybara?.setChatOpen?.(true);
     });
 
@@ -496,7 +496,7 @@ export const CapybaraChat = {
     this.stopVoice();
 
     // Unlock companion & restore speech bubble cycle cleanly
-    import("./capybara.js?v=3.0.10").then((m) => {
+    import("./capybara.js?v=3.0.11").then((m) => {
       m.Capybara?.setChatOpen?.(false);
     });
   },
@@ -811,6 +811,7 @@ export const CapybaraChat = {
       timeEl.className = "capy-msg-time";
       const modeLabel = {
         ollama: "AI cục bộ",
+        gemini: "Google AI Studio",
         fit_ai: "FIT-AI",
         fit_ai_fallback: "Chế độ cơ bản · phản hồi FIT-AI không dùng được",
         offline: "Chế độ cơ bản",

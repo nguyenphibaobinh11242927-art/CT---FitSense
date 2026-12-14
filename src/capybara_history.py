@@ -97,7 +97,7 @@ def normalize_message(raw: Any) -> dict[str, Any] | None:
         action_card = raw.get("actionCard") if "actionCard" in raw else raw.get("action_card")
         entry["actionCard"] = action_card if isinstance(action_card, dict) else None
 
-        if raw.get("response_mode") in {"offline", "ollama", "fit_ai", "fit_ai_fallback"}:
+        if raw.get("response_mode") in {"offline", "ollama", "gemini", "fit_ai", "fit_ai_fallback"}:
             entry["response_mode"] = raw["response_mode"]
 
         diff = raw.get("diff")

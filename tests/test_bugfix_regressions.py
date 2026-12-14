@@ -235,3 +235,133 @@ def test_capybara_multiturn_chat_memory_and_earlier_notes(monkeypatch):
     assert "tạ đơn 5kg" not in captured["prompt"]
 
 
+def test_capybara_rest_all_except_thursday_and_smart_why_reply(monkeypatch, tmp_path):
+    """Capybara must support 'nghỉ cả tuần trừ thứ 5', preserve smart AI replies on 'Tại sao...', and tag gemini mode."""
+    import json
+    from copy import deepcopy
+    from datetime import date
+    from fastapi.testclient import TestClient
+
+    from backend import weekly_action_storage
+    from backend.main import app
+    from backend.routers import auth, capybara, planner
+    from src import capybara_agent, capybara_history
+
+    monday = date(2026, 12, 14)
+
+    class MondayDate(date):
+        @classmethod
+        def today(cls):
+            return monday
+
+    monkeypatch.setattr(capybara, "date", MondayDate)
+    monkeypatch.setattr(weekly_action_storage, "STORE", tmp_path / "plans")
+    monkeypatch.setattr(capybara_history, "DEFAULT_HISTORY_DIR", tmp_path / "chat_history")
+    monkeypatch.setattr(capybara, "_PENDING_PLANS", {})
+    monkeypatch.setattr(capybara, "_REST_CONTEXT", {})
+    monkeypatch.setattr(capybara, "_MOVE_CONTEXT", {})
+
+    email = "thursday.only@fitsense.vn"
+    token = "tok-thursday-only"
+    monkeypatch.setattr(auth, "SESSION_TOKENS", {token: {"user_email": email, "is_logged_in": True}})
+    monkeypatch.setattr(planner, "USER_SCHEDULES", {email: deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)})
+    monkeypatch.setenv("AI_PROVIDER", "gemini")
+
+    client = TestClient(app)
+    headers = {"X-FitSense-Session": token}
+
+    # 1. "Tôi muốn nghỉ cả tuần này trừ thứ 5" -> keeps ONLY Thứ 5 as workout, 6 rest days
+    monkeypatch.setattr(
+        capybara_agent,
+        "complete_with_ollama",
+        lambda *_a, **_kw: json.dumps({
+            "intent": "RESCHEDULE_DELOAD",
+            "reply": "Capy sẽ xem trước lịch tuần này chỉ tập Thứ 5 và nghỉ 6 ngày còn lại nhé. 🦫✨",
+            "skill": "rest_days",
+            "params": {"week": "current", "rest_days": 6, "train_days": ["Thứ 5"]},
+        }),
+    )
+    res1 = client.post("/api/capybara/chat", headers=headers, json={"message": "Tôi muốn nghỉ cả tuần này trừ thứ 5"})
+    assert res1.status_code == 200
+    body1 = res1.json()
+    assert body1["response_mode"] == "gemini"
+    assert body1["preview"] is not None
+    assert "chỉ tập Thứ 5" in body1["reply"]
+    assert "nghỉ 6 ngày" in body1["reply"]
+
+    # Confirm and verify ONLY Thứ 5 has exercises and all other 6 days are rest
+    conf = client.post(
+        "/api/capybara/chat/confirm",
+        headers=headers,
+        json={"draft_id": body1["preview"]["id"], "apply": True},
+    )
+    assert conf.status_code == 200
+    assert conf.json()["applied"] is True
+    saved = planner.get_user_schedule(email)
+    workout_days = [d["day"] for d in saved if not d.get("is_rest")]
+    rest_days = [d["day"] for d in saved if d.get("is_rest")]
+    assert workout_days == ["Thứ 5"]
+    assert len(rest_days) == 6
+    assert saved[3]["exercises"]  # Thứ 5 still has its workout
+
+    # 2. Choosing a day that was originally REST ("Thứ 4") relocates a real workout onto Thứ 4
+    planner.USER_SCHEDULES[email] = deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)
+    weekly_action_storage.save_plan(email, deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE), monday)
+    monkeypatch.setattr(
+        capybara_agent,
+        "complete_with_ollama",
+        lambda *_a, **_kw: json.dumps({
+            "intent": "RESCHEDULE_DELOAD",
+            "reply": "Capy sẽ xem trước lịch tuần này chỉ tập Thứ 4 nhé. 🦫✨",
+            "skill": "rest_days",
+            "params": {"week": "current", "rest_days": 6, "train_days": ["Thứ 4"]},
+        }),
+    )
+    res_wed = client.post("/api/capybara/chat", headers=headers, json={"message": "Tôi muốn nghỉ cả tuần này trừ thứ 4"})
+    assert res_wed.status_code == 200
+    body_wed = res_wed.json()
+    assert body_wed["preview"] is not None
+    conf_wed = client.post(
+        "/api/capybara/chat/confirm",
+        headers=headers,
+        json={"draft_id": body_wed["preview"]["id"], "apply": True},
+    )
+    assert conf_wed.json()["applied"] is True
+    saved_wed = planner.get_user_schedule(email)
+    assert [d["day"] for d in saved_wed if not d.get("is_rest")] == ["Thứ 4"]
+    assert len(saved_wed[2]["exercises"]) > 0
+
+    # 3. Pure "Tại sao..." question must keep Gemini's smart explanation instead of canned generic fallback
+    smart_reason = "Vì trước đó bạn chỉ giữ Thứ 4 làm ngày tập nên Thứ 5 đã chuyển sang ngày nghỉ. Bạn muốn đổi sang tập Thứ 5 không?"
+    monkeypatch.setattr(
+        capybara_agent,
+        "complete_with_ollama",
+        lambda *_a, **_kw: json.dumps({"intent": "RESCHEDULE_DELOAD", "reply": smart_reason}),
+    )
+    res_why = client.post("/api/capybara/chat", headers=headers, json={"message": "Tại sao thứ 5 lại nghỉ vậy?"})
+    assert res_why.status_code == 200
+    assert smart_reason in res_why.json()["reply"]
+    assert "Capy có thể giúp bạn tìm hiểu" not in res_why.json()["reply"]
+
+    # 4. "Tại sao thứ 5 lại nghỉ trong khi tôi muốn tập thứ 5 và nghỉ tất cả các ngày còn lại" -> builds corrected preview
+    monkeypatch.setattr(
+        capybara_agent,
+        "complete_with_ollama",
+        lambda *_a, **_kw: json.dumps({
+            "intent": "RESCHEDULE_DELOAD",
+            "reply": "Xin lỗi bạn! Capy sẽ xem trước lại lịch chỉ tập Thứ 5 và nghỉ các ngày còn lại nhé. 🦫✨",
+            "skill": "rest_days",
+            "params": {"week": "current", "rest_days": 6, "train_days": ["Thứ 5"]},
+        }),
+    )
+    res_fix = client.post(
+        "/api/capybara/chat",
+        headers=headers,
+        json={"message": "Tại sao thứ 5 lại nghỉ trong khi tôi muốn tập thứ 5 và nghỉ tất cả các ngày còn lại"},
+    )
+    assert res_fix.status_code == 200
+    assert res_fix.json()["preview"] is not None
+    assert "chỉ tập Thứ 5" in res_fix.json()["reply"]
+
+
+

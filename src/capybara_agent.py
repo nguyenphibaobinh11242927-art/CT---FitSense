@@ -7,11 +7,11 @@ import re
 import unicodedata
 from typing import Literal, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
 from src.adaptive_weekly_plan import DAYS
 from src.exercise_library import EQUIPMENT, INJURIES, MUSCLES, load_catalog
-from src.local_ai import LocalAIServiceError, complete_with_ollama
+from src.local_ai import LocalAIServiceError, active_ai_provider, complete_with_ollama
 
 
 Intent = Literal["QA_FITNESS_APP", "INJURY_REPORT", "RESCHEDULE_DELOAD"]
@@ -20,7 +20,12 @@ Action = Literal["swap_exercise_for_injury", "move_workout_day", "apply_instant_
 
 Skill = Literal["shoulder_today", "legs_today", "rest_days", "workout_brief", "weekly_review"]
 OnlineSkill = Literal[Skill, "move_workout", "deload_today"]
-ResponseMode = Literal["offline", "ollama", "fit_ai", "fit_ai_fallback"]
+ResponseMode = Literal["offline", "ollama", "gemini", "fit_ai", "fit_ai_fallback"]
+
+
+def _active_response_mode() -> ResponseMode:
+    return "gemini" if active_ai_provider() == "gemini" else "ollama"
+
 
 SIGNATURE = "🦫✨"
 CAPYBARA_SYSTEM_PROMPT = """
@@ -28,24 +33,30 @@ Bạn là Capybara của FitSense, trợ lý calisthenics nói tiếng Việt. T
 Trả về duy nhất JSON hợp lệ có trường intent, reply và hai trường tùy chọn skill, params (không trả field thừa).
 - shoulder_today: rà các bài liên quan tới vai trong buổi hôm nay sau lời báo đau vai.
 - legs_today: người dùng chủ động xin bỏ hoặc cho chân nghỉ trong buổi hôm nay. Nếu chỉ báo đau, hỏi họ đau ở đâu và khi nào. Nếu họ nói ngày khác, giải thích giới hạn hôm nay.
-- rest_days: đổi số ngày nghỉ trong tuần. params gồm rest_days (0–6), week ("current" hoặc "next"),
-  rest_day ("Thứ 2" đến "Thứ 7" hoặc "Chủ Nhật"). Bỏ trường chưa biết.
-  Khi so sánh số ngày nghỉ cũ và số mới, chọn số mới. Dựa vào ngữ cảnh nếu câu chỉ bổ sung ngày nghỉ.
+- rest_days: đổi số ngày nghỉ hoặc chọn các ngày tập/ngày nghỉ cụ thể trong tuần. params gồm:
+  * rest_days (0–7): tổng số ngày nghỉ trong tuần.
+  * week ("current" hoặc "next"): tuần hiện tại hoặc tuần sau.
+  * rest_day ("Thứ 2" đến "Thứ 7" hoặc "Chủ Nhật"): một ngày cụ thể muốn giữ làm ngày nghỉ.
+  * train_days (danh sách ngày, ví dụ ["Thứ 5"] hoặc ["Thứ 2", "Thứ 4", "Thứ 6"]): các ngày CỤ THỂ người dùng muốn TẬP (mọi ngày còn lại trong tuần sẽ chuyển thành ngày nghỉ).
+    QUAN TRỌNG: Khi người dùng nói “nghỉ cả tuần này trừ thứ 5” hoặc “chỉ tập thứ 5 và nghỉ các ngày còn lại”, PHẢI đặt skill="rest_days", week="current", rest_days=6, train_days=["Thứ 5"] — TUYỆT ĐỐI KHÔNG đặt "Thứ 5" vào rest_day!
+  * specific_rest_days (danh sách ngày, ví dụ ["Thứ 3", "Thứ 6"]): các ngày CỤ THỂ người dùng muốn NGHỈ.
+  Bỏ trường chưa biết. Khi so sánh số ngày nghỉ cũ và số mới, chọn số mới. Dựa vào ngữ cảnh nếu câu chỉ bổ sung ngày hoặc tuần.
 - move_workout: đổi buổi trong tuần hiện tại, params gồm from_day và to_day (cùng định dạng rest_day).
 - deload_today: giảm số lần lặp cho buổi hôm nay, params.percentage là tỷ lệ từ 0.05 đến 0.90.
   Ví dụ, “giảm một phần tư” là 0.25. Bỏ trường nếu người dùng chưa nói rõ mức giảm.
 - workout_brief: xem lịch hôm nay và tình trạng phục hồi.
 - weekly_review: xem tiến độ, số buổi hoặc chuỗi ngày tập.
 Hiểu cả câu nói tự nhiên, tiếng Việt không dấu, từ viết tắt và lỗi gõ nhẹ. Chỉ chọn skill trong danh sách khi người dùng thực sự yêu cầu thao tác hoặc xem dữ liệu. Khi ngày, phạm vi hay ý định chưa rõ, hỏi lại và bỏ thông số chưa biết. Không tự chọn ngày, mức giảm hoặc dữ liệu buổi tập.
-- QA_FITNESS_APP: hỏi kiến thức thể hình, kỹ thuật động tác, dinh dưỡng, phục hồi hoặc cách dùng FitSense. Hãy trả lời cụ thể, dễ áp dụng, bám sát Calisthenics (không gợi ý tạ rời nếu người dùng chỉ tập Bodyweight) và cá nhân hóa theo [Ngữ cảnh người dùng] nếu có.
+- QA_FITNESS_APP: hỏi kiến thức thể hình, kỹ thuật động tác, dinh dưỡng, phục hồi, giải thích về lịch tập hoặc cách dùng FitSense. Hãy trả lời cụ thể, dễ áp dụng, bám sát Calisthenics (không gợi ý tạ rời nếu người dùng chỉ tập Bodyweight) và cá nhân hóa theo [Ngữ cảnh người dùng] nếu có.
 - INJURY_REPORT: người dùng báo đau, mỏi hoặc chấn thương của chính họ.
-- RESCHEDULE_DELOAD: người dùng yêu cầu dời lịch hoặc giảm tải.
-Phân biệt câu hỏi kiến thức (Cách..., Tại sao...), câu giả định (Nếu...) và câu phủ định (không còn đau...) với yêu cầu đổi lịch thật.
+- RESCHEDULE_DELOAD: người dùng yêu cầu dời lịch, chọn ngày tập/ngày nghỉ hoặc giảm tải.
+Phân biệt câu hỏi kiến thức thuần túy (Cách..., ...là gì?), câu giả định (Nếu...) và câu phủ định (không còn đau...) với yêu cầu đổi lịch thật.
 Ví dụ: “Bỏ bài chân là gì?” cần giải thích, không chọn skill. “Bữa nay cho hai chân nghỉ, mình tập phần còn lại” chọn legs_today.
 “Cảm thấy bị đau chân” là lời báo triệu chứng. “Lỡ hôm khác bị đau chân thì sao?” là câu hỏi giả định. Cả hai đều không yêu cầu rà buổi hôm nay, kể cả khi lịch hôm nay là ngày nghỉ.
 Ví dụ: “Tuần sau mình chỉ rảnh tập sáu ngày” chọn rest_days, rest_days=1, week="next". Nếu chưa biết ngày nghỉ, hỏi thêm.
-Nếu có ngữ cảnh từ FitSense hoặc lịch sử các lượt trò chuyện trước, hãy ghi nhớ và vận dụng tự nhiên các chi tiết người dùng đã chia sẻ trong đoạn chat (tên, mục tiêu, cân nặng, thời gian rảnh, dụng cụ, sở thích, bài tập hoặc vấn đề vừa bàn) khi trả lời các câu hỏi nối tiếp. Tuy nhiên, chỉ thực hiện thao tác đổi lịch hoặc chọn skill khi tin nhắn hiện tại thực sự yêu cầu; không tự kích hoạt lại thao tác từ các lượt trước.
-Trả lời súc tích, thực tế (2–5 câu rõ ý), không chẩn đoán y khoa. Với mỗi thao tác, chỉ nói “Capy sẽ xem trước”; FitSense tự tạo bản xem trước và lưu khi người dùng bấm Áp dụng.
+Ví dụ: “Tôi muốn nghỉ cả tuần này trừ thứ 5” chọn rest_days, week="current", rest_days=6, train_days=["Thứ 5"].
+Nếu có ngữ cảnh từ FitSense hoặc lịch sử các lượt trò chuyện trước, hãy ghi nhớ và vận dụng tự nhiên các chi tiết người dùng đã chia sẻ trong đoạn chat (tên, mục tiêu, cân nặng, thời gian rảnh, dụng cụ, sở thích, bài tập hoặc vấn đề vừa bàn) khi trả lời các câu hỏi nối tiếp. Nếu người dùng thắc mắc về đề xuất vừa tạo trước đó (ví dụ hỏi “tại sao...”) và nêu lại mong muốn chỉnh lịch, hãy giải thích rõ ràng và chọn skill phù hợp nếu họ muốn tạo lại đề xuất. Tuy nhiên, không tự kích hoạt lại thao tác từ các lượt trước nếu tin nhắn hiện tại chỉ là trò chuyện bình thường.
+Trả lời súc tích, thực tế (2–5 câu rõ ý), không chẩn đoán y khoa. Với mỗi thao tác, chỉ nói “Capy sẽ xem trước”; FitSense tự tạo bản xem trước và lưu khi người dùng bấm Áp dụng (không bao giờ nói “đã sửa lịch” khi chưa bấm Áp dụng).
 Chỉ mô tả tính năng FitSense đã biết: Hồ sơ, Kế hoạch, Thư viện, Live HUD và Đánh giá.
 Chỉ nhắc nội dung cá nhân từ lịch nếu câu hiện tại có liên quan. Lời chào, lời cảm ơn và tin nhắn ngắn không tự hàm ý đau hoặc muốn đổi lịch.
 Live HUD hỗ trợ đếm rep cho bài tương thích qua camera hoặc để người dùng nhập rep thủ công. Không mô tả đo nhịp thở.
@@ -60,9 +71,20 @@ class IntentParams(BaseModel):
     from_day: str | None = None
     to_day: str | None = None
     percentage: float | None = None
-    rest_days: int | None = Field(None, ge=0, le=6)
+    rest_days: int | None = Field(None, ge=0, le=7)
     week: Literal["current", "next"] | None = None
     rest_day: str | None = Field(None, max_length=12)
+    train_days: list[str] | None = None
+    specific_rest_days: list[str] | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_compact_optional_lists(self, handler):
+        data = handler(self)
+        if isinstance(data, dict):
+            for key in ("train_days", "specific_rest_days"):
+                if key in data and data[key] is None:
+                    data.pop(key, None)
+        return data
 
 
 class CapybaraReply(BaseModel):
@@ -182,6 +204,23 @@ _DENIED_TRAINING = re.compile(r"\b(?:khong|chua|dung|khoi) (?:(?:muon|can|the|du
 _REPORTED_TRAINING = re.compile(r"\b(?:da|vua) tap\b|\b(?:buoi|ngay) (?:xong|roi)\b")
 _REST_DAY = re.compile(rf"\b(?:giu(?: ngay)? nghi|(?:cho )?nghi|ngay nghi(?: la| vao)?) ({_DAY.pattern})")
 _KEEP_REST_DAY = re.compile(rf"\b(?:giu (?:ngay )?({_DAY.pattern}) (?:(?:la|lam) )?ngay nghi|de ({_DAY.pattern}) nghi)\b")
+_REST_ALL_EXCEPT = re.compile(
+    r"\bnghi (?:ca |het |toan bo )?(?:tuan(?: (?:nay|sau|toi))?|(?:tat ca )?(?:cac )?ngay(?: trong tuan)?|moi ngay)(?: (?:nay|sau|toi))?(?: ngoai)? tru\b"
+)
+_REST_WHOLE_WEEK = re.compile(r"\bnghi (?:ca|het|toan bo) tuan(?: (?:nay|sau|toi))?\b")
+_TRAIN_AND_REST_OTHERS = re.compile(
+    r"\btap\b.*\b(?:va )?nghi (?:tat ca )?(?:cac )?(?:ngay|buoi) con lai\b"
+)
+_TRAIN_ONLY_DAYS = re.compile(
+    rf"\b(?:chi(?: (?:muon|ranh|can|co the))? tap|tap (?:chi|duy nhat|moi)) (?:vao )?({_DAY.pattern})"
+)
+_GENERIC_OFFLINE_FALLBACK = (
+    "Capy có thể giúp bạn tìm hiểu bài tập Calisthenics, dinh dưỡng phục hồi "
+    "hoặc cách dùng Kế hoạch, Thư viện và Live HUD. Bạn muốn hỏi phần nào?"
+)
+_FALSE_MUTATION_CLAIM = re.compile(
+    r"\b(?:da|vua) (?:sua|doi|cap nhat|chinh|ap dung|luu) (?:lich|ke hoach|giao an|buoi tap)\b"
+)
 _REST_WORDS = {"khong": 0, "mot": 1, "hai": 2, "ba": 3, "bon": 4, "nam": 5, "sau": 6, "bay": 7}
 _WEEKLY_REVIEW = re.compile(
     r"\b(?:streak|chuoi ngay|tien do tuan|tong ket tuan|tuan nay.*(?:tap.*(?:may|bao nhieu|ra sao)|tien do))\b"
@@ -388,8 +427,28 @@ def _offline_qa(text: str) -> CapybaraReply:
         elif re.search(r"\b(?:doms|nhuc moi co|phuc hoi)\b", text):
             answer = "Đau mỏi cơ nhẹ sau tập là phản ứng bình thường khi cơ hồi phục. Bạn nên ngủ đủ, uống nước và xem đồng hồ phục hồi ở mục Đánh giá."
         else:
-            answer = "Capy có thể giúp bạn tìm hiểu bài tập Calisthenics, dinh dưỡng phục hồi hoặc cách dùng Kế hoạch, Thư viện và Live HUD. Bạn muốn hỏi phần nào?"
+            answer = _GENERIC_OFFLINE_FALLBACK
     return _reply("QA_FITNESS_APP", answer)
+
+
+def _extract_days_from_segment(segment: str, today: date) -> list[str]:
+    result: list[str] = []
+    for match in _DAY.finditer(segment):
+        resolved = _resolve_day(match[0], today)
+        if resolved and resolved not in result:
+            result.append(resolved)
+    return result
+
+
+def _canonical_day_list(values: list[str] | None, today: date) -> list[str] | None:
+    if not values:
+        return None
+    cleaned: list[str] = []
+    for item in values:
+        canonical = _canonical_reply_day(item, today)
+        if canonical and canonical not in cleaned:
+            cleaned.append(canonical)
+    return cleaned or None
 
 
 def _requested_training_counts(text: str) -> list[str]:
@@ -401,31 +460,80 @@ def _requested_training_counts(text: str) -> list[str]:
 
 
 def _rest_preferences(text: str, today: date, previous: IntentParams | None) -> IntentParams | None:
+    weeks = _WEEK.findall(text)
+    week = ("current" if weeks[-1] == "tuan nay" else "next") if weeks else None
+    values = previous.model_dump(exclude_none=True) if previous else {}
+
+    except_match = _REST_ALL_EXCEPT.search(text)
+    if except_match:
+        train_days = _extract_days_from_segment(text[except_match.end():], today)
+        if train_days:
+            values.pop("rest_day", None)
+            values.pop("specific_rest_days", None)
+            values["train_days"] = train_days
+            values["rest_days"] = 7 - len(train_days)
+            if week:
+                values["week"] = None if len(set(weeks)) > 1 and _ALTERNATIVE.search(text) else week
+            return IntentParams.model_validate(values)
+
+    if _TRAIN_AND_REST_OTHERS.search(text):
+        rest_pos = text.find("nghi")
+        train_segment = text[:rest_pos] if rest_pos > 0 else text
+        train_days = _extract_days_from_segment(train_segment, today)
+        if train_days:
+            values.pop("rest_day", None)
+            values.pop("specific_rest_days", None)
+            values["train_days"] = train_days
+            values["rest_days"] = 7 - len(train_days)
+            if week:
+                values["week"] = None if len(set(weeks)) > 1 and _ALTERNATIVE.search(text) else week
+            return IntentParams.model_validate(values)
+
+    only_match = _TRAIN_ONLY_DAYS.search(text)
+    if only_match and not _DENIED_TRAINING.search(text) and not _REPORTED_TRAINING.search(text):
+        train_days = _extract_days_from_segment(text[only_match.start():], today)
+        if train_days:
+            values.pop("rest_day", None)
+            values.pop("specific_rest_days", None)
+            values["train_days"] = train_days
+            values["rest_days"] = 7 - len(train_days)
+            if week:
+                values["week"] = None if len(set(weeks)) > 1 and _ALTERNATIVE.search(text) else week
+            return IntentParams.model_validate(values)
+
+    if _REST_WHOLE_WEEK.search(text) and not except_match and not _PAST_REPORT.search(text):
+        values.pop("rest_day", None)
+        values.pop("train_days", None)
+        values.pop("specific_rest_days", None)
+        values["rest_days"] = 7
+        if week:
+            values["week"] = None if len(set(weeks)) > 1 and _ALTERNATIVE.search(text) else week
+        return IntentParams.model_validate(values)
+
     counts = _REST_COUNT.findall(text)
     short_day = re.sub(r"[.,!? ]*(?:nhe|di|thoi|a)?[.,!? ]*$", "", text).strip()
     keep_day = _KEEP_REST_DAY.search(text)
     rest_day = _REST_DAY.search(text)
     short_match = _DAY.fullmatch(short_day)
     day = next(filter(None, keep_day.groups())) if keep_day else rest_day[1] if rest_day else short_match[0] if short_match else None
-    weeks = _WEEK.findall(text)
-    week = ("current" if weeks[-1] == "tuan nay" else "next") if weeks else None
     training_counts = _requested_training_counts(text) if week else []
     is_week_answer = bool(_WEEK.fullmatch(short_day))
     if not counts and not training_counts and not (previous and (day or is_week_answer)):
         return None
-    values = previous.model_dump() if previous else {}
     if counts:
         word = counts[-1]
         count = int(word) if word.isdigit() else _REST_WORDS[word]
-        if not 0 <= count <= 6:
+        if not 0 <= count <= 7:
             return IntentParams()
         values["rest_days"] = count
+        values.pop("train_days", None)
     elif training_counts:
         word = training_counts[-1]
         count = int(word) if word.isdigit() else _REST_WORDS[word]
         if not 1 <= count <= 7:
             return IntentParams()
         values["rest_days"] = 7 - count
+        values.pop("train_days", None)
     if week:
         values["week"] = None if len(set(weeks)) > 1 and _ALTERNATIVE.search(text) else week
     if day:
@@ -570,14 +678,47 @@ def _model_plan(online: _OnlineReply, local: CapybaraReply, text: str,
             return _reply("INJURY_REPORT", "Capy chỉ có thể rà bài trong buổi hôm nay. Bạn có thể chỉnh các buổi khác ở mục Kế hoạch.")
         return _reply("INJURY_REPORT", online.reply, skill=skill)
     if skill == "rest_days":
-        if local.skill == "rest_days":
-            return local
-        if _TRAIN_COUNT.search(text) and not (_requested_training_counts(text) or _REST_COUNT.search(text)):
+        if _TRAIN_COUNT.search(text) and not (
+            _requested_training_counts(text)
+            or _REST_COUNT.search(text)
+            or params.train_days
+            or params.specific_rest_days
+        ):
             return None
+        if local.skill == "rest_days" and not (
+            (params.train_days and not local.params.train_days)
+            or (params.specific_rest_days and not local.params.specific_rest_days)
+        ):
+            return local
         values = rest_context.model_dump(exclude_none=True) if rest_context else {}
-        values.update(params.model_dump(include={"rest_days", "week", "rest_day"}, exclude_none=True))
+        if local.skill == "rest_days":
+            values.update(local.params.model_dump(exclude_none=True))
+        values.update(
+            params.model_dump(
+                include={"rest_days", "week", "rest_day", "train_days", "specific_rest_days"},
+                exclude_none=True,
+            )
+        )
         if "rest_day" in values:
             values["rest_day"] = _canonical_reply_day(values["rest_day"], today)
+        if "train_days" in values:
+            canonical_train = _canonical_day_list(values["train_days"], today)
+            if canonical_train:
+                values["train_days"] = canonical_train
+                values["rest_days"] = 7 - len(canonical_train)
+                values.pop("specific_rest_days", None)
+                if values.get("rest_day") in canonical_train:
+                    values.pop("rest_day", None)
+            else:
+                values.pop("train_days", None)
+        if "specific_rest_days" in values:
+            canonical_rest = _canonical_day_list(values["specific_rest_days"], today)
+            if canonical_rest:
+                values["specific_rest_days"] = canonical_rest
+                values.pop("train_days", None)
+                values.pop("rest_day", None)
+            else:
+                values.pop("specific_rest_days", None)
         return _reply("RESCHEDULE_DELOAD", online.reply, skill=skill, params=IntentParams.model_validate(values))
     if skill == "move_workout":
         if _move_outside_week(text, today):
@@ -646,24 +787,25 @@ def respond_to_message(
     if not online.reply.strip().removesuffix(SIGNATURE).strip():
         raise LocalAIServiceError("Ollama chưa có nội dung trả lời. Bạn thử gửi lại nhé.")
 
+    active_mode = _active_response_mode()
     local = classify_intent(message, today=today, rest_context=rest_context, move_context=move_context)
-    local.response_mode = "ollama"
+    local.response_mode = active_mode
     text = _keep_sets_when_deloading(_normalize(message))
     if _KEEP_SCHEDULE.search(text) or _DECLINE_CHANGE.search(text) or _CANCEL_DRAFT.fullmatch(text):
         return CapybaraReply(
-            intent="QA_FITNESS_APP", reply=f"Capy sẽ giữ nguyên lịch tập của bạn. {SIGNATURE}", response_mode="ollama",
+            intent="QA_FITNESS_APP", reply=f"Capy sẽ giữ nguyên lịch tập của bạn. {SIGNATURE}", response_mode=active_mode,
         )
     if _HUD_INFO.search(text):
         return local
     if requests_preview_confirmation(message):
         return CapybaraReply(
             intent="RESCHEDULE_DELOAD", reply=f"Bạn cần bấm Áp dụng trên bản xem trước để lưu lịch. {SIGNATURE}",
-            response_mode="ollama",
+            response_mode=active_mode,
         )
     if not re.search(r"\w", text):
         return CapybaraReply(
             intent="QA_FITNESS_APP", reply=f"Capy chưa hiểu câu này. Bạn gửi lại bằng vài từ được không? {SIGNATURE}",
-            response_mode="ollama",
+            response_mode=active_mode,
         )
     if (_SKIP_LEGS.search(text) or _REST_LEGS.search(text)) and (_EDUCATIONAL.search(text) or _asks_about_another_day(text, today)):
         return local
@@ -679,12 +821,26 @@ def respond_to_message(
         return CapybaraReply(
             intent="RESCHEDULE_DELOAD",
             reply=f"Bạn muốn chọn bao nhiêu ngày nghỉ trong tuần? Cho Capy một con số nhé. {SIGNATURE}",
-            response_mode="ollama",
+            response_mode=active_mode,
         )
-    non_action = _NON_ACTION.search(text) or _HYPOTHETICAL.search(text) or _EDUCATIONAL.search(text)
+    explicit_schedule_override = bool(
+        re.search(r"\b(?:toi|minh|em) muon\b", text)
+        and (
+            _REST_ALL_EXCEPT.search(text)
+            or _TRAIN_AND_REST_OTHERS.search(text)
+            or _TRAIN_ONLY_DAYS.search(text)
+            or _REST_WHOLE_WEEK.search(text)
+            or _REST_COUNT.search(text)
+        )
+    )
+    non_action = bool(
+        _NON_ACTION.search(text)
+        or _HYPOTHETICAL.search(text)
+        or (_EDUCATIONAL.search(text) and not explicit_schedule_override)
+    )
     if _PAST_REPORT.search(text) and not _REQUEST.search(text):
         local = _offline_qa(text)
-        local.response_mode = "ollama"
+        local.response_mode = active_mode
         non_action = True
     if _PLAN_QUERY.search(text) and not (_MOVE.search(text) or local.action or local.skill):
         non_action = True
@@ -703,11 +859,18 @@ def respond_to_message(
         return local
     if result is None and online.intent == "QA_FITNESS_APP" and online.skill is None:
         result = _reply(online.intent, online.reply)
+    elif result is None and non_action:
+        local_is_generic = _GENERIC_OFFLINE_FALLBACK in local.reply
+        if (online.skill is None or local_is_generic) and not _FALSE_MUTATION_CLAIM.search(_normalize(online.reply)):
+            result = _reply("QA_FITNESS_APP", online.reply)
     elif result is None and not non_action and online.intent == "INJURY_REPORT":
         result = _reply(online.intent, online.reply)
     elif result is None and not non_action and online.intent == "RESCHEDULE_DELOAD":
-        result = _reply(online.intent, "Bạn muốn dời buổi tập hay giảm tải? Cho Capy thêm chi tiết nha.")
+        if _FALSE_MUTATION_CLAIM.search(_normalize(online.reply)):
+            result = _reply(online.intent, "Bạn muốn dời buổi tập hay giảm tải? Cho Capy thêm chi tiết nha.")
+        else:
+            result = _reply(online.intent, online.reply)
     if result is None:
         return local
-    result.response_mode = "ollama"
+    result.response_mode = active_mode
     return result

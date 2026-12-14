@@ -6,8 +6,8 @@
 import { API } from "./api.js?v=3.0.3";
 import { Store } from "./state.js?v=3.0.0";
 import { Toast } from "./components/toast.js?v=3.0.2";
-import { Capybara } from "./components/capybara.js?v=3.0.10";
-import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.11";
+import { Capybara } from "./components/capybara.js?v=3.0.11";
+import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.12";
 import { SpaceBg } from "./components/space-bg.js?v=3.1.2";
 
 import { DashboardView } from "./views/dashboard.js?v=3.0.6";

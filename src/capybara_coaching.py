@@ -76,10 +76,113 @@ def review_workout_exercises(schedule, catalog, today, *, legs=False):
     return updated, changes, summary
 
 
-def schedule_rest_days(schedule, count, keep_day, first_index, week_start, history):
+def schedule_rest_days(
+    schedule,
+    count,
+    keep_day,
+    first_index,
+    week_start,
+    history,
+    *,
+    train_days=None,
+    specific_rest_days=None,
+):
     validate_schedule(schedule)
     updated = deepcopy(schedule)
     editable = {i for i, day in enumerate(updated) if _editable(day, i, first_index)}
+
+    def _diff():
+        validate_schedule(updated)
+        return updated, [
+            {"target_day": before["day"], "old_day": before, "new_day": after}
+            for before, after in zip(schedule, updated)
+            if before != after
+        ]
+
+    if train_days is not None:
+        normalized_train: list[int] = []
+        for day_name in train_days:
+            if day_name not in DAYS:
+                raise ActionError("Ngày muốn tập không hợp lệ.")
+            idx = DAYS.index(day_name)
+            if idx not in normalized_train:
+                normalized_train.append(idx)
+        target_train = set(normalized_train)
+
+        # Ensure every requested training day has a real workout (relocating from days becoming rest if needed).
+        donors = [
+            i for i in sorted(editable)
+            if i not in target_train and not updated[i].get("is_rest") and updated[i].get("exercises")
+        ]
+        for idx in normalized_train:
+            if not updated[idx].get("is_rest") and updated[idx].get("exercises"):
+                continue
+            if idx not in editable:
+                raise ActionError(
+                    f"{DAYS[idx]} đã qua hoặc buổi tập đã kết thúc nên không thể sắp lại. Bạn có muốn thử tuần sau không?"
+                )
+            if donors:
+                donor = donors.pop(0)
+                workout = deepcopy(updated[donor])
+                updated[idx] = {**workout, "day": DAYS[idx]}
+                updated[donor] = _rest_day(DAYS[donor])
+            elif not _split_workout(updated, idx, editable, week_start, history):
+                fallback = next(
+                    (day for day in schedule if not day.get("is_rest") and day.get("exercises")),
+                    None,
+                )
+                if fallback is None:
+                    raise ActionError(
+                        f"Lịch hiện tại chưa có bài tập để gán vào {DAYS[idx]}. Bạn có thể thêm bài ở mục Kế hoạch."
+                    )
+                updated[idx] = {
+                    "day": DAYS[idx],
+                    "is_rest": False,
+                    "focus": fallback.get("focus") or "Buổi tập trong tuần",
+                    "exercises": deepcopy(fallback["exercises"]),
+                }
+
+        for i in sorted(editable):
+            if i not in target_train and not updated[i].get("is_rest"):
+                updated[i] = _rest_day(DAYS[i])
+        return _diff()
+
+    if specific_rest_days:
+        rest_targets: list[int] = []
+        for day_name in specific_rest_days:
+            if day_name not in DAYS:
+                raise ActionError("Ngày muốn nghỉ không hợp lệ.")
+            idx = DAYS.index(day_name)
+            if idx not in rest_targets:
+                rest_targets.append(idx)
+        rest_target_set = set(rest_targets)
+        for idx in rest_targets:
+            if updated[idx].get("is_rest"):
+                continue
+            if idx not in editable:
+                raise ActionError(
+                    f"{DAYS[idx]} đã qua hoặc buổi tập đã bắt đầu nên không thể đổi thành ngày nghỉ. Bạn có muốn thử tuần sau không?"
+                )
+            updated[idx] = _rest_day(DAYS[idx])
+
+        if count is not None:
+            rest_indices = [i for i, day in enumerate(updated) if day.get("is_rest")]
+            if len(rest_indices) < count:
+                options = [i for i in sorted(editable, reverse=True) if not updated[i].get("is_rest")]
+                missing = count - len(rest_indices)
+                if len(options) < missing:
+                    raise ActionError("Tuần này không còn đủ ngày có thể đổi. Bạn có muốn thử tuần sau không?")
+                for i in options[:missing]:
+                    updated[i] = _rest_day(DAYS[i])
+            elif len(rest_indices) > count:
+                to_open = len(rest_indices) - count
+                for destination in (i for i in rest_indices if i in editable and i not in rest_target_set):
+                    if to_open == 0:
+                        break
+                    if _split_workout(updated, destination, editable, week_start, history):
+                        to_open -= 1
+        return _diff()
+
     if keep_day is not None and keep_day not in DAYS:
         raise ActionError("Ngày muốn giữ nghỉ không hợp lệ.")
     keep_index = DAYS.index(keep_day) if keep_day else None
@@ -95,6 +198,12 @@ def schedule_rest_days(schedule, count, keep_day, first_index, week_start, histo
         updated[keep_index] = _rest_day(DAYS[keep_index])
 
     rest_indices = [i for i, day in enumerate(updated) if day.get("is_rest")]
+    if count == 7:
+        for i in sorted(editable):
+            if not updated[i].get("is_rest"):
+                updated[i] = _rest_day(DAYS[i])
+        return _diff()
+
     if len(rest_indices) < count:
         options = [i for i in sorted(editable, reverse=True) if not updated[i].get("is_rest")]
         missing = count - len(rest_indices)
@@ -112,12 +221,7 @@ def schedule_rest_days(schedule, count, keep_day, first_index, week_start, histo
 
     if sum(bool(day.get("is_rest")) for day in updated) != count:
         raise ActionError("Capy chưa chia được buổi tập phù hợp với các ngày còn trống và thông tin hồi phục. Bạn có muốn chọn thêm ngày nghỉ hoặc thử tuần sau không?")
-    validate_schedule(updated)
-    return updated, [
-        {"target_day": before["day"], "old_day": before, "new_day": after}
-        for before, after in zip(schedule, updated)
-        if before != after
-    ]
+    return _diff()
 
 
 def _rest_day(day):
