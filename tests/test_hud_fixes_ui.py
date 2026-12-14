@@ -110,7 +110,7 @@ class TestHudFixesUI(unittest.TestCase):
 
         self.assertIn("/css/style.css?v=3.1.8", html)
         self.assertIn("/css/workout.css?v=3.0.11", html)
-        self.assertIn("/js/app.js?v=3.1.42", html)
+        self.assertIn("/js/app.js?v=3.1.44", html)
         self.assertIn("./views/workout.js?v=3.0.33", app_js)
         self.assertIn("./components/capybara_chat.js?v=3.0.11", app_js)
         self.assertIn("./views/library.js?v=3.0.10", app_js)

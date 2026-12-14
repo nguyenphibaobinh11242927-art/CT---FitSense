@@ -666,6 +666,14 @@ class FitSenseApp {
       }
     });
 
+    const openLocalGoogleChooser = () => {
+      const customBox = document.getElementById("google-custom-account-box");
+      if (customBox) customBox.style.display = "none";
+      this.renderSavedGoogleAccounts();
+      document.getElementById("modal-google-chooser")?.classList.add("active");
+    };
+    this._openLocalGoogleChooser = openLocalGoogleChooser;
+
     // Google Sign-In Buttons -> Local Account Chooser on dev host unless custom Client ID configured
     const openGoogleChooser = () => {
       // Trigger real Google OAuth popup only when NOT in local chooser mode and custom/non-local GIS is configured
@@ -683,16 +691,15 @@ class FitSenseApp {
         }
       }
 
-      const customBox = document.getElementById("google-custom-account-box");
-      if (customBox) customBox.style.display = "none";
-      this.renderSavedGoogleAccounts();
-      document.getElementById("modal-google-chooser")?.classList.add("active");
+      openLocalGoogleChooser();
     };
 
     document.getElementById("gate-btn-google-login")?.addEventListener("click", openGoogleChooser);
     document.getElementById("gate-btn-google-register")?.addEventListener("click", openGoogleChooser);
+    document.getElementById("gate-btn-google-local-chooser")?.addEventListener("click", openLocalGoogleChooser);
     document.getElementById("btn-google-login")?.addEventListener("click", openGoogleChooser);
     document.getElementById("btn-google-register")?.addEventListener("click", openGoogleChooser);
+    document.getElementById("btn-google-local-chooser")?.addEventListener("click", openLocalGoogleChooser);
 
     // Save & Activate Google Client ID from UI
     document.getElementById("btn-save-google-config-id")?.addEventListener("click", async () => {
@@ -944,7 +951,9 @@ class FitSenseApp {
         if (customBox) {
           customBox.style.display = customBox.style.display === "none" ? "block" : "none";
           if (customBox.style.display === "block") {
-            document.getElementById("google-input-email")?.focus();
+            customBox.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+            document.getElementById("btn-submit-google-login")?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+            document.getElementById("google-input-email")?.focus({ preventScroll: true });
           }
         }
       });
@@ -991,8 +1000,9 @@ class FitSenseApp {
           console.warn("Google Token Client error:", err);
           if (err?.type === "popup_failed_to_open") {
             Toast.warning("Trình duyệt đang chặn cửa sổ Popup. Vui lòng cho phép popup để chọn tài khoản Google.");
-          } else if (err?.type && err.type !== "popup_closed") {
-            Toast.warning("Không thể mở Google Sign-In (" + err.type + "). Hãy truy cập qua http://localhost:8000 hoặc dùng Client ID riêng.");
+          } else if (err?.type && err.type !== "popup_closed" && err.type !== "popup_closed_by_user") {
+            Toast.warning("Không thể mở Google Sign-In (" + err.type + "). Đang mở bộ chọn tài khoản cục bộ / cấu hình Client ID.");
+            this._openLocalGoogleChooser?.();
           }
         },
       });
@@ -1164,10 +1174,15 @@ class FitSenseApp {
 
   setupModals() {
     document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
+      let pressedOnBackdrop = false;
+      backdrop.addEventListener("pointerdown", (e) => {
+        pressedOnBackdrop = e.target === backdrop;
+      });
       backdrop.addEventListener("click", (e) => {
-        if (e.target === backdrop) {
+        if (pressedOnBackdrop && e.target === backdrop) {
           backdrop.classList.remove("active");
         }
+        pressedOnBackdrop = false;
       });
     });
 

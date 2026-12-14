@@ -97,6 +97,9 @@
           </svg>
           <span>Đăng nhập bằng tài khoản Google</span>
         </button>
+        <button type="button" class="btn btn-outline btn-sm" id="gate-btn-google-local-chooser" style="width: 100%; margin-top: 0.45rem; font-size: 0.78rem;">
+          ⚙️ Chọn tài khoản cục bộ / Cấu hình Google Client ID
+        </button>
       </div>
 
       <!-- Panel 2: Register Form -->
@@ -344,6 +347,9 @@
           </svg>
           <span>Đăng nhập bằng tài khoản Google</span>
         </button>
+        <button type="button" class="btn btn-outline btn-sm" id="btn-google-local-chooser" style="width: 100%; margin-top: 0.45rem; font-size: 0.78rem;">
+          ⚙️ Chọn tài khoản cục bộ / Cấu hình Google Client ID
+        </button>
       </div>
 
       <!-- Form 2: Register -->
@@ -393,10 +399,10 @@
 
   <!-- Modal: Google Sign-In & Official Account Chooser (Identical to Google Sign-In in Image 2) -->
   <div class="modal-backdrop" id="modal-google-chooser">
-    <div class="modal-dialog google-account-dialog" style="max-width: 480px; background: #ffffff; color: #1f1f1f; border-radius: 28px; padding: 2.2rem 2.4rem; box-shadow: 0 10px 40px rgba(0,0,0,0.28); font-family: 'Roboto', 'Inter', -apple-system, sans-serif; position: relative;">
+    <div class="modal-dialog google-account-dialog" style="max-width: 480px; background: #ffffff; color: #1f1f1f; border-radius: 28px; padding: 1.5rem 1.85rem; box-shadow: 0 10px 40px rgba(0,0,0,0.28); font-family: 'Roboto', 'Inter', -apple-system, sans-serif; position: relative;">
       
       <!-- Top Google Brand Bar -->
-      <div style="display: flex; align-items: center; gap: 0.6rem; margin-bottom: 1.4rem;">
+      <div style="display: flex; align-items: center; gap: 0.6rem; margin-bottom: 0.9rem;">
         <svg viewBox="0 0 24 24" style="width: 22px; height: 22px;">
           <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
           <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
@@ -407,25 +413,25 @@
       </div>
 
       <!-- Main Chooser Header -->
-      <div style="margin-bottom: 1.5rem;">
-        <h2 style="font-size: 1.85rem; font-weight: 400; color: #1f1f1f; margin: 0 0 0.35rem 0; line-height: 1.25;">
+      <div style="margin-bottom: 1rem;">
+        <h2 style="font-size: 1.65rem; font-weight: 400; color: #1f1f1f; margin: 0 0 0.25rem 0; line-height: 1.25;">
           Choose an account
         </h2>
-        <p style="font-size: 1rem; color: #1f1f1f; margin: 0;">
+        <p style="font-size: 0.95rem; color: #1f1f1f; margin: 0;">
           to continue to <span style="font-weight: 600; color: #1a73e8;">FitSense</span>
         </p>
       </div>
 
       <!-- Container: Official Google One-Tap / Button (if GSI active) -->
-      <div id="google-gsi-official-container" style="display: none; justify-content: center; margin-bottom: 1rem;"></div>
+      <div id="google-gsi-official-container" style="display: none; justify-content: center; margin-bottom: 0.85rem;"></div>
 
       <!-- List of Google Accounts on this Device -->
-      <div id="google-accounts-picker-list" style="border-top: 1px solid #e0e0e0; border-bottom: 1px solid #e0e0e0; margin-bottom: 1.5rem;">
+      <div id="google-accounts-picker-list" style="border-top: 1px solid #e0e0e0; border-bottom: 1px solid #e0e0e0; margin-bottom: 1rem;">
         <!-- Injected dynamically via JavaScript -->
       </div>
 
       <!-- Expandable "Use another account" Input Box (Hidden by default) -->
-      <div id="google-custom-account-box" style="display: none; background: #f8f9fa; border: 1px solid #dadce0; border-radius: 12px; padding: 1.2rem; margin-bottom: 1.5rem;">
+      <div id="google-custom-account-box" style="display: none; background: #f8f9fa; border: 1px solid #dadce0; border-radius: 12px; padding: 1rem; margin-bottom: 1rem;">
         <div style="font-size: 0.92rem; font-weight: 600; color: #202124; margin-bottom: 0.4rem;">
           Đăng nhập tài khoản Google khác:
         </div>
@@ -717,6 +723,6 @@
   </div>
 
   <!-- Main ES6 Application Script with Cache-Busting Version -->
-  <script type="module" src="/js/app.js?v=3.1.42"></script>
+  <script type="module" src="/js/app.js?v=3.1.44"></script>
 </body>
 </html>
