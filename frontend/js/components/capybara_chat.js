@@ -297,7 +297,7 @@ export const CapybaraChat = {
         this.setVoiceStatus("Bật âm thanh để nghe Capybara đọc.");
         return;
       }
-      const lastReply = this.messages.findLast((message) => message.role === "assistant");
+      const lastReply = this.messages.findLast((message) => message.role === "assistant" && !message.isError);
       if (lastReply) void this.speakReply(lastReply.content);
     });
   },
@@ -477,7 +477,7 @@ export const CapybaraChat = {
     this.modal.classList.add("active");
 
     // Lock companion wandering & speech bubble while chat is open
-    import("./capybara.js?v=3.0.9").then((m) => {
+    import("./capybara.js?v=3.0.10").then((m) => {
       m.Capybara?.setChatOpen?.(true);
     });
 
@@ -496,7 +496,7 @@ export const CapybaraChat = {
     this.stopVoice();
 
     // Unlock companion & restore speech bubble cycle cleanly
-    import("./capybara.js?v=3.0.9").then((m) => {
+    import("./capybara.js?v=3.0.10").then((m) => {
       m.Capybara?.setChatOpen?.(false);
     });
   },
@@ -507,7 +507,9 @@ export const CapybaraChat = {
   },
 
   loadMessages() {
-    const cached = CapybaraStorage.readLocalHistory(this.activeUserKey);
+    const cached = CapybaraStorage.readLocalHistory(this.activeUserKey).filter(
+      (message) => message && !message.pending && !message.failed && !message.isError
+    );
     if (cached.length > 0) {
       let migrated = false;
       this.messages = cached.map((message) => {
@@ -543,7 +545,10 @@ export const CapybaraChat = {
 
   saveMessages(syncRemote = true) {
     if (!this.activeUserKey) return;
-    const localOk = CapybaraStorage.writeLocalHistory(this.activeUserKey, this.messages);
+    const persistable = this.messages.filter((m) => m && !m.pending && !m.failed && !m.isError);
+    const localOk = persistable.length === this.messages.length
+      ? CapybaraStorage.writeLocalHistory(this.activeUserKey, this.messages)
+      : CapybaraStorage.writeLocalHistory(this.activeUserKey, persistable);
     if (!localOk) {
       this.setSyncWarning("Không thể ghi cache trình duyệt (localStorage). Lịch sử có thể không giữ được sau khi tải lại trang.");
     }
@@ -552,7 +557,7 @@ export const CapybaraChat = {
       const userKeySnapshot = this.activeUserKey;
       const tokenSnapshot = this.activeSessionToken || API.auth.getSessionToken?.() || null;
       const versionSnapshot = this._syncVersion;
-      const messagesSnapshot = this.messages.slice();
+      const messagesSnapshot = persistable.slice();
 
       if (!tokenSnapshot) {
         this.setSyncWarning("Chưa có phiên xác thực máy chủ — dữ liệu hiện chỉ được lưu cục bộ trên trình duyệt.");
@@ -765,11 +770,33 @@ export const CapybaraChat = {
 
       const bubble = document.createElement("div");
       bubble.className = "capy-msg-bubble";
+      if (msg.isError) {
+        bubble.classList.add("capy-msg-error");
+        bubble.style.borderColor = "rgba(245, 158, 11, 0.55)";
+        bubble.style.background = "rgba(245, 158, 11, 0.09)";
+      }
 
       const contentEl = document.createElement("div");
       contentEl.className = "capy-msg-content";
       contentEl.innerHTML = this.formatMessageContent(msg.content);
       bubble.appendChild(contentEl);
+
+      if (msg.isError && msg.retryText) {
+        const actionsEl = document.createElement("div");
+        actionsEl.style.marginTop = "0.55rem";
+        const retryBtn = document.createElement("button");
+        retryBtn.type = "button";
+        retryBtn.className = "btn btn-outline btn-xs capy-retry-btn";
+        retryBtn.textContent = "🔄 Thử gửi lại";
+        retryBtn.addEventListener("click", () => {
+          if (this.isLoading || this.isConfirmingPlan) return;
+          this.messages = this.messages.filter((item) => item !== msg && item !== msg.failedUserMsg);
+          this.setSyncWarning(null);
+          void this.sendMessage(msg.retryText);
+        });
+        actionsEl.appendChild(retryBtn);
+        bubble.appendChild(actionsEl);
+      }
 
       if (msg.actionCard) {
         const cardEl = createActionCardElement(msg.actionCard, {
@@ -935,12 +962,14 @@ export const CapybaraChat = {
     const tokenSnapshot = this.activeSessionToken || API.auth.getSessionToken?.() || null;
     const versionSnapshot = this._syncVersion;
 
-    // 1. Add user message (persist locally immediately; remote sync happens after chat reply)
-    this.messages.push({
+    // 1. Add transient pending user message (persisted only after server reply succeeds)
+    const userMsg = {
       role: "user",
       content: text,
       time: this.getCurrentTime(),
-    });
+      pending: true,
+    };
+    this.messages.push(userMsg);
     this.saveMessages(false);
     this.renderMessages();
     this.scrollToBottom();
@@ -964,6 +993,9 @@ export const CapybaraChat = {
         || (userKeySnapshot && !this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot))) {
         return;
       }
+
+      delete userMsg.pending;
+      delete userMsg.failed;
 
       const actionCard = normalizeActionCard(res);
       this.pendingPlan = userKeySnapshot && res?.preview?.id && Array.isArray(res.preview.changes)
@@ -1016,10 +1048,19 @@ export const CapybaraChat = {
         || (userKeySnapshot && !this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot))) {
         return;
       }
-      if (userKeySnapshot) {
-        CapybaraStorage.setLocalDirty(userKeySnapshot, true);
-      }
+      delete userMsg.pending;
+      userMsg.failed = true;
       const msg = err?.message || "Không kết nối được với máy chủ FitSense. Bạn thử gửi lại nhé.";
+      this.messages.push({
+        role: "assistant",
+        content: msg,
+        time: this.getCurrentTime(),
+        mood: "worried",
+        emotion: "worried",
+        isError: true,
+        retryText: text,
+        failedUserMsg: userMsg,
+      });
       this.setSyncWarning(msg);
       Toast.warning(msg);
       this.saveMessages(false);

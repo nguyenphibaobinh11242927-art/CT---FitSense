@@ -1134,7 +1134,7 @@ export const ProgressView = {
         document.dispatchEvent(new CustomEvent("capy:plan-updated", {
           detail: { source: "progress", autoApplied: Boolean(autoApply) },
         }));
-        import("../components/capybara.js?v=3.0.9").then((m) => m.Capybara.refresh());
+        import("../components/capybara.js?v=3.0.10").then((m) => m.Capybara.refresh());
         await this.render(true);
 
         const recContainer = document.getElementById("eval-recommendation-container");

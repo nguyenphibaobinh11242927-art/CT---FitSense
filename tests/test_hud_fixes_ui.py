@@ -110,11 +110,11 @@ class TestHudFixesUI(unittest.TestCase):
 
         self.assertIn("/css/style.css?v=3.1.6", html)
         self.assertIn("/css/workout.css?v=3.0.10", html)
-        self.assertIn("/js/app.js?v=3.1.36", html)
+        self.assertIn("/js/app.js?v=3.1.37", html)
         self.assertIn("./views/workout.js?v=3.0.32", app_js)
-        self.assertIn("./components/capybara_chat.js?v=3.0.10", app_js)
+        self.assertIn("./components/capybara_chat.js?v=3.0.11", app_js)
         self.assertIn("./views/library.js?v=3.0.9", app_js)
-        self.assertIn("./views/progress.js?v=3.0.16", app_js)
+        self.assertIn("./views/progress.js?v=3.0.17", app_js)
         self.assertIn("./components/space-bg.js?v=3.1.2", app_js)
 
         style_css = open(os.path.join(self.base_dir, "frontend", "css", "style.css"), "r", encoding="utf-8").read()
