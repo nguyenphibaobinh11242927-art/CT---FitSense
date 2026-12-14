@@ -2213,5 +2213,36 @@ def test_session_switch_ready_state_honest_depth_and_calf_raise_classification()
         assert soft_lock["rep_count"] == 1
 
 
+def test_capybara_status_partial_workout_keeps_fair_streak_and_uses_partial_quote():
+    from datetime import date
+    from backend.main import app
+    from backend.routers import capybara, progress
+
+    client = TestClient(app)
+    today_iso = date.today().isoformat()
+    partial_history = [
+        {
+            "id": "partial-1",
+            "actual_date": today_iso,
+            "exercise_id": "squat",
+            "exercise_name": "Squat Thể dục",
+            "reps": 4,
+            "completed_reps": 4,
+            "duration_sec": 45,
+            "completion_rate": 20.0,
+            "status": "completed",
+        }
+    ]
+
+    with patch.object(progress, "_resolve_progress_lists_for_request", return_value=(None, partial_history, [], False)):
+        res = client.get("/api/capybara/status")
+        assert res.status_code == 200
+        data = res.json()
+        assert data["has_worked_out_today"] is False
+        assert data["mood"] == "reminder"
+        assert data["quote"] in capybara.QUOTES_PARTIAL
+        assert data["all_quotes"] == capybara.QUOTES_PARTIAL
+
+
 if __name__ == "__main__":
     unittest.main()

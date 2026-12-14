@@ -1053,61 +1053,13 @@ export const PlannerView = {
     };
 
     // Start entire day workout
-    container.querySelector("#btn-start-day-workout")?.addEventListener("click", async () => {
-      const isToday = activeDay.day.toLowerCase() === todayName.toLowerCase();
-      if (!isToday) {
-        const confirmed = await showConfirmModal({
-          title: "Xác Nhận Đổi Buổi Tập",
-          subtitle: "FitSense Adaptive Assistant",
-          icon: "🔀",
-          message: `
-            <div style="background: rgba(56, 189, 248, 0.08); border-left: 3px solid var(--accent-cyan); padding: 0.75rem 1rem; border-radius: 6px; margin-bottom: 0.85rem;">
-              Bạn đang chọn tập giáo án của <b>${activeDay.day}</b> thay cho buổi hôm nay (<b>${todayName}</b>).
-            </div>
-            <p style="margin-bottom: 0.5rem;">FitSense AI sẽ tự động chuyển buổi tập này về hôm nay và sắp xếp lại các ngày còn lại trong tuần để cân bằng nhóm cơ & ngày nghỉ.</p>
-            <p style="color: var(--text-muted); font-size: 0.85rem; margin-bottom: 0;">Bạn có muốn tiếp tục không?</p>
-          `,
-          confirmText: "Đồng ý",
-          cancelText: "Hủy bỏ",
-          confirmClass: "btn btn-cyan",
-        });
-        if (!confirmed) return;
-      }
+    container.querySelector("#btn-start-day-workout")?.addEventListener("click", async (e) => {
+      if (this._startingWorkout) return;
+      const startDayBtn = e.currentTarget;
+      this._startingWorkout = true;
+      if (startDayBtn) startDayBtn.disabled = true;
 
       try {
-        const res = await API.planner.startDayWorkout(activeDay.day, true);
-        if (res.rearranged) {
-          Toast.success(`✨ ${res.message}`);
-          document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
-            detail: {source: "planner", message: res.message || "Đã đổi lịch tập xong rồi nhé!"},
-          }));
-          this.scheduleData = await API.planner.getWeek();
-          const newTodayIdx = this.scheduleData.schedule.findIndex(d => d.day.toLowerCase() === todayName.toLowerCase());
-          if (newTodayIdx !== -1) this.activeDayIndex = newTodayIdx;
-          this.renderContent();
-        } else {
-          Toast.success(`🚀 Bắt đầu buổi tập ${activeDay.day}!`);
-        }
-
-        const currentActive = res.active_workout || activeDay;
-        const firstEx = currentActive.exercises?.[0];
-        if (firstEx) {
-          await startWorkoutWithSafetyCheck(
-            firstEx,
-            res.rearranged ? todayName : activeDay.day,
-            currentActive.exercises || [firstEx]
-          );
-        }
-      } catch (err) {
-        Toast.error("Lỗi khởi động buổi tập: " + err.message);
-      }
-    });
-
-    // Start single exercise
-    container.querySelectorAll(".btn-start-planner-ex").forEach((b) => {
-      b.addEventListener("click", async () => {
-        const exercise = activeDay.exercises[Number(b.dataset.exIndex)];
-        let workoutDay = activeDay.day;
         const isToday = activeDay.day.toLowerCase() === todayName.toLowerCase();
         if (!isToday) {
           const confirmed = await showConfirmModal({
@@ -1116,9 +1068,9 @@ export const PlannerView = {
             icon: "🔀",
             message: `
               <div style="background: rgba(56, 189, 248, 0.08); border-left: 3px solid var(--accent-cyan); padding: 0.75rem 1rem; border-radius: 6px; margin-bottom: 0.85rem;">
-                Bạn đang chọn bài tập thuộc <b>${activeDay.day}</b> thay cho hôm nay (<b>${todayName}</b>).
+                Bạn đang chọn tập giáo án của <b>${activeDay.day}</b> thay cho buổi hôm nay (<b>${todayName}</b>).
               </div>
-              <p style="margin-bottom: 0.5rem;">FitSense AI sẽ tự động sắp xếp lại giáo án tuần này để tối ưu chu kỳ hồi phục cơ bắp.</p>
+              <p style="margin-bottom: 0.5rem;">FitSense AI sẽ tự động chuyển buổi tập này về hôm nay và sắp xếp lại các ngày còn lại trong tuần để cân bằng nhóm cơ & ngày nghỉ.</p>
               <p style="color: var(--text-muted); font-size: 0.85rem; margin-bottom: 0;">Bạn có muốn tiếp tục không?</p>
             `,
             confirmText: "Đồng ý",
@@ -1126,28 +1078,95 @@ export const PlannerView = {
             confirmClass: "btn btn-cyan",
           });
           if (!confirmed) return;
-          try {
-            const res = await API.planner.startDayWorkout(activeDay.day, true);
-            if (res.rearranged) {
-              workoutDay = todayName;
-              Toast.success(`✨ ${res.message}`);
-              document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
-                detail: {source: "planner", message: res.message || "Đã đổi lịch tập xong rồi nhé!"},
-              }));
-              this.scheduleData = await API.planner.getWeek();
-              const newTodayIdx = this.scheduleData.schedule.findIndex(d => d.day.toLowerCase() === todayName.toLowerCase());
-              if (newTodayIdx !== -1) this.activeDayIndex = newTodayIdx;
-              this.renderContent();
-            }
-          } catch (e) {
-            console.warn("Could not reschedule:", e);
-          }
         }
-        await startWorkoutWithSafetyCheck(
-          exercise,
-          workoutDay,
-          activeDay.exercises.slice(Number(b.dataset.exIndex))
-        );
+
+        try {
+          const res = await API.planner.startDayWorkout(activeDay.day, true);
+          if (res.rearranged) {
+            Toast.success(`✨ ${res.message}`);
+            document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+              detail: {source: "planner", message: res.message || "Đã đổi lịch tập xong rồi nhé!"},
+            }));
+            this.scheduleData = await API.planner.getWeek();
+            const newTodayIdx = this.scheduleData.schedule.findIndex(d => d.day.toLowerCase() === todayName.toLowerCase());
+            if (newTodayIdx !== -1) this.activeDayIndex = newTodayIdx;
+            this.renderContent();
+          } else {
+            Toast.success(`🚀 Bắt đầu buổi tập ${activeDay.day}!`);
+          }
+
+          const currentActive = res.active_workout || activeDay;
+          const firstEx = currentActive.exercises?.[0];
+          if (firstEx) {
+            await startWorkoutWithSafetyCheck(
+              firstEx,
+              res.rearranged ? todayName : activeDay.day,
+              currentActive.exercises || [firstEx]
+            );
+          }
+        } catch (err) {
+          Toast.error("Lỗi khởi động buổi tập: " + err.message);
+        }
+      } finally {
+        this._startingWorkout = false;
+        if (startDayBtn?.isConnected) startDayBtn.disabled = false;
+      }
+    });
+
+    // Start single exercise
+    container.querySelectorAll(".btn-start-planner-ex").forEach((b) => {
+      b.addEventListener("click", async () => {
+        if (this._startingWorkout) return;
+        this._startingWorkout = true;
+        b.disabled = true;
+
+        try {
+          const exercise = activeDay.exercises[Number(b.dataset.exIndex)];
+          let workoutDay = activeDay.day;
+          const isToday = activeDay.day.toLowerCase() === todayName.toLowerCase();
+          if (!isToday) {
+            const confirmed = await showConfirmModal({
+              title: "Xác Nhận Đổi Buổi Tập",
+              subtitle: "FitSense Adaptive Assistant",
+              icon: "🔀",
+              message: `
+                <div style="background: rgba(56, 189, 248, 0.08); border-left: 3px solid var(--accent-cyan); padding: 0.75rem 1rem; border-radius: 6px; margin-bottom: 0.85rem;">
+                  Bạn đang chọn bài tập thuộc <b>${activeDay.day}</b> thay cho hôm nay (<b>${todayName}</b>).
+                </div>
+                <p style="margin-bottom: 0.5rem;">FitSense AI sẽ tự động sắp xếp lại giáo án tuần này để tối ưu chu kỳ hồi phục cơ bắp.</p>
+                <p style="color: var(--text-muted); font-size: 0.85rem; margin-bottom: 0;">Bạn có muốn tiếp tục không?</p>
+              `,
+              confirmText: "Đồng ý",
+              cancelText: "Hủy bỏ",
+              confirmClass: "btn btn-cyan",
+            });
+            if (!confirmed) return;
+            try {
+              const res = await API.planner.startDayWorkout(activeDay.day, true);
+              if (res.rearranged) {
+                workoutDay = todayName;
+                Toast.success(`✨ ${res.message}`);
+                document.dispatchEvent(new CustomEvent("capy:schedule-changed", {
+                  detail: {source: "planner", message: res.message || "Đã đổi lịch tập xong rồi nhé!"},
+                }));
+                this.scheduleData = await API.planner.getWeek();
+                const newTodayIdx = this.scheduleData.schedule.findIndex(d => d.day.toLowerCase() === todayName.toLowerCase());
+                if (newTodayIdx !== -1) this.activeDayIndex = newTodayIdx;
+                this.renderContent();
+              }
+            } catch (e) {
+              console.warn("Could not reschedule:", e);
+            }
+          }
+          await startWorkoutWithSafetyCheck(
+            exercise,
+            workoutDay,
+            activeDay.exercises.slice(Number(b.dataset.exIndex))
+          );
+        } finally {
+          this._startingWorkout = false;
+          if (b.isConnected) b.disabled = false;
+        }
       });
     });
 

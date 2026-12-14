@@ -55,12 +55,59 @@ QUOTES_DONE = [
     "Nghỉ ngơi thật tốt để ngày mai tiếp tục bứt phá giới hạn nha bạn tôi ơi! 🛌⚡",
 ]
 
+QUOTES_PARTIAL = [
+    "Bạn đã khởi động buổi tập hôm nay rồi! Tập thêm để đạt ≥50% hoặc ≥10 phút và ghi nhận chuỗi streak nhé! 🦫🔥",
+    "Bước đầu rất tốt rồi! Hoàn thành đủ ≥50% bài tập hôm nay là chuỗi streak sẽ được tính ngay! 💪✨",
+    "Cố thêm chút nữa bạn ơi! Đạt ≥50% bài tập hoặc ≥10 phút hôm nay để Capybara chúc mừng chuỗi streak nha! 🍊🏁",
+]
+
+
+def _is_positive_metric(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0
+
+
+def _has_partial_workout_today(
+    history: list[dict[str, Any]],
+    reference_date: date | None = None,
+) -> bool:
+    today_iso = (reference_date or date.today()).isoformat()
+    for record in history:
+        if not isinstance(record, dict) or record.get("status") == "abandoned":
+            continue
+        actual_date = record.get("actual_date")
+        completed_at = record.get("completed_at")
+        matches_today = actual_date == today_iso or (
+            not actual_date and isinstance(completed_at, str) and completed_at[:10] == today_iso
+        )
+        if not matches_today:
+            continue
+        reps = record.get("completed_reps", record.get("reps", record.get("actual_reps")))
+        duration = record.get("active_seconds", record.get("duration_sec", record.get("duration_seconds")))
+        if _is_positive_metric(reps) or _is_positive_metric(duration):
+            return True
+        exercises = record.get("exercises")
+        if isinstance(exercises, list) and any(
+            isinstance(sub, dict)
+            and (
+                _is_positive_metric(sub.get("reps", sub.get("actual_reps")))
+                or _is_positive_metric(sub.get("duration_sec", sub.get("duration_seconds")))
+            )
+            for sub in exercises
+        ):
+            return True
+    return False
+
 
 @router.get("/status")
 def get_capybara_status(request: Request = None):
     _, history_snap, _, _ = progress._resolve_progress_lists_for_request(request)
     worked_out = compute_streak(history_snap)["has_worked_out_today"]
-    quotes = QUOTES_DONE if worked_out else QUOTES_PENDING
+    if worked_out:
+        quotes = QUOTES_DONE
+    elif _has_partial_workout_today(history_snap):
+        quotes = QUOTES_PARTIAL
+    else:
+        quotes = QUOTES_PENDING
     quote = random.choice(quotes)
     mood = "happy" if worked_out else "reminder"
     svg = CAPY_SVG_HAPPY if worked_out else CAPY_SVG_SAD

@@ -316,7 +316,7 @@ export const ProgressView = {
           <h3 style="font-size: 1.25rem; font-weight: 800; margin-bottom: 1rem; display: flex; align-items: center; gap: 0.5rem;">
             🥇 Kỷ lục Động tác Tốt nhất (Personal Records - PRs)
           </h3>
-          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 1rem;">
+          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 1rem;">
             ${Object.entries(prs).map(([name, val]) => `
               <div class="fitsense-card" style="padding: 1.1rem; text-align: center;">
                 <div style="font-size: 0.88rem; color: var(--text-secondary); margin-bottom: 0.3rem;">${escapeHtml(name)}</div>
