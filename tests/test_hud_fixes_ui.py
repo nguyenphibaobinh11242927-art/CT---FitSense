@@ -108,9 +108,9 @@ class TestHudFixesUI(unittest.TestCase):
         with open(self.app_js_path, "r", encoding="utf-8") as f:
             app_js = f.read()
 
-        self.assertIn("/css/style.css?v=3.1.7", html)
+        self.assertIn("/css/style.css?v=3.1.8", html)
         self.assertIn("/css/workout.css?v=3.0.11", html)
-        self.assertIn("/js/app.js?v=3.1.41", html)
+        self.assertIn("/js/app.js?v=3.1.42", html)
         self.assertIn("./views/workout.js?v=3.0.33", app_js)
         self.assertIn("./components/capybara_chat.js?v=3.0.11", app_js)
         self.assertIn("./views/library.js?v=3.0.10", app_js)

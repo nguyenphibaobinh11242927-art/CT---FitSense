@@ -612,13 +612,13 @@ export const PlannerView = {
                   <table class="fitsense-table" id="table-edit-day-exercises">
                     <thead>
                       <tr>
-                        <th style="min-width: 260px;">Tên bài tập (Chọn thư viện 28 bài hoặc tự gõ)</th>
-                        <th class="col-num" style="width: 86px;">Sets</th>
-                        <th class="col-num" style="width: 94px;">Reps</th>
-                        <th class="col-num" style="width: 88px;">Giữ (s)</th>
-                        <th class="col-num" style="width: 92px;">Nghỉ (s)</th>
-                        <th style="min-width: 150px;">Nhóm cơ</th>
-                        <th class="col-num" style="width: 58px;">Xóa</th>
+                        <th style="width: 31%;">Tên bài tập (28 bài / tự nhập)</th>
+                        <th class="col-num" style="width: 8.5%;">Sets</th>
+                        <th class="col-num" style="width: 10.5%;">Reps</th>
+                        <th class="col-num" style="width: 9%;">Giữ (s)</th>
+                        <th class="col-num" style="width: 9%;">Nghỉ (s)</th>
+                        <th style="width: 24%;">Nhóm cơ</th>
+                        <th class="col-num" style="width: 8%;">Xóa</th>
                       </tr>
                     </thead>
                     <tbody>

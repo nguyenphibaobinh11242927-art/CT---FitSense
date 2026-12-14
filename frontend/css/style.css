@@ -1121,30 +1121,42 @@ body.hud-media-active .capy-avatar-wrap {
 }
 
 /* Weekly Planner Custom Lesson Editor Table & Combobox */
+#table-edit-day-exercises {
+  table-layout: fixed;
+  width: 100%;
+}
+
+@media (max-width: 680px) {
+  #table-edit-day-exercises {
+    min-width: 640px;
+  }
+}
+
 #table-edit-day-exercises th {
-  padding: 0.75rem 0.55rem;
+  padding: 0.6rem 0.35rem;
   vertical-align: middle;
+  font-size: 0.72rem;
 }
 
 #table-edit-day-exercises th:first-child {
-  padding-left: 0.9rem;
+  padding-left: 0.65rem;
 }
 
 #table-edit-day-exercises th:last-child {
-  padding-right: 0.75rem;
+  padding-right: 0.5rem;
 }
 
 #table-edit-day-exercises td {
-  padding: 0.75rem 0.55rem;
+  padding: 0.55rem 0.35rem;
   vertical-align: top;
 }
 
 #table-edit-day-exercises td:first-child {
-  padding-left: 0.9rem;
+  padding-left: 0.65rem;
 }
 
 #table-edit-day-exercises td:last-child {
-  padding-right: 0.75rem;
+  padding-right: 0.5rem;
 }
 
 #table-edit-day-exercises th.col-num,
@@ -1154,21 +1166,21 @@ body.hud-media-active .capy-avatar-wrap {
 }
 
 #table-edit-day-exercises .form-control {
-  padding: 0.55rem 0.75rem;
-  font-size: 0.9rem;
+  padding: 0.45rem 0.5rem;
+  font-size: 0.85rem;
   line-height: 1.35;
 }
 
 #table-edit-day-exercises .ex-num-input {
   width: 100%;
-  min-width: 68px;
-  padding: 0.55rem 0.45rem;
+  min-width: 46px;
+  padding: 0.45rem 0.25rem;
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
 
 #table-edit-day-exercises .ex-row-reps {
-  min-width: 76px;
+  min-width: 54px;
 }
 
 #table-edit-day-exercises .form-control.is-invalid {
