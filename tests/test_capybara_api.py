@@ -327,6 +327,73 @@ def test_reading_the_schedule_does_not_complete_a_pending_move(env, monkeypatch)
     assert weekly_action_storage.read_plan(EMAIL_A) is None
 
 
+@pytest.mark.parametrize("message", ["Tuần này mình tập 2 buổi rồi.", "Tuần sau mình không tập 4 buổi"])
+def test_reporting_or_negating_training_never_changes_rest_days(env, monkeypatch, message):
+    client, _plan, _history = env
+    planner.USER_SCHEDULES[EMAIL_A] = deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)
+    monkeypatch.setattr(
+        capybara_agent, "complete_with_ollama",
+        lambda *_args, **_kwargs: json.dumps({
+            "intent": "RESCHEDULE_DELOAD", "skill": "rest_days", "reply": "Capy sẽ đổi lịch.",
+            "params": {"week": "current", "rest_days": 5},
+        }),
+    )
+
+    reply = client.post(CHAT, headers=TOKEN_A, json={"message": message}).json()
+    assert reply["skill"] is None
+    assert reply["preview"] is None
+    assert weekly_action_storage.read_plan(EMAIL_A) is None
+
+
+def test_calendar_date_reads_the_matching_week(env):
+    client, plan, _history = env
+    this_thursday = capybara.date.today() + timedelta(days=1)
+    next_thursday = this_thursday + timedelta(days=7)
+    next_plan = deepcopy(plan)
+    next_plan[3].update(is_rest=False, exercises=[{
+        "id": "glute_bridge", "name": "Glute Bridge", "sets": 3, "reps": 10,
+    }])
+    weekly_action_storage.save_plan(EMAIL_A, next_plan, next_thursday)
+
+    reply = client.post(CHAT, headers=TOKEN_A, json={"message": f"Cho mình xem lịch tập thứ 5 ngày {next_thursday:%d/%m}"}).json()
+    assert f"Thứ 5 tuần sau ({next_thursday:%d/%m/%Y}): Glute Bridge" in reply["reply"]
+    assert reply["preview"] is None
+    conflict = client.post(CHAT, headers=TOKEN_A, json={"message": f"Cho mình xem lịch tập thứ 4 ngày {next_thursday:%d/%m}"}).json()
+    assert "Bạn muốn xem lịch theo thứ hay theo ngày" in conflict["reply"]
+    assert conflict["preview"] is None
+
+
+@pytest.mark.parametrize("follow_up", [False, True])
+def test_move_to_day_after_tomorrow(env, follow_up):
+    client, _plan, _history = env
+    if follow_up:
+        initial = client.post(CHAT, headers=TOKEN_A, json={"message": "Dời lịch thứ 4"}).json()
+        assert initial["preview"] is None
+    message = "Ngày mốt" if follow_up else "Dời lịch thứ 4 sang ngày mốt"
+
+    reply = client.post(CHAT, headers=TOKEN_A, json={"message": message}).json()
+    assert reply["action"] == "move_workout_day"
+    assert reply["preview"]
+    assert (reply["params"]["from_day"], reply["params"]["to_day"]) == ("Thứ 4", "Thứ 6")
+    assert weekly_action_storage.read_plan(EMAIL_A) is None
+
+
+def test_deload_respects_request_to_keep_sets(env, monkeypatch):
+    client, _plan, _history = env
+    monkeypatch.setattr(
+        capybara_agent, "complete_with_ollama",
+        lambda *_args, **_kwargs: '{"intent":"QA_FITNESS_APP","reply":"Capy sẽ giữ nguyên lịch."}',
+    )
+
+    reply = client.post(CHAT, headers=TOKEN_A, json={"message": "Giảm tải 30%, không giảm số hiệp"}).json()
+    assert reply["preview"]
+    assert reply["params"]["percentage"] == 0.3
+    change = reply["diff"]["changes"][0]
+    assert (change["old_exercise"]["reps"], change["new_exercise"]["reps"]) == (10, 7)
+    assert change["old_exercise"]["sets"] == change["new_exercise"]["sets"] == 3
+    assert weekly_action_storage.read_plan(EMAIL_A) is None
+
+
 def test_brief_and_weekly_review_use_auth_account_data(env):
     client, _plan, _history = env
     today = capybara.date.today()

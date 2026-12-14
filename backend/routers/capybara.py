@@ -399,19 +399,32 @@ def chat_with_capybara(
         _PENDING_PLANS.pop(token, None)
         if reply.skill != "rest_days":
             _REST_CONTEXT.pop(token, None)
-    schedule_day = requested_schedule_day(payload.message, today)
+    try:
+        schedule_day = requested_schedule_day(payload.message, today)
+    except ValueError as exc:
+        with weekly_action_storage.PLAN_LOCK:
+            _MOVE_CONTEXT.pop(token, None)
+        result.update(intent="QA_FITNESS_APP", action=None, skill=None, params=IntentParams(), reply=f"{exc} 🦫✨")
+        return _save_chat_reply(email, payload.message, result)
     if schedule_day and not (reply.action or reply.skill):
         with weekly_action_storage.PLAN_LOCK:
             _MOVE_CONTEXT.pop(token, None)
         if email is None:
             result["reply"] = "Bạn đăng nhập để Capy xem lịch tập nhé. 🦫✨"
         else:
-            try:
-                day = next(item for item in planner.get_user_schedule(email) if item["day"] == schedule_day)
-                result.update(intent="QA_FITNESS_APP", reply=f"{schedule_day} tuần này: {_describe_day(day)}. 🦫✨")
-            except (OSError, ValueError, HTTPException, StopIteration):
-                logger.exception("Could not read schedule for %s", user_history_key(email)[:16])
-                result["reply"] = "Capy chưa đọc được lịch tập. Bạn thử lại nhé. 🦫✨"
+            week_offset = (_monday(schedule_day) - _monday(today)).days
+            if week_offset not in (0, 7):
+                result["reply"] = "Capy có thể xem lịch tuần này và tuần sau. Bạn mở mục Kế hoạch để xem thêm nhé. 🦫✨"
+            else:
+                try:
+                    week = _target_schedule(email, today, next_week=week_offset == 7)
+                    day = week[schedule_day.weekday()]
+                    label = "tuần này" if not week_offset else f"tuần sau ({schedule_day:%d/%m/%Y})"
+                    result["reply"] = f"{day['day']} {label}: {_describe_day(day)}. 🦫✨"
+                except (OSError, ValueError, HTTPException, IndexError):
+                    logger.exception("Could not read schedule for %s", user_history_key(email)[:16])
+                    result["reply"] = "Capy chưa đọc được lịch tập. Bạn thử lại nhé. 🦫✨"
+            result["intent"] = "QA_FITNESS_APP"
     elif reply.action or reply.skill:
         if email is None:
             message = "Bạn đăng nhập để Capy cập nhật lịch tập nhé." if reply.action else "Bạn đăng nhập để Capy xem lịch tập nhé."

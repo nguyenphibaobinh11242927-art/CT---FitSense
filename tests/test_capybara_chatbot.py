@@ -67,6 +67,14 @@ def test_move_does_not_treat_next_monday_as_part_of_this_week():
     assert "trong tuần này" in result.reply
 
 
+def test_move_to_day_after_tomorrow_cannot_cross_into_next_week():
+    result = capybara_agent.classify_intent("Dời lịch thứ 7 sang ngày mốt", today=date(2026, 12, 19))
+    assert result.params.from_day == "Thứ 7"
+    assert result.params.to_day is None
+    assert result.action is None
+    assert "trong tuần này" in result.reply
+
+
 def test_disconnected_ollama_reports_a_connection_error(monkeypatch):
     def disconnected(*_args, **_kwargs):
         raise local_ai.requests.ConnectionError

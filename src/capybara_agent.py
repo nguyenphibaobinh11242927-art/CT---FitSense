@@ -1,6 +1,6 @@
 """Capybara's Vietnamese chat response and action proposals for SCRUM-30."""
 
-from datetime import date
+from datetime import date, timedelta
 from functools import lru_cache
 import json
 import re
@@ -127,6 +127,7 @@ _SCHEDULE_VERB = r"(?:doi|chuyen|lui|hoan|giam|deload|tap nhe|bo|go|ngung|cho (?
 _DECLINE_CHANGE = re.compile(
     rf"\b(?:(?:dung|khoi) |(?:khong|chua) (?:(?:can|muon) )?){_SCHEDULE_VERB}\b"
 )
+_KEEP_SETS = re.compile(r"\b(?:khong (?:can )?|dung |khoi )giam (?:so )?(?:hiep|set(?:s)?)\b")
 _NON_ACTION = re.compile(
     r"^(?:hom nay[,.]? )?(?:(?:minh|toi|em) )?(?:"
     r"khong (?:(?:con|bi|thay|he) )?(?:dau|nhuc|sung|chan thuong)|"
@@ -145,8 +146,10 @@ _PLAN_QUERY = re.compile(r"\b(?:xem (?:ke hoach|lich(?: tap)?)|tap (?:gi|bai nao
 _PAST_REPORT = re.compile(r"\bda (?:tap|nghi|doi lich|giam tai)\b")
 _REQUEST = re.compile(r"\b(?:muon|hay|giup|minh can|ap dung|cho minh)\b")
 _DAY = re.compile(
-    r"\b(?:thu ?[2-7]|thu (?:hai|ba|tu|nam|sau|bay)|t[2-7]|chu nhat|cn|hom nay|ngay mai)\b"
+    r"\b(?:thu ?[2-7]|thu (?:hai|ba|tu|nam|sau|bay)|t[2-7]|chu nhat|cn|hom nay|ngay mai|ngay mot)\b"
 )
+_RELATIVE_DAYS = {"hom nay": 0, "ngay mai": 1, "ngay mot": 2}
+_CALENDAR_DATE = re.compile(r"\b(?:(\d{4}-\d{2}-\d{2})|(\d{1,2})/(\d{1,2})(?:/(\d{4}))?)(?![\w/])")
 _OTHER_DATE = re.compile(r"\b(?:mai|ngay mot|hom qua|(?:hom|ngay) khac|ngay \d{1,2}|vao \d{1,2} \d{1,2}|tuan (?:nay|sau|toi|truoc)|ca tuan|thang (?:nay|sau|toi)|lau dai)\b")
 _DAY_INDEX = {
     **{f"thu {word}": index for index, word in enumerate(("hai", "ba", "tu", "nam", "sau", "bay"))},
@@ -171,7 +174,13 @@ _WEEK = re.compile(r"\btuan (?:nay|sau|toi)\b")
 _REST_COUNT = re.compile(r"\bnghi\s+(?:(?:dung|chi|con)\s+)*(\d+|khong|mot|hai|ba|bon|nam|sau)\s+ngay\b")
 _REST_OPTIONS = re.compile(r"\bnghi (?:\d+|mot|hai|ba|bon|nam|sau)(?: ngay)? (?:hay|hoac) (?:\d+|mot|hai|ba|bon|nam|sau) ngay\b")
 _TRAIN_COUNT = re.compile(r"\btap (?:chi |dung )*(\d+|mot|hai|ba|bon|nam|sau|bay) (?:buoi|ngay)\b")
-_REST_DAY = re.compile(r"\b(?:giu(?: ngay)? nghi|(?:cho )?nghi|ngay nghi(?: la| vao)?)\s+")
+_TRAINING_PREFERENCE = re.compile(
+    r"\b(?:muon|dinh|du kien|chi rang|chi co the|cho (?:minh|toi|em)|giup (?:minh|toi|em)) tap\b"
+    r"|\b(?:chi tap|tap (?:chi|dung))\b"
+)
+_DENIED_TRAINING = re.compile(r"\b(?:khong|chua|dung|khoi) (?:(?:muon|can|the|duoc) )?tap\b")
+_REPORTED_TRAINING = re.compile(r"\b(?:da|vua) tap\b|\b(?:buoi|ngay) (?:xong|roi)\b")
+_REST_DAY = re.compile(rf"\b(?:giu(?: ngay)? nghi|(?:cho )?nghi|ngay nghi(?: la| vao)?) ({_DAY.pattern})")
 _KEEP_REST_DAY = re.compile(rf"\b(?:giu (?:ngay )?({_DAY.pattern}) (?:(?:la|lam) )?ngay nghi|de ({_DAY.pattern}) nghi)\b")
 _REST_WORDS = {"khong": 0, "mot": 1, "hai": 2, "ba": 3, "bon": 4, "nam": 5, "sau": 6, "bay": 7}
 _WEEKLY_REVIEW = re.compile(
@@ -202,11 +211,9 @@ def _reply(intent: Intent, message: str, *, action: Action | None = None,
 
 
 def _resolve_day(token: str, today: date) -> str | None:
-    if token == "hom nay":
-        return DAYS[today.weekday()]
-    if token == "ngay mai":
-        tomorrow = today.weekday() + 1
-        return DAYS[tomorrow] if tomorrow < len(DAYS) else None
+    if token in _RELATIVE_DAYS:
+        index = today.weekday() + _RELATIVE_DAYS[token]
+        return DAYS[index] if index < len(DAYS) else None
     index = _DAY_INDEX.get(token)
     return DAYS[index if index is not None else int(token[-1]) - 2]
 
@@ -385,15 +392,24 @@ def _offline_qa(text: str) -> CapybaraReply:
     return _reply("QA_FITNESS_APP", answer)
 
 
+def _requested_training_counts(text: str) -> list[str]:
+    if _DENIED_TRAINING.search(text) or _REPORTED_TRAINING.search(text) or _ALTERNATIVE.search(text):
+        return []
+    if _TRAINING_PREFERENCE.search(text) or _KEEP_REST_DAY.search(text) or _REST_DAY.search(text):
+        return _TRAIN_COUNT.findall(text)
+    return []
+
+
 def _rest_preferences(text: str, today: date, previous: IntentParams | None) -> IntentParams | None:
     counts = _REST_COUNT.findall(text)
     short_day = re.sub(r"[.,!? ]*(?:nhe|di|thoi|a)?[.,!? ]*$", "", text).strip()
     keep_day = _KEEP_REST_DAY.search(text)
-    day_match = _DAY.search(text) if _REST_DAY.search(text) else _DAY.fullmatch(short_day)
-    day = next(filter(None, keep_day.groups())) if keep_day else day_match[0] if day_match else None
+    rest_day = _REST_DAY.search(text)
+    short_match = _DAY.fullmatch(short_day)
+    day = next(filter(None, keep_day.groups())) if keep_day else rest_day[1] if rest_day else short_match[0] if short_match else None
     weeks = _WEEK.findall(text)
     week = ("current" if weeks[-1] == "tuan nay" else "next") if weeks else None
-    training_counts = _TRAIN_COUNT.findall(text) if week and not _ALTERNATIVE.search(text) else []
+    training_counts = _requested_training_counts(text) if week else []
     is_week_answer = bool(_WEEK.fullmatch(short_day))
     if not counts and not training_counts and not (previous and (day or is_week_answer)):
         return None
@@ -428,12 +444,40 @@ def requests_preview_confirmation(message: str) -> bool:
     return bool(_CONFIRM_DRAFT.fullmatch(_normalize(message)))
 
 
-def requested_schedule_day(message: str, today: date) -> str | None:
+def requested_schedule_day(message: str, today: date) -> date | None:
     text = _normalize(message)
-    if not _PLAN_QUERY.search(text) or _MOVE.search(text) or _DELOAD.search(text) or _move_outside_week(text, today):
+    if not _PLAN_QUERY.search(text) or _MOVE.search(text) or _DELOAD.search(text):
         return None
-    days = {_resolve_day(day[0], today) for day in _DAY.finditer(text)}
-    return next(iter(days)) if len(days) == 1 else None
+    tokens = [match[0] for match in _DAY.finditer(text)]
+    calendar_dates = list(_CALENDAR_DATE.finditer(text))
+    monday = today - timedelta(days=today.weekday())
+    if calendar_dates:
+        if len(calendar_dates) != 1:
+            raise ValueError("Bạn muốn xem lịch tập của ngày nào? Cho Capy một ngày cụ thể nhé.")
+        iso, day, month, year = calendar_dates[0].groups()
+        try:
+            if iso:
+                requested = date.fromisoformat(iso)
+            else:
+                requested = date(int(year) if year else today.year, int(month), int(day))
+                if not year and abs((requested - today).days) > 350:
+                    nearby_year = today.year + (1 if requested < today else -1)
+                    requested = requested.replace(year=nearby_year)
+        except ValueError:
+            raise ValueError("Ngày bạn nhập chưa hợp lệ. Bạn kiểm tra lại ngày, tháng và năm nhé.") from None
+        for token in tokens:
+            matches = (requested - today).days == _RELATIVE_DAYS[token] if token in _RELATIVE_DAYS else (
+                _resolve_day(token, today) == DAYS[requested.weekday()]
+            )
+            if not matches:
+                raise ValueError(f"Ngày {requested:%d/%m/%Y} là {DAYS[requested.weekday()]}. Bạn muốn xem lịch theo thứ hay theo ngày đã nhập?")
+        return requested
+    if _move_outside_week(text, today):
+        return None
+    days = {_resolve_day(token, today) for token in tokens}
+    if len(days) == 1 and None not in days:
+        return monday + timedelta(days=DAYS.index(days.pop()))
+    return None
 
 
 def _move_outside_week(text: str, today: date) -> bool:
@@ -442,6 +486,13 @@ def _move_outside_week(text: str, today: date) -> bool:
         or (today.weekday() == 6 and re.search(r"\b(?:ngay mai|mai)\b", text))
         or (today.weekday() >= 5 and "ngay mot" in text)
     )
+
+
+def _keep_sets_when_deloading(text: str) -> str:
+    without_constraint = _KEEP_SETS.sub("", text)
+    if _DELOAD.search(without_constraint) and not re.search(r"\bgiam (?:so )?(?:hiep|set(?:s)?)\b", without_constraint):
+        return without_constraint
+    return text
 
 
 def _canonical_reply_day(value: str | None, today: date) -> str | None:
@@ -454,7 +505,7 @@ def classify_intent(message: str, *, today: date | None = None,
                     move_context: IntentParams | None = None) -> CapybaraReply:
     """Check recognized requests against FitSense's scheduling rules."""
     today = today or date.today()
-    text = _normalize(message)
+    text = _keep_sets_when_deloading(_normalize(message))
     if _NON_ACTION.search(text) or _DECLINE_CHANGE.search(text):
         return _offline_qa(text)
     if _HYPOTHETICAL.search(text):
@@ -521,6 +572,8 @@ def _model_plan(online: _OnlineReply, local: CapybaraReply, text: str,
     if skill == "rest_days":
         if local.skill == "rest_days":
             return local
+        if _TRAIN_COUNT.search(text) and not (_requested_training_counts(text) or _REST_COUNT.search(text)):
+            return None
         values = rest_context.model_dump(exclude_none=True) if rest_context else {}
         values.update(params.model_dump(include={"rest_days", "week", "rest_day"}, exclude_none=True))
         if "rest_day" in values:
@@ -588,7 +641,7 @@ def respond_to_message(
 
     local = classify_intent(message, today=today, rest_context=rest_context, move_context=move_context)
     local.response_mode = "ollama"
-    text = _normalize(message)
+    text = _keep_sets_when_deloading(_normalize(message))
     if _KEEP_SCHEDULE.search(text) or _DECLINE_CHANGE.search(text) or _CANCEL_DRAFT.fullmatch(text):
         return CapybaraReply(
             intent="QA_FITNESS_APP", reply=f"Capy sẽ giữ nguyên lịch tập của bạn. {SIGNATURE}", response_mode="ollama",
