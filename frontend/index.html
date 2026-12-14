@@ -15,8 +15,8 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
 
   <!-- Core Stylesheets with Cache-Buster -->
-  <link rel="stylesheet" href="/css/style.css?v=3.1.9" />
-  <link rel="stylesheet" href="/css/workout.css?v=3.0.11" />
+  <link rel="stylesheet" href="/css/style.css?v=3.1.10" />
+  <link rel="stylesheet" href="/css/workout.css?v=3.0.12" />
 
   <!-- Google Identity Services SDK -->
   <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -306,7 +306,7 @@
     <div class="modal-dialog" style="max-width: 480px;">
       <div class="modal-header">
         <h3 class="modal-title" id="auth-modal-title">🔐 Cổng Tài Khoản FitSense</h3>
-        <span class="modal-close-btn">&times;</span>
+        <button type="button" class="modal-close-btn" aria-label="Đóng">&times;</button>
       </div>
 
       <!-- Tab Switcher -->
@@ -492,7 +492,7 @@
     <div class="modal-dialog" style="max-width: 600px;">
       <div class="modal-header">
         <h3 class="modal-title">🌟 Bước 2: Hoàn Tất Hồ Sơ Cá Nhân</h3>
-        <span class="modal-close-btn">&times;</span>
+        <button type="button" class="modal-close-btn" aria-label="Đóng">&times;</button>
       </div>
 
       <p style="font-size: 0.88rem; color: var(--text-secondary); margin-bottom: 1.25rem;">
@@ -575,7 +575,7 @@
     <div class="modal-dialog">
       <div class="modal-header">
         <h3 class="modal-title">🔄 Đổi Bài Tập Tương Đương</h3>
-        <span class="modal-close-btn">&times;</span>
+        <button type="button" class="modal-close-btn" aria-label="Đóng">&times;</button>
       </div>
       <div id="swap-modal-body"></div>
     </div>
@@ -586,7 +586,7 @@
     <div class="modal-dialog">
       <div class="modal-header">
         <h3 class="modal-title">📖 Hướng Dẫn Kỹ Thuật Động Tác</h3>
-        <span class="modal-close-btn">&times;</span>
+        <button type="button" class="modal-close-btn" aria-label="Đóng">&times;</button>
       </div>
       <div id="exercise-detail-body"></div>
     </div>
@@ -597,7 +597,7 @@
     <div class="modal-dialog">
       <div class="modal-header">
         <h3 class="modal-title">🏁 Đánh Giá Buổi Rèn Luyện</h3>
-        <span class="modal-close-btn">&times;</span>
+        <button type="button" class="modal-close-btn" aria-label="Đóng">&times;</button>
       </div>
       <div id="rpe-modal-body"></div>
     </div>
@@ -608,7 +608,7 @@
     <div class="modal-dialog">
       <div class="modal-header">
         <h3 class="modal-title">⚡ Chào Mừng Ngày Mới!</h3>
-        <span class="modal-close-btn">&times;</span>
+        <button type="button" class="modal-close-btn" aria-label="Đóng">&times;</button>
       </div>
       <div id="welcome-daily-body"></div>
     </div>
@@ -627,7 +627,7 @@
             <span id="confirm-modal-subtitle" style="font-size: 0.78rem; color: var(--text-muted); font-weight: 500;">FitSense Intelligent Assistant</span>
           </div>
         </div>
-        <span class="modal-close-btn">&times;</span>
+        <button type="button" class="modal-close-btn" aria-label="Đóng">&times;</button>
       </div>
       <div id="confirm-modal-body" style="font-size: 0.92rem; line-height: 1.6; color: var(--text-secondary); margin: 0.75rem 0 1.5rem 0;"></div>
       <div style="display: flex; justify-content: flex-end; gap: 0.75rem;">
@@ -678,7 +678,7 @@
           <button type="button" class="btn-clear-chat" id="btn-capy-clear-chat" title="Xóa lịch sử chat và bắt đầu lại">
             <span class="clear-icon">🗑️</span> <span class="clear-text">Làm mới</span>
           </button>
-          <span class="modal-close-btn" id="btn-capy-chat-close" title="Đóng">&times;</span>
+          <button type="button" class="modal-close-btn" id="btn-capy-chat-close" title="Đóng" aria-label="Đóng">&times;</button>
         </div>
       </div>
 
@@ -723,6 +723,6 @@
   </div>
 
   <!-- Main ES6 Application Script with Cache-Busting Version -->
-  <script type="module" src="/js/app.js?v=3.1.45"></script>
+  <script type="module" src="/js/app.js?v=3.1.46"></script>
 </body>
 </html>

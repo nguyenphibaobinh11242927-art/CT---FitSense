@@ -5,7 +5,47 @@
 
 const BASE_URL = window.location.origin;
 const SESSION_TOKEN_STORAGE_KEY = "fitsense_session_token";
+const TAB_LOGGED_OUT_STORAGE_KEY = "fitsense_tab_logged_out";
 let storageAvailable = true;
+let tabLoggedOut = (() => {
+  try {
+    if (typeof sessionStorage !== "undefined" && typeof sessionStorage.getItem === "function") {
+      return sessionStorage.getItem(TAB_LOGGED_OUT_STORAGE_KEY) === "1";
+    }
+  } catch {
+    storageAvailable = false;
+  }
+  return false;
+})();
+
+function isTabLoggedOut() {
+  if (!storageAvailable) return tabLoggedOut;
+  try {
+    if (typeof sessionStorage !== "undefined" && typeof sessionStorage.getItem === "function") {
+      tabLoggedOut = sessionStorage.getItem(TAB_LOGGED_OUT_STORAGE_KEY) === "1";
+      return tabLoggedOut;
+    }
+  } catch {
+    storageAvailable = false;
+  }
+  return tabLoggedOut;
+}
+
+function setTabLoggedOut(loggedOut) {
+  tabLoggedOut = Boolean(loggedOut);
+  if (!storageAvailable) return;
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      if (tabLoggedOut && typeof sessionStorage.setItem === "function") {
+        sessionStorage.setItem(TAB_LOGGED_OUT_STORAGE_KEY, "1");
+      } else if (!tabLoggedOut && typeof sessionStorage.removeItem === "function") {
+        sessionStorage.removeItem(TAB_LOGGED_OUT_STORAGE_KEY);
+      }
+    }
+  } catch {
+    storageAvailable = false;
+  }
+}
 
 function normalizeSessionToken(token) {
   const trimmed = token ? String(token).trim() : "";
@@ -42,6 +82,9 @@ function getSessionToken() {
 
 function setSessionToken(token) {
   activeSessionToken = normalizeSessionToken(token);
+  if (activeSessionToken) {
+    setTabLoggedOut(false);
+  }
   if (!storageAvailable) return;
   try {
     if (typeof sessionStorage !== "undefined") {
@@ -69,6 +112,7 @@ async function request(endpoint, options = {}) {
   const headers = {
     "Content-Type": "application/json",
     ...(tokenToSend ? { "X-FitSense-Session": tokenToSend } : {}),
+    ...(!tokenToSend && isTabLoggedOut() ? { "X-FitSense-No-Cookie": "1" } : {}),
     ...(expectedUser ? { "X-FitSense-User": expectedUser } : {}),
     ...customHeaders,
   };
@@ -107,11 +151,13 @@ export const API = {
       body: JSON.stringify({ google_client_id }),
     }),
     me: async () => {
+      const hadToken = Boolean(getSessionToken());
       const data = await request("/api/auth/me");
       if (data && data.is_logged_in && data.session_token) {
         setSessionToken(data.session_token);
       } else if (data && !data.is_logged_in) {
         setSessionToken(null);
+        if (hadToken) setTabLoggedOut(true);
       }
       return data;
     },
@@ -156,6 +202,7 @@ export const API = {
         });
       } finally {
         setSessionToken(null);
+        setTabLoggedOut(true);
       }
     },
   },

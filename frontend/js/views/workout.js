@@ -3,8 +3,8 @@
  * Full MediaPipe Pose Tracking (Skeleton & Joints), Live Joint Angles, Real Webcam & Video Upload
  */
 
-import { API } from "../api.js?v=3.0.2";
-import { Toast } from "../components/toast.js?v=3.0.1";
+import { API } from "../api.js?v=3.0.3";
+import { Toast } from "../components/toast.js?v=3.0.2";
 import { createVoiceCoach } from "/assets/webcam/voice_coach.mjs?v=voice-feedback-3";
 import { createCameraPositionMonitor, POSITION_MESSAGES } from "../camera_position.mjs?v=3.0.1";
 import { createVoiceCommands } from "../voice_commands.mjs?v=3.0.4";
@@ -787,6 +787,10 @@ export const WorkoutView = {
       }
     });
 
+    const curEx = this.getCurrentExerciseObj();
+    const isCurTimed = this.isTimedExercise(curEx);
+    const curTargetDisplay = this.formatTargetRepsDisplay(curEx, curEx?.reps ?? this.targetReps);
+
     container.innerHTML = `
       <div class="workout-hud-container">
         <div class="hud-topbar">
@@ -800,7 +804,7 @@ export const WorkoutView = {
                 ⏭️ Bỏ qua bài
               </button>
             </div>
-            <span class="hud-ex-target" id="hud-target-text">Mục tiêu: ${this.targetReps} reps${this.holdSeconds ? ` · Giữ ${this.holdSeconds}s mỗi rep` : ""} · Nghỉ ${this.restSeconds}s</span>
+            <span class="hud-ex-target" id="hud-target-text">Mục tiêu: ${curTargetDisplay}${this.holdSeconds && !isCurTimed ? ` · Giữ ${this.holdSeconds}s mỗi rep` : ""} · Nghỉ ${this.restSeconds}s</span>
           </div>
           <div class="mode-pills-container">
             <button class="btn btn-mode-pill active" id="btn-mode-camera">Camera Rảnh tay</button>
@@ -982,7 +986,7 @@ export const WorkoutView = {
           </svg>
           <div class="rep-counter-number">
             <span class="rep-num" id="hud-rep-count">0</span>
-            <span class="rep-label">/ ${this.targetReps} REPS</span>
+            <span class="rep-label">/ ${this.targetReps} ${isCurTimed ? "GIÂY" : "REPS"}</span>
           </div>
         </div>
         <div class="angle-depth-meter">
@@ -1446,6 +1450,7 @@ export const WorkoutView = {
     this.activeDurationMs = 0;
     this.manualSetReps = new Map();
     this.manualBulkEntries = new Map();
+    this.manualBulkTouched = false;
     this.completedExercises = new Set();
     this.exerciseNextSet = new Map();
     if (typeof document !== "undefined") {
@@ -1488,6 +1493,7 @@ export const WorkoutView = {
     this.frameId = 0;
     this.manualSetReps = new Map();
     this.manualBulkEntries = new Map();
+    this.manualBulkTouched = false;
     this.completedExercises = new Set();
     this.exerciseNextSet = new Map();
     this.exerciseId = exerciseId || "squat";
@@ -1510,9 +1516,16 @@ export const WorkoutView = {
     // Initialize exercise list
     if (exerciseList && exerciseList.length > 0) {
       this.exerciseList = JSON.parse(JSON.stringify(exerciseList));
-      const idx = this.exerciseList.findIndex(
-        (e) => (e.id && e.id === exerciseId) || (e.name && e.name === exerciseName)
-      );
+      const explicitIdx = Number.isInteger(prescription?.startIndex) &&
+        prescription.startIndex >= 0 &&
+        prescription.startIndex < this.exerciseList.length
+        ? prescription.startIndex
+        : -1;
+      const idx = explicitIdx !== -1
+        ? explicitIdx
+        : this.exerciseList.findIndex(
+            (e) => (e.id && e.id === exerciseId) || (e.name && e.name === exerciseName)
+          );
       this.currentExerciseIdx = idx !== -1 ? idx : 0;
       const curEx = this.exerciseList[this.currentExerciseIdx];
       if (curEx) {
@@ -1646,6 +1659,7 @@ export const WorkoutView = {
       this.sessionClosed = false;
       this.manualSetReps = new Map();
       this.manualBulkEntries = new Map();
+      this.manualBulkTouched = false;
       this.completedExercises = new Set();
       this.exerciseNextSet = new Map();
     }
@@ -1667,17 +1681,28 @@ export const WorkoutView = {
     this.repCount = delta === null ? 0 : Math.max(0, this.repCount + delta);
     this.manualSetReps.set(this.manualSetKey(), this.repCount);
     if (delta > 0) {
+      this.manualBulkTouched = true;
       this.playVoiceEvent({kind: "rep", count: this.repCount});
       this.recordManualActivity();
     }
     return true;
   },
 
+  getCurrentExerciseObj() {
+    return this.exerciseList?.[this.currentExerciseIdx] || {
+      id: this.exerciseId,
+      name: this.exerciseName,
+      reps: this.targetReps,
+      hold_seconds: this.holdSeconds,
+      rest_sec: this.restSeconds,
+    };
+  },
+
   isTimedExercise(ex) {
     const rawReps = String(ex?.reps ?? "").trim();
     if (/^\d+\s*(s|giây|sec)\b/i.test(rawReps)) return true;
     const text = `${ex?.id || ""} ${ex?.name || ""}`.toLowerCase();
-    return /\b(plank|side_plank|wall_sit|hold|tĩnh)\b/i.test(text);
+    return /\b(plank|side_plank|wall_sit|hold|tĩnh|superman|march_in_place)\b/i.test(text);
   },
 
   formatTargetRepsDisplay(ex, repsValue) {
@@ -1764,9 +1789,11 @@ export const WorkoutView = {
         const sVal = Math.max(0, parseInt(setsInput?.value, 10) || 0);
         const rVal = Math.max(0, parseInt(repsInput?.value, 10) || 0);
         const nextTotal = sVal * rVal;
+        this.manualBulkTouched = true;
         this.manualBulkEntries.set(idx, { sets: sVal, reps: rVal, isTimed });
         if (totalEl) totalEl.textContent = `= ${nextTotal}${isTimed ? "s" : " reps"}`;
         this.syncManualBulkToSetReps();
+        this.updateSessionTimerDisplay();
         if (this.workoutMode === "manual" && this.isWorkingOut && !this.isResting && nextTotal > prevTotal) {
           this.recordManualActivity();
         }
@@ -2213,7 +2240,7 @@ export const WorkoutView = {
       this.currentDepthPct = 0;
       this.updateSetsDisplay();
       this.renderUpNextListUI();
-      Toast.success(`✅ Hoàn thành hiệp ${finishedSet}/${this.totalSets}! Nghỉ ngơi hồi phục.`);
+      Toast.success(`Hoàn thành hiệp ${finishedSet}/${this.totalSets}! Nghỉ ngơi hồi phục.`);
       this.startRestTimer(
         this.restDurationSec,
         `Chuẩn bị: Hiệp ${this.currentSet}/${this.totalSets} — ${this.exerciseName}`
@@ -2571,22 +2598,35 @@ export const WorkoutView = {
   },
 
   updateSetsDisplay() {
+    const curEx = this.getCurrentExerciseObj();
+    const isCurTimed = this.isTimedExercise(curEx);
+    const curTargetDisplay = this.formatTargetRepsDisplay(curEx, curEx?.reps ?? this.targetReps);
+
     const titleText = document.getElementById("hud-exercise-title-text");
     if (titleText) titleText.textContent = this.exerciseName;
 
     const targetEl = document.getElementById("hud-target-text");
     if (targetEl) {
-      targetEl.textContent = `Mục tiêu: ${this.targetReps} reps${this.holdSeconds ? ` · Giữ ${this.holdSeconds}s mỗi rep` : ""} · Nghỉ ${this.restSeconds}s`;
+      targetEl.textContent = `Mục tiêu: ${curTargetDisplay}${this.holdSeconds && !isCurTimed ? ` · Giữ ${this.holdSeconds}s mỗi rep` : ""} · Nghỉ ${this.restSeconds}s`;
     }
 
     const setBadge = document.getElementById("hud-set-badge");
     if (setBadge) setBadge.textContent = `Hiệp ${this.currentSet}/${this.totalSets}`;
 
     const circleLabel = document.querySelector(".rep-label");
-    if (circleLabel && this.workoutMode !== "manual") circleLabel.textContent = `/ ${this.targetReps} REPS`;
+    if (circleLabel && this.workoutMode !== "manual") {
+      circleLabel.textContent = `/ ${this.targetReps} ${isCurTimed ? "GIÂY" : "REPS"}`;
+    }
 
     const countEl = document.getElementById("hud-rep-count");
     if (countEl && this.workoutMode !== "manual") countEl.textContent = this.repCount;
+
+    if (!this.isResting) {
+      const sidebarRestBtn = document.getElementById("btn-sidebar-trigger-rest");
+      if (sidebarRestBtn) sidebarRestBtn.textContent = `⏱️ Bật đồng hồ nghỉ (${this.restDurationSec}s)`;
+      const manualRestBtn = document.getElementById("btn-manual-trigger-rest");
+      if (manualRestBtn) manualRestBtn.textContent = `⏱️ Bật nghỉ (${this.restDurationSec}s)`;
+    }
 
     if (this.workoutMode === "manual") {
       this.syncManualBulkToSetReps();
@@ -2803,11 +2843,23 @@ export const WorkoutView = {
 
     const calEl = document.getElementById("hud-calories");
     if (calEl) {
+      if (this.workoutMode === "manual" && !this.manualBulkTouched) {
+        calEl.textContent = `${((elapsed / 60) * 4).toFixed(1)} kcal`;
+        return;
+      }
       const totalManualReps =
         this.workoutMode === "manual" && this.manualSetReps?.size > 0
           ? [...this.manualSetReps.values()].reduce((sum, n) => sum + (Number(n) || 0), 0)
-          : this.repCount;
-      const cal = (totalManualReps * 0.4 + (elapsed / 60) * 4).toFixed(1);
+          : (this.workoutMode === "manual" ? 0 : this.repCount);
+      let totalManualTimedSec = 0;
+      if (this.workoutMode === "manual" && this.manualBulkEntries?.size > 0) {
+        for (const entry of this.manualBulkEntries.values()) {
+          if (entry?.isTimed) {
+            totalManualTimedSec += Math.max(0, parseInt(entry.sets, 10) || 0) * Math.max(0, parseInt(entry.reps, 10) || 0);
+          }
+        }
+      }
+      const cal = (totalManualReps * 0.4 + totalManualTimedSec * 0.08 + (elapsed / 60) * 4).toFixed(1);
       calEl.textContent = `${cal} kcal`;
     }
   },
@@ -5000,7 +5052,15 @@ export const WorkoutView = {
         ? (await API.session.summary(sessionId)).total_reps
         : [...this.manualSetReps.values()].reduce((total, count) => total + count, 0);
       if (sessionId !== this.sessionId) return;
-      this.openRPEEvaluationModal(reps, elapsed, outcome);
+      let timedHoldSec = 0;
+      if (this.workoutMode === "manual") {
+        timedHoldSec = this.buildCompletedExercisesPayload(reps, elapsed)
+          .filter((item) => item?.is_timed)
+          .reduce((sum, item) => sum + (Number(item.duration_sec) || 0), 0);
+      } else if (this.isTimedExercise(this.getCurrentExerciseObj())) {
+        timedHoldSec = elapsed;
+      }
+      this.openRPEEvaluationModal(reps, elapsed, outcome, timedHoldSec);
     } catch {
       Toast.error("Không thể lấy kết quả buổi tập. Hãy thử lại.");
     } finally {
@@ -5126,12 +5186,21 @@ export const WorkoutView = {
     return result;
   },
 
-  openRPEEvaluationModal(reps, durationSec, outcome = "completed") {
+  openRPEEvaluationModal(reps, durationSec, outcome = "completed", timedHoldSec = 0) {
     const sessionId = this.sessionId;
     const modal = document.getElementById("modal-rpe");
     const body = document.getElementById("rpe-modal-body");
     if (!modal || !body) return;
     const abandoned = outcome === "abandoned";
+    const durText = `${Math.floor(durationSec / 60)}p ${durationSec % 60}s`;
+    let summaryText = `Bạn đã hoàn thành buổi tập trong <b>${durText}</b>.`;
+    if (reps > 0 && timedHoldSec > 0) {
+      summaryText = `Bạn đã ghi nhận <b>${reps} reps</b> và <b>${timedHoldSec}s giữ tĩnh</b> trong <b>${durText}</b>.`;
+    } else if (reps > 0) {
+      summaryText = `Bạn đã ghi nhận <b>${reps} reps</b> trong <b>${durText}</b>.`;
+    } else if (timedHoldSec > 0) {
+      summaryText = `Bạn đã ghi nhận <b>${timedHoldSec}s giữ tĩnh</b> trong <b>${durText}</b>.`;
+    }
 
     body.innerHTML = `
       <div style="text-align: center; margin-bottom: 1.5rem;">
@@ -5139,9 +5208,7 @@ export const WorkoutView = {
           ${abandoned ? "Bỏ dở buổi tập?" : "Hoàn thành buổi tập"}
         </h3>
         <p style="font-size: 0.9rem; color: var(--text-secondary); margin-top: 0.2rem;">
-          ${reps > 0
-            ? `Bạn đã ghi nhận <b>${reps} reps</b> trong <b>${Math.floor(durationSec / 60)}p ${durationSec % 60}s</b>.`
-            : `Bạn đã hoàn thành bài giữ tĩnh trong <b>${Math.floor(durationSec / 60)}p ${durationSec % 60}s</b>.`}
+          ${summaryText}
         </p>
       </div>
 

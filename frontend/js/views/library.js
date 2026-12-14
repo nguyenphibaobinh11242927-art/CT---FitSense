@@ -2,8 +2,8 @@
  * FitSense Exercise Library View (28 Calisthenics Exercises)
  */
 
-import { API } from "../api.js?v=3.0.2";
-import { Toast } from "../components/toast.js?v=3.0.1";
+import { API } from "../api.js?v=3.0.3";
+import { Toast } from "../components/toast.js?v=3.0.2";
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -26,6 +26,7 @@ const MUSCLE_LABELS_VI = {
   hamstrings: "Đùi sau",
   calves: "Bắp chân",
   hip_flexors: "Cơ gập hông",
+  full_body: "Toàn thân",
 };
 
 const EQUIPMENT_LABELS_VI = {
@@ -54,6 +55,7 @@ const DIFFICULTY_LABELS_VI = {
 
 export const LibraryView = {
   catalog: [],
+  allCatalog: [],
   meta: null,
   activeFilters: {
     query: "",
@@ -65,8 +67,24 @@ export const LibraryView = {
   },
   debounceTimer: null,
 
+  formatMuscleLabel(code) {
+    return this.meta?.muscles?.[code] || MUSCLE_LABELS_VI[code] || code;
+  },
+
+  formatEquipmentLabel(code) {
+    return this.meta?.equipment?.[code] || EQUIPMENT_LABELS_VI[code] || code;
+  },
+
+  formatDescriptionText(text) {
+    return String(text ?? "").replace(
+      /\b(quads|glutes|hamstrings|calves|hip_flexors|chest|back|shoulders|biceps|triceps|core|full_body)\b/g,
+      (code) => this.formatMuscleLabel(code).toLowerCase()
+    );
+  },
+
   resetState() {
     this.catalog = [];
+    this.allCatalog = [];
     this.meta = null;
     const container = document.getElementById("view-library");
     if (container) container.innerHTML = "";
@@ -86,7 +104,8 @@ export const LibraryView = {
         API.exercises.list(),
       ]);
       this.meta = metaData;
-      this.catalog = listData.exercises || [];
+      this.allCatalog = listData.exercises || [];
+      this.catalog = this.allCatalog;
       this.renderContent();
     } catch (err) {
       console.error("Library render error:", err);
@@ -99,6 +118,11 @@ export const LibraryView = {
     if (!container) return;
 
     const muscles = this.meta?.muscles || {};
+    const sourceCatalog = this.allCatalog.length > 0 ? this.allCatalog : this.catalog;
+    const availableDiffs = ["Beginner", "Intermediate", "Advanced"].filter((d) =>
+      sourceCatalog.some((ex) => ex.difficulty === d)
+    );
+    const availableEquip = [...new Set(sourceCatalog.flatMap((ex) => ex.equipment || []))];
 
     container.innerHTML = `
       <div class="view-header">
@@ -138,9 +162,9 @@ export const LibraryView = {
           <div class="filter-pills-row" id="difficulty-filters-row">
             <span style="font-size: 0.82rem; font-weight: 700; color: var(--text-muted); align-self: center;">Độ khó:</span>
             <button class="filter-btn ${!this.activeFilters.difficulty ? 'active' : ''}" data-diff="">Tất cả</button>
-            <button class="filter-btn ${this.activeFilters.difficulty === 'Beginner' ? 'active' : ''}" data-diff="Beginner">Cơ bản</button>
-            <button class="filter-btn ${this.activeFilters.difficulty === 'Intermediate' ? 'active' : ''}" data-diff="Intermediate">Trung cấp</button>
-            <button class="filter-btn ${this.activeFilters.difficulty === 'Advanced' ? 'active' : ''}" data-diff="Advanced">Nâng cao</button>
+            ${availableDiffs.map((diff) => `
+              <button class="filter-btn ${this.activeFilters.difficulty === diff ? 'active' : ''}" data-diff="${diff}">${escapeHtml(DIFFICULTY_LABELS_VI[diff] || diff)}</button>
+            `).join("")}
           </div>
 
           <div style="display: flex; gap: 0.5rem; align-items: center;">
@@ -157,10 +181,9 @@ export const LibraryView = {
             <select class="form-select" id="lib-equip-select" style="padding: 0.35rem 0.65rem; font-size: 0.85rem; width: auto; background-color: var(--bg-secondary); color: var(--text-primary); border: 1px solid var(--border-color);">
               <option value="" ${!this.activeFilters.equipment ? 'selected' : ''}>Mọi dụng cụ</option>
               <option value="__none__" ${this.activeFilters.equipment === '__none__' ? 'selected' : ''}>Không cần dụng cụ</option>
-              <option value="mat" ${this.activeFilters.equipment === 'mat' ? 'selected' : ''}>Thảm tập</option>
-              <option value="bar" ${this.activeFilters.equipment === 'bar' ? 'selected' : ''}>Xà đơn</option>
-              <option value="band" ${this.activeFilters.equipment === 'band' ? 'selected' : ''}>Dây kháng lực</option>
-              <option value="chair" ${this.activeFilters.equipment === 'chair' ? 'selected' : ''}>Ghế / Điểm tựa</option>
+              ${availableEquip.map((eq) => `
+                <option value="${escapeHtml(eq)}" ${this.activeFilters.equipment === eq ? 'selected' : ''}>${escapeHtml(this.formatEquipmentLabel(eq))}</option>
+              `).join("")}
             </select>
           </div>
         </div>
@@ -279,9 +302,9 @@ export const LibraryView = {
           </div>
 
           <div class="lib-card-body">
-            <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 0.3rem;">
+            <div class="lib-card-header">
               <h4 class="lib-card-title">${safeName}</h4>
-              <div style="display: flex; gap: 0.35rem; align-items: center;">
+              <div class="lib-card-badges">
                 ${ex.has_personal_warning ? `<span class="badge badge-advanced" style="font-size: 0.72rem; padding: 0.2rem 0.5rem;">⚠️ Hạn chế</span>` : ""}
                 <span class="badge ${ex.difficulty === 'Advanced' ? 'badge-advanced' : ex.difficulty === 'Intermediate' ? 'badge-intermediate' : 'badge-beginner'}">
                   ${escapeHtml(DIFFICULTY_LABELS_VI[ex.difficulty] || ex.difficulty)}
@@ -290,11 +313,11 @@ export const LibraryView = {
             </div>
             <div class="lib-card-sub">${escapeHtml(ex.name_en)} • ${escapeHtml(CATEGORY_LABELS_VI[ex.category] || ex.category)}</div>
             
-            <p class="lib-card-desc">${escapeHtml(ex.description)}</p>
+            <p class="lib-card-desc">${escapeHtml(this.formatDescriptionText(ex.description))}</p>
 
             <div class="ex-card-muscles" style="margin-bottom: 1.25rem;">
-              ${(ex.primary_muscles || []).map((m) => `<span class="muscle-pill" style="border-color: var(--border-glow);">${escapeHtml(this.meta?.muscles?.[m] || MUSCLE_LABELS_VI[m] || m)}</span>`).join("")}
-              ${(ex.equipment || []).map((eq) => `<span class="muscle-pill">${escapeHtml(this.meta?.equipment?.[eq] || EQUIPMENT_LABELS_VI[eq] || eq)}</span>`).join("")}
+              ${(ex.primary_muscles || []).map((m) => `<span class="muscle-pill" style="border-color: var(--border-glow);">${escapeHtml(this.formatMuscleLabel(m))}</span>`).join("")}
+              ${(ex.equipment || []).map((eq) => `<span class="muscle-pill">${escapeHtml(this.formatEquipmentLabel(eq))}</span>`).join("")}
             </div>
 
             <div style="display: flex; gap: 0.6rem; margin-top: auto;">
@@ -449,7 +472,12 @@ export const LibraryView = {
 
         <div style="margin-bottom: 1.25rem;">
           <h5 style="font-weight: 700; font-size: 0.95rem; margin-bottom: 0.3rem; color: var(--text-primary);">Mô tả chuyển động:</h5>
-          <p style="font-size: 0.88rem; color: var(--text-secondary); line-height: 1.5;">${escapeHtml(ex.description)}</p>
+          <p style="font-size: 0.88rem; color: var(--text-secondary); line-height: 1.5;">${escapeHtml(this.formatDescriptionText(ex.description))}</p>
+          <div class="ex-card-muscles" style="margin-top: 0.65rem;">
+            ${(ex.primary_muscles || []).map((m) => `<span class="muscle-pill" style="border-color: var(--border-glow);">${escapeHtml(this.formatMuscleLabel(m))}</span>`).join("")}
+            ${(ex.secondary_muscles || []).map((m) => `<span class="muscle-pill">${escapeHtml(this.formatMuscleLabel(m))}</span>`).join("")}
+            ${(ex.equipment || []).map((eq) => `<span class="muscle-pill">🧰 ${escapeHtml(this.formatEquipmentLabel(eq))}</span>`).join("")}
+          </div>
         </div>
 
         <div style="margin-bottom: 1.25rem;">

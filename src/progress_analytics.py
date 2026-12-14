@@ -60,6 +60,26 @@ def _count_unique_sessions(df: pd.DataFrame) -> int:
     return len(set(effective_keys))
 
 
+def _sub_plank_duration_sec(sub: dict[str, Any]) -> int:
+    """Return Plank hold seconds from duration_sec or legacy/demo timed reps."""
+    dur = sub.get("duration_sec")
+    try:
+        if dur is not None and int(dur) > 0:
+            return int(dur)
+    except (TypeError, ValueError):
+        pass
+    sub_id = str(sub.get("id") or sub.get("exercise_id") or "")
+    sub_name = str(sub.get("name") or sub.get("exercise_name") or "")
+    if _is_plank_exercise(sub_id, sub_name):
+        reps = sub.get("reps")
+        try:
+            if reps is not None and int(reps) > 0:
+                return int(reps)
+        except (TypeError, ValueError):
+            pass
+    return 0
+
+
 def _expand_pr_records(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Expand multi-exercise workout records into per-exercise PR candidates, excluding abandoned workouts."""
     rows: list[dict[str, Any]] = []
@@ -73,13 +93,20 @@ def _expand_pr_records(history: list[dict[str, Any]]) -> list[dict[str, Any]]:
             for sub in exercises:
                 if not isinstance(sub, dict):
                     continue
+                sub_id = str(sub.get("id") or sub.get("exercise_id") or record.get("exercise_id", ""))
+                sub_name = str(sub.get("name") or sub.get("exercise_name") or record.get("exercise_name", ""))
                 sub_dur = sub.get("duration_sec")
-                if sub_dur is None and single_sub:
-                    sub_dur = record.get("duration_sec", 0)
+                if not sub_dur:
+                    if _is_plank_exercise(sub_id, sub_name):
+                        sub_dur = _sub_plank_duration_sec(sub)
+                        if not sub_dur and single_sub:
+                            sub_dur = record.get("duration_sec", 0)
+                    elif single_sub:
+                        sub_dur = record.get("duration_sec", 0)
                 rows.append({
                     "actual_date": actual_date,
-                    "exercise_id": sub.get("id") or sub.get("exercise_id") or record.get("exercise_id", ""),
-                    "exercise_name": sub.get("name") or sub.get("exercise_name") or record.get("exercise_name", ""),
+                    "exercise_id": sub_id,
+                    "exercise_name": sub_name,
                     "reps": sub.get("reps", 0),
                     "duration_sec": sub_dur or 0,
                 })
@@ -230,22 +257,26 @@ def build_progress_analytics(
         return _empty_result(invalid_date_count)
 
     def _record_plank_sec(row) -> int:
-        if _is_plank_exercise(row["exercise_id"], row["exercise_name"]):
-            return int(row["duration_sec"])
         orig = history[row.name] if isinstance(row.name, int) and 0 <= row.name < len(history) else {}
         subs = orig.get("exercises") if isinstance(orig, dict) else None
-        if isinstance(subs, list):
-            plank_durs = [
-                int(sub.get("duration_sec") or 0)
-                for sub in subs
+        if isinstance(subs, list) and len(subs) > 0:
+            plank_subs = [
+                sub for sub in subs
                 if isinstance(sub, dict)
                 and _is_plank_exercise(
                     str(sub.get("id") or sub.get("exercise_id") or ""),
                     str(sub.get("name") or sub.get("exercise_name") or ""),
                 )
             ]
-            if plank_durs:
-                return max(plank_durs)
+            if plank_subs:
+                best = max(_sub_plank_duration_sec(sub) for sub in plank_subs)
+                if best > 0:
+                    return best
+                return int(row["duration_sec"]) if len(subs) == 1 else 0
+            return 0
+        if _is_plank_exercise(row["exercise_id"], row["exercise_name"]):
+            dur = int(row["duration_sec"])
+            return dur if dur > 0 else int(row["reps"])
         return 0
 
     filtered_df["plank_sec"] = filtered_df.apply(_record_plank_sec, axis=1)

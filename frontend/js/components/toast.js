@@ -19,18 +19,24 @@ export const Toast = {
     const toast = document.createElement("div");
     toast.className = `toast ${type}`;
 
-    const icon = type === "success" ? "✅" : type === "error" ? "❌" : type === "warning" ? "⚠️" : "ℹ️";
-    const iconSpan = document.createElement("span");
-    iconSpan.textContent = icon;
+    const msgStr = String(message ?? "");
+    const hasLeadingIcon = /^(?:✅|❌|⚠️|ℹ️)/.test(msgStr.trimStart());
     const msgSpan = document.createElement("span");
-    msgSpan.textContent = String(message ?? "");
-    toast.replaceChildren(iconSpan, document.createTextNode(" "), msgSpan);
+    msgSpan.textContent = msgStr;
+    if (hasLeadingIcon) {
+      toast.replaceChildren(msgSpan);
+    } else {
+      const icon = type === "success" ? "✅" : type === "error" ? "❌" : type === "warning" ? "⚠️" : "ℹ️";
+      const iconSpan = document.createElement("span");
+      iconSpan.textContent = icon;
+      toast.replaceChildren(iconSpan, document.createTextNode(" "), msgSpan);
+    }
 
     this.container.appendChild(toast);
 
     setTimeout(() => {
       toast.style.opacity = "0";
-      toast.style.transform = "translateX(-20px)";
+      toast.style.transform = "translateX(20px)";
       toast.style.transition = "all 0.3s ease";
       setTimeout(() => toast.remove(), 300);
     }, duration);

@@ -4,7 +4,7 @@ import test from "node:test";
 globalThis.localStorage = {getItem() { return null; }};
 globalThis.window = {location: {origin: "https://fitsense.test"}};
 const {CapybaraChat} = await import("../frontend/js/components/capybara_chat.js");
-const {API} = await import("../frontend/js/api.js?v=3.0.2");
+const {API} = await import("../frontend/js/api.js?v=3.0.3");
 
 test("confirming a plan uses its exact draft ID and refreshes the Planner", async (t) => {
   const events = [];

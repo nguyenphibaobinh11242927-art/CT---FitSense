@@ -2,9 +2,9 @@
  * FitSense Profile & Biometrics View
  */
 
-import { API } from "../api.js?v=3.0.2";
+import { API } from "../api.js?v=3.0.3";
 import { Store } from "../state.js?v=3.0.0";
-import { Toast } from "../components/toast.js?v=3.0.1";
+import { Toast } from "../components/toast.js?v=3.0.2";
 
 function escapeHtml(value) {
   return String(value ?? "")

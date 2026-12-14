@@ -119,6 +119,7 @@ CURRENT_SESSION = {
 
 SESSION_COOKIE_NAME = "fitsense_session"
 SESSION_HEADER_NAME = "X-FitSense-Session"
+NO_COOKIE_HEADER_NAME = "X-FitSense-No-Cookie"
 SESSION_TOKENS: dict[str, dict[str, Any]] = {}
 _SESSION_LOCK = threading.RLock()
 
@@ -135,6 +136,8 @@ def extract_session_token(request: Request | None) -> str | None:
         bearer = auth_header[7:].strip()
         if bearer:
             return bearer
+    if request.headers.get(NO_COOKIE_HEADER_NAME) == "1":
+        return None
     cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
     if cookie_token and cookie_token.strip():
         return cookie_token.strip()
@@ -289,6 +292,8 @@ def resolve_request_user_email(request: Request | None, fallback_email: str | No
     """Resolve token session strictly, allowing CURRENT_SESSION only when no token sessions exist."""
     if request is not None and extract_session_token(request) is not None:
         return resolve_authenticated_session(request)[0]
+    if request is not None and request.headers.get(NO_COOKIE_HEADER_NAME) == "1":
+        return None
     with _SESSION_LOCK:
         if SESSION_TOKENS:
             return None
@@ -313,7 +318,9 @@ def revoke_client_session(request: Request | None, response: Response) -> str | 
             CURRENT_SESSION["user_email"] = None
             CURRENT_SESSION["is_logged_in"] = False
 
-    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    cookie_token = request.cookies.get(SESSION_COOKIE_NAME) if request is not None else None
+    if token is None or request is None or cookie_token == token:
+        response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
     return revoked_email
 
 
@@ -438,6 +445,11 @@ def get_current_user(request: Request):
                 "is_logged_in": False,
                 "user": None,
             }
+    elif request.headers.get(NO_COOKIE_HEADER_NAME) == "1":
+        return {
+            "is_logged_in": False,
+            "user": None,
+        }
     else:
         with _SESSION_LOCK:
             if SESSION_TOKENS:

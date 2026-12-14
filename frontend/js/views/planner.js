@@ -2,8 +2,8 @@
  * FitSense Weekly Planner View
  */
 
-import { API } from "../api.js?v=3.0.2";
-import { Toast } from "../components/toast.js?v=3.0.1";
+import { API } from "../api.js?v=3.0.3";
+import { Toast } from "../components/toast.js?v=3.0.2";
 import { showConfirmModal } from "../components/modal.js?v=3.0.1";
 
 const MUSCLE_LABELS_VI = {
@@ -350,6 +350,10 @@ export const PlannerView = {
 
     const rowIdxAttr = rowIdx !== undefined && rowIdx !== null ? ` data-row-idx="${escapeHtml(rowIdx)}"` : "";
     const muscleValue = ex.primary_muscle || muscleLabel;
+    const isTimedReps = /^\d+\s*(s|giây|sec)\b/i.test(String(ex.reps ?? "").trim());
+    const holdTitle = isTimedReps
+      ? "Bài tính theo giây đã nhập ở cột Reps / Thời lượng (đặt 0)"
+      : "Thời gian giữ mỗi rep (giây)";
 
     return `
       <tr${rowIdxAttr} data-ex-id="${escapeHtml(exId)}">
@@ -363,8 +367,8 @@ export const PlannerView = {
           ${badgeHtml}
         </td>
         <td class="col-num"><input type="number" inputmode="numeric" class="form-control ex-num-input ex-row-sets" value="${escapeHtml(ex.sets ?? 3)}" min="1" max="10" /></td>
-        <td class="col-num"><input type="text" class="form-control ex-num-input ex-row-reps" value="${escapeHtml(ex.reps ?? "12")}" /></td>
-        <td class="col-num"><input type="number" inputmode="numeric" class="form-control ex-num-input ex-row-hold" value="${escapeHtml(ex.hold_seconds ?? 0)}" min="0" max="180" /></td>
+        <td class="col-num"><input type="text" class="form-control ex-num-input ex-row-reps" value="${escapeHtml(ex.reps ?? "12")}" title="Nhập số reps (vd: 12) hoặc thời lượng giữ tĩnh (vd: 45s)" /></td>
+        <td class="col-num"><input type="number" inputmode="numeric" class="form-control ex-num-input ex-row-hold${isTimedReps && Number(ex.hold_seconds ?? 0) === 0 ? " is-timed-hold-na" : ""}" value="${escapeHtml(ex.hold_seconds ?? 0)}" min="0" max="180" title="${holdTitle}" /></td>
         <td class="col-num"><input type="number" inputmode="numeric" class="form-control ex-num-input ex-row-rest" value="${escapeHtml(ex.rest_sec ?? 60)}" min="10" max="300" /></td>
         <td><input type="text" class="form-control ex-row-muscle" value="${escapeHtml(muscleValue)}" /></td>
         <td class="col-num"><button type="button" class="btn btn-icon btn-sm btn-del-ex-row" style="color: var(--accent-crimson);">🗑️</button></td>
@@ -614,8 +618,8 @@ export const PlannerView = {
                       <tr>
                         <th style="width: 31%;">Tên bài tập (28 bài / tự nhập)</th>
                         <th class="col-num" style="width: 8.5%;">Sets</th>
-                        <th class="col-num" style="width: 10.5%;">Reps</th>
-                        <th class="col-num" style="width: 9%;">Giữ (s)</th>
+                        <th class="col-num" style="width: 10.5%;" title="Số reps (vd: 12) hoặc thời lượng giữ (vd: 45s)">Reps / Thời lượng</th>
+                        <th class="col-num" style="width: 9%;" title="Thời gian giữ mỗi rep (để 0 nếu bài tính theo giây)">Giữ/rep (s)</th>
                         <th class="col-num" style="width: 9%;">Nghỉ (s)</th>
                         <th style="width: 24%;">Nhóm cơ</th>
                         <th class="col-num" style="width: 8%;">Xóa</th>
@@ -784,10 +788,24 @@ export const PlannerView = {
     // Helper to dynamically update row metadata, combobox dropdown, and delete action
     const attachEditRowListeners = (tr) => {
       const nameInput = tr.querySelector(".ex-row-name");
+      const repsInput = tr.querySelector(".ex-row-reps");
+      const holdInput = tr.querySelector(".ex-row-hold");
       const toggleBtn = tr.querySelector(".ex-combobox-toggle");
       const statusDiv = tr.querySelector(".ex-match-status");
       const muscleInput = tr.querySelector(".ex-row-muscle");
       const delBtn = tr.querySelector(".btn-del-ex-row");
+
+      const syncTimedHoldHint = () => {
+        if (!holdInput) return;
+        const timed = /^\d+\s*(s|giây|sec)\b/i.test(String(repsInput?.value || "").trim());
+        const holdVal = Number(holdInput.value || 0);
+        holdInput.classList.toggle("is-timed-hold-na", timed && holdVal === 0);
+        holdInput.title = timed
+          ? "Bài tính theo giây đã nhập ở cột Reps / Thời lượng (đặt 0)"
+          : "Thời gian giữ mỗi rep (giây)";
+      };
+      repsInput?.addEventListener("input", syncTimedHoldHint);
+      holdInput?.addEventListener("input", syncTimedHoldHint);
 
       tr.dataset.lastAutoMuscle = muscleInput?.value.trim() || "";
       tr.dataset.muscleCustomized = "0";
@@ -1121,7 +1139,10 @@ export const PlannerView = {
         b.disabled = true;
 
         try {
-          const exercise = activeDay.exercises[Number(b.dataset.exIndex)];
+          const startIdx = Number(b.dataset.exIndex);
+          const dayExercises = activeDay.exercises || [];
+          const exercise = dayExercises[startIdx];
+          if (!exercise) return;
           let workoutDay = activeDay.day;
           const isToday = activeDay.day.toLowerCase() === todayName.toLowerCase();
           if (!isToday) {
@@ -1159,9 +1180,9 @@ export const PlannerView = {
             }
           }
           await startWorkoutWithSafetyCheck(
-            exercise,
+            { ...exercise, startIndex: startIdx },
             workoutDay,
-            activeDay.exercises.slice(Number(b.dataset.exIndex))
+            dayExercises
           );
         } finally {
           this._startingWorkout = false;

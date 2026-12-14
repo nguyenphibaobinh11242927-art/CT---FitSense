@@ -3,18 +3,18 @@
  * SPA View Router, Authentication Controller, Theme Manager & Event Coordinator
  */
 
-import { API } from "./api.js?v=3.0.2";
+import { API } from "./api.js?v=3.0.3";
 import { Store } from "./state.js?v=3.0.0";
-import { Toast } from "./components/toast.js?v=3.0.1";
+import { Toast } from "./components/toast.js?v=3.0.2";
 import { Capybara } from "./components/capybara.js?v=3.0.10";
 import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.11";
 import { SpaceBg } from "./components/space-bg.js?v=3.1.2";
 
-import { DashboardView } from "./views/dashboard.js?v=3.0.5";
-import { PlannerView } from "./views/planner.js?v=3.0.17";
-import { LibraryView } from "./views/library.js?v=3.0.10";
-import { WorkoutView } from "./views/workout.js?v=3.0.33";
-import { ProgressView } from "./views/progress.js?v=3.0.18";
+import { DashboardView } from "./views/dashboard.js?v=3.0.6";
+import { PlannerView } from "./views/planner.js?v=3.0.18";
+import { LibraryView } from "./views/library.js?v=3.0.12";
+import { WorkoutView } from "./views/workout.js?v=3.0.35";
+import { ProgressView } from "./views/progress.js?v=3.0.19";
 import { ProfileView } from "./views/profile.js?v=3.0.8";
 
 function escapeHtml(value) {
@@ -174,6 +174,7 @@ class FitSenseApp {
     this._activeUserEmail = null;
     this.pendingGoogleAccessToken = null;
     this.currentView = "dashboard";
+    document.body?.classList?.remove("view-workout-active");
     void WorkoutView.leave();
     try {
       sessionStorage.removeItem("fitsense_welcome_shown");
@@ -237,9 +238,10 @@ class FitSenseApp {
     if (sessionStorage.getItem("fitsense_welcome_shown")) return;
 
     try {
-      const [weekData, user] = await Promise.all([
+      const [weekData, user, stats] = await Promise.all([
         API.planner.getWeek(),
         API.profile.get().catch(() => null),
+        API.progress.stats().catch(() => null),
       ]);
 
       const todayName = weekData.today_name || "Thứ 2";
@@ -253,12 +255,13 @@ class FitSenseApp {
       if (!modal || !body) return;
 
       const userName = user ? user.name : "Vận động viên";
+      const isNewUser = (stats?.total_workouts ?? 0) === 0;
 
       body.innerHTML = `
         <div style="text-align: center; margin-bottom: 1.25rem;">
           <div style="font-size: 2.5rem; margin-bottom: 0.5rem;">⚡</div>
           <h3 style="font-size: 1.3rem; font-weight: 800; color: var(--text-primary); margin-bottom: 0.25rem;">
-            Chào mừng trở lại, ${escapeHtml(userName)}!
+            ${isNewUser ? "Chào mừng đến với FitSense" : "Chào mừng trở lại"}, ${escapeHtml(userName)}!
           </h3>
           <p style="font-size: 0.88rem; color: var(--text-secondary);">
             Hôm nay là <b>${escapeHtml(todayName)}</b>. Cùng xem kế hoạch rèn luyện hôm nay của bạn nhé:
@@ -395,6 +398,7 @@ class FitSenseApp {
 
     if (this.currentView === "workout" && viewName !== "workout") WorkoutView.leave();
     this.currentView = viewName;
+    document.body?.classList?.toggle("view-workout-active", viewName === "workout");
     SpaceBg.setPaused(viewName === "workout" || Boolean(document.body?.classList?.contains("hud-media-active")));
     if (updateHash && window.location.hash !== `#${viewName}`) {
       history.replaceState(null, "", `#${viewName}`);
@@ -469,11 +473,18 @@ class FitSenseApp {
       const auth = await API.auth.me();
       if (auth.is_logged_in && auth.user) {
         const user = auth.user;
+        if (this._activeUserEmail && user.email && user.email !== this._activeUserEmail) {
+          this.resetUserViewCaches();
+          this._activeUserEmail = user.email;
+          Store.set("user", user);
+          CapybaraChat.setActiveUser(user);
+          void this.switchView(this.currentView, false, true);
+        }
         const initial = (user.name || "U").charAt(0).toUpperCase();
 
         container.innerHTML = `
           <div style="display: flex; align-items: center; gap: 0.5rem;">
-            <div class="user-profile-badge" id="nav-user-chip" title="Xem hồ sơ cá nhân">
+            <div class="user-profile-badge" id="nav-user-chip" title="${escapeHtml(user.name)} — Xem hồ sơ cá nhân">
               <div class="user-avatar">${escapeHtml(initial)}</div>
               <span class="user-name">${escapeHtml(user.name)}</span>
             </div>
@@ -683,15 +694,28 @@ class FitSenseApp {
         }
         if (this.googleTokenClient) {
           try {
+            this._clearGoogleOAuthWatchdog();
+            const onBlur = () => this._clearGoogleOAuthWatchdog();
+            const timer = setTimeout(() => {
+              this._clearGoogleOAuthWatchdog();
+              this._openLocalGoogleChooserModal(
+                "Google OAuth mặc định chưa cấp phép nguồn trang hiện tại. Đã mở bộ chọn tài khoản nội bộ — bạn có thể đăng nhập hoặc nhập Client ID riêng."
+              );
+            }, 1500);
+            window.addEventListener("blur", onBlur, { once: true });
+            this._googleOAuthWatchdog = { timer, onBlur };
             this.googleTokenClient.requestAccessToken({ prompt: "select_account" });
             return;
           } catch (err) {
+            this._clearGoogleOAuthWatchdog();
             console.warn("Could not trigger Google OAuth popup:", err);
+            this._openLocalGoogleChooserModal("Không thể mở cửa sổ Google Sign-In. Đã chuyển sang bộ chọn tài khoản nội bộ.");
+            return;
           }
         }
       }
 
-      openLocalGoogleChooser();
+      this._openLocalGoogleChooserModal();
     };
 
     document.getElementById("gate-btn-google-login")?.addEventListener("click", openGoogleChooser);
@@ -960,6 +984,28 @@ class FitSenseApp {
     }
   }
 
+  _clearGoogleOAuthWatchdog() {
+    const wd = this._googleOAuthWatchdog;
+    if (!wd) return;
+    clearTimeout(wd.timer);
+    if (wd.onBlur) window.removeEventListener("blur", wd.onBlur);
+    this._googleOAuthWatchdog = null;
+  }
+
+  _openLocalGoogleChooserModal(warningMsg = "") {
+    const customBox = document.getElementById("google-custom-account-box");
+    if (customBox) customBox.style.display = "none";
+    this.renderSavedGoogleAccounts();
+    if (warningMsg) {
+      Toast.warning(warningMsg);
+      const statusEl = document.getElementById("google-client-id-status");
+      if (statusEl) {
+        statusEl.innerHTML = `<span style="color: #b45309; font-weight: 600;">⚠️ Google OAuth mặc định chưa hỗ trợ nguồn trang này. Hãy chọn tài khoản nội bộ hoặc nhập Google Client ID riêng.</span>`;
+      }
+    }
+    document.getElementById("modal-google-chooser")?.classList.add("active");
+  }
+
   setupGoogleTokenClient(clientId) {
     if (!window.google?.accounts?.oauth2 || !clientId) return;
     try {
@@ -967,6 +1013,7 @@ class FitSenseApp {
         client_id: clientId,
         scope: "email profile openid",
         callback: async (tokenResponse) => {
+          this._clearGoogleOAuthWatchdog();
           if (tokenResponse && tokenResponse.access_token) {
             try {
               const res = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
@@ -997,12 +1044,14 @@ class FitSenseApp {
           }
         },
         error_callback: (err) => {
+          this._clearGoogleOAuthWatchdog();
           console.warn("Google Token Client error:", err);
           if (err?.type === "popup_failed_to_open") {
-            Toast.warning("Trình duyệt đang chặn cửa sổ Popup. Vui lòng cho phép popup để chọn tài khoản Google.");
+            this._openLocalGoogleChooserModal("Trình duyệt đang chặn popup Google OAuth. Đã mở bộ chọn tài khoản nội bộ.");
           } else if (err?.type && err.type !== "popup_closed" && err.type !== "popup_closed_by_user") {
-            Toast.warning("Không thể mở Google Sign-In (" + err.type + "). Đang mở bộ chọn tài khoản cục bộ / cấu hình Client ID.");
-            this._openLocalGoogleChooser?.();
+            this._openLocalGoogleChooserModal(
+              "Không thể mở Google Sign-In (" + err.type + "). Đã mở bộ chọn tài khoản nội bộ — hoặc bạn có thể nhập Client ID riêng."
+            );
           }
         },
       });

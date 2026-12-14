@@ -440,22 +440,20 @@
 
 /* Standby Camera Setup Guide (SCRUM-19 Pre-workout Guide) */
 .standby-camera-guide {
-  display: flex;
-  gap: 0.55rem;
-  max-width: 780px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+  max-width: 760px;
   width: 96%;
-  margin-bottom: 1.15rem;
-  justify-content: center;
-  flex-wrap: wrap;
+  margin-bottom: 1.05rem;
 }
 
 .camera-guide-item {
-  flex: 1 1 calc(25% - 0.55rem);
-  min-width: 150px;
+  min-width: 0;
   display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.45rem 0.65rem;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.55rem 0.75rem;
   background: rgba(15, 23, 42, 0.75);
   border: 1px solid rgba(56, 189, 248, 0.25);
   border-radius: var(--radius-md);
@@ -483,13 +481,12 @@
 }
 
 .camera-guide-item .guide-text strong {
-  font-size: 0.76rem;
+  font-size: 0.8rem;
   font-weight: 800;
   color: var(--text-primary);
-  line-height: 1.2;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: break-word;
 }
 
 [data-theme="light"] .camera-guide-item .guide-text strong {
@@ -497,10 +494,10 @@
 }
 
 .camera-guide-item .guide-text small {
-  font-size: 0.65rem;
+  font-size: 0.68rem;
   color: var(--text-muted);
-  line-height: 1.2;
-  margin-top: 1px;
+  line-height: 1.28;
+  margin-top: 2px;
 }
 
 [data-theme="light"] .camera-guide-item .guide-text small {
@@ -509,9 +506,9 @@
 
 @media (max-width: 640px) {
   .standby-camera-guide {
-    flex-direction: column;
-    gap: 0.4rem;
-    max-width: 320px;
+    grid-template-columns: 1fr;
+    gap: 0.45rem;
+    max-width: 340px;
   }
 }
 
@@ -1096,7 +1093,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 0.65rem 1rem;
+  padding: 0.75rem 1rem;
   overflow-y: auto;
   animation: fadeIn 0.25s ease-out;
 }
@@ -1107,15 +1104,15 @@
 
 .rest-timer-box {
   width: 100%;
-  max-width: 520px;
-  max-height: 100%;
+  max-width: 500px;
+  max-height: calc(100% - 0.5rem);
   overflow-y: auto;
   margin: auto;
   background: var(--bg-surface);
   border: 1.5px solid var(--accent-cyan);
   box-shadow: 0 0 35px rgba(56, 189, 248, 0.28);
   border-radius: var(--radius-xl);
-  padding: 1rem 1.35rem;
+  padding: 1.05rem 1.35rem;
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -1161,7 +1158,7 @@
 
 .rest-countdown-display {
   font-family: var(--font-mono, monospace);
-  font-size: clamp(2.5rem, 5.5vw, 3.85rem);
+  font-size: clamp(2.4rem, 4.4vw, 3.4rem);
   font-weight: 900;
   line-height: 1;
   color: var(--accent-cyan);
@@ -1524,14 +1521,14 @@
 
 /* Voice Command 1-1 Guide & Rest Screen Voice Hint */
 .rest-voice-hint {
-  margin-top: 0.55rem;
-  padding: 0.45rem 0.75rem;
+  margin-top: 0.35rem;
+  padding: 0.4rem 0.65rem;
   border-radius: var(--radius-sm);
   background: rgba(56, 189, 248, 0.12);
   border: 1px dashed rgba(56, 189, 248, 0.45);
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: var(--text-secondary);
-  line-height: 1.4;
+  line-height: 1.35;
 }
 
 .rest-voice-hint b {

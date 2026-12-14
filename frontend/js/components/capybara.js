@@ -4,7 +4,7 @@
  * Smart Responsive Speech Bubble & Free Drag-and-Drop
  */
 
-import { API } from "../api.js?v=3.0.2";
+import { API } from "../api.js?v=3.0.3";
 
 export const Capybara = {
   element: null,
@@ -247,11 +247,14 @@ export const Capybara = {
     if (this.cycleTimer) clearInterval(this.cycleTimer);
     if (this.hideTimeout) clearTimeout(this.hideTimeout);
 
-    const SHOW_MS = 7500;
-    const HIDE_MS = 5000;
+    const SHOW_MS = 5500;
+    const HIDE_MS = 24000;
+    const isWorkoutActive = () =>
+      typeof document !== "undefined" &&
+      Boolean(document.getElementById("view-workout")?.classList?.contains("active"));
 
     // Initial show
-    if (!this.isChatOpen) {
+    if (!this.isChatOpen && !isWorkoutActive()) {
       this.showBubble();
       this.hideTimeout = setTimeout(() => {
         if (!this.isDismissedByUser && !this.isChatOpen) this.hideBubble(false);
@@ -260,7 +263,7 @@ export const Capybara = {
 
     // Recurring intermittent cycle
     this.cycleTimer = setInterval(() => {
-      if (this.isChatOpen || this.isDismissedByUser) return;
+      if (this.isChatOpen || this.isDismissedByUser || isWorkoutActive()) return;
 
       this.nextQuote(false);
       this.showBubble();
@@ -307,6 +310,9 @@ export const Capybara = {
 
   showBubble() {
     if (!this.bubbleEl || this.isChatOpen) return;
+    if (typeof document !== "undefined" && document.getElementById("view-workout")?.classList?.contains("active")) {
+      return;
+    }
     this.bubbleEl.classList.remove("hidden");
     this.updateBubbleDirection();
   },

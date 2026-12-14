@@ -4,8 +4,8 @@
  * Personal Records (PRs), Weekly Volume Chart, and 7-Muscle Heatmap Matrix.
  */
 
-import { API } from "../api.js?v=3.0.2";
-import { Toast } from "../components/toast.js?v=3.0.1";
+import { API } from "../api.js?v=3.0.3";
+import { Toast } from "../components/toast.js?v=3.0.2";
 import {
   cleanupMuscleHeatmapTimer,
   mountMuscleHeatmapSection,
@@ -22,6 +22,56 @@ function formatCompletionRate(value) {
   // Truncate to 1 decimal so values like 69.96% never display as 70% across Deload/Streak thresholds.
   const truncated = Math.floor((num + 1e-9) * 10) / 10;
   return Number.isInteger(truncated) ? String(truncated) : truncated.toFixed(1);
+}
+
+const PR_DISPLAY_LABELS = {
+  "Standard Push-up": "Hít đất chuẩn",
+};
+
+function isTimedHistoryExercise(ex) {
+  if (ex?.is_timed) return true;
+  const text = `${ex?.id || ex?.exercise_id || ""} ${ex?.name || ex?.exercise_name || ""}`.toLowerCase();
+  return /\b(plank|side_plank|wall_sit|stretch|jumping_jacks?|march_in_place|superman|hold)\b|giãn cơ|tĩnh/.test(text);
+}
+
+function getTimedSeconds(ex) {
+  const dur = Number(ex?.duration_sec ?? ex?.duration_seconds ?? 0);
+  if (dur > 0) return dur;
+  const reps = Number(ex?.reps ?? 0);
+  return reps > 0 ? reps : 0;
+}
+
+function formatSubExerciseVolume(ex) {
+  if (isTimedHistoryExercise(ex)) {
+    return `${getTimedSeconds(ex)}s`;
+  }
+  return `${ex?.reps ?? 0} reps`;
+}
+
+function formatSessionVolumeText(item) {
+  if (Array.isArray(item?.exercises) && item.exercises.length > 0) {
+    let repTotal = 0;
+    let timedTotalSec = 0;
+    for (const ex of item.exercises) {
+      if (isTimedHistoryExercise(ex)) {
+        timedTotalSec += getTimedSeconds(ex);
+      } else {
+        repTotal += Number(ex?.reps ?? 0) || 0;
+      }
+    }
+    if (repTotal > 0 && timedTotalSec > 0) return `${repTotal} reps · ${timedTotalSec}s`;
+    if (timedTotalSec > 0 && repTotal === 0) return `${timedTotalSec}s`;
+    return `${item.reps ?? repTotal} reps`;
+  }
+  if (isTimedHistoryExercise(item)) {
+    return `${getTimedSeconds(item)}s`;
+  }
+  return `${item?.reps ?? 0} reps`;
+}
+
+function formatSessionVolumeCell(item) {
+  const text = formatSessionVolumeText(item);
+  return text.replace(/(\d+)(s|\sreps)/g, "<strong>$1</strong>$2");
 }
 
 function escapeHtml(str) {
@@ -319,7 +369,7 @@ export const ProgressView = {
           <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); gap: 1rem;">
             ${Object.entries(prs).map(([name, val]) => `
               <div class="fitsense-card" style="padding: 1.1rem; text-align: center;">
-                <div style="font-size: 0.88rem; color: var(--text-secondary); margin-bottom: 0.3rem;">${escapeHtml(name)}</div>
+                <div style="font-size: 0.88rem; color: var(--text-secondary); margin-bottom: 0.3rem;">${escapeHtml(PR_DISPLAY_LABELS[name] || name)}</div>
                 <div style="font-size: 1.6rem; font-weight: 800; color: var(--accent-amber);">🥇 ${escapeHtml(val)}</div>
                 <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.2rem;">Kỷ lục cao nhất ghi nhận</div>
               </div>
@@ -402,7 +452,7 @@ export const ProgressView = {
                       const displayTitle = h.session_name || h.exercise_name;
                       return `
                       <option value="${escapeHtml(h.id)}" data-reps="${h.reps}" data-comp="${parseCompletionRate(h.completion_rate, 0)}" ${isSelected ? "selected" : ""}>
-                        ${escapeHtml(displayTitle)}${h.status === "abandoned" ? " [Bỏ dở]" : ""} · 🕒 ${escapeHtml(h.timestamp || h.actual_date)} (${h.reps} reps · AI: ${formatCompletionRate(h.completion_rate ?? 0)}%)
+                        ${escapeHtml(displayTitle)}${h.status === "abandoned" ? " [Bỏ dở]" : ""} · 🕒 ${escapeHtml(h.timestamp || h.actual_date)} (${formatSessionVolumeText(h)} · AI: ${formatCompletionRate(h.completion_rate ?? 0)}%)
                       </option>
                     `;}).join("") : `<option value="none" data-comp="0">Chưa ghi nhận dữ liệu buổi tập (0%)</option>`}
                   </select>
@@ -447,7 +497,7 @@ export const ProgressView = {
                   <select class="form-control" id="eval-exercise-select" style="padding: 0.35rem 0.65rem; font-size: 0.85rem; max-width: 340px;">
                     ${sessionExercises.length > 0 ? sessionExercises.map((ex, idx) => `
                       <option value="${escapeHtml(ex.id)}" data-name="${escapeHtml(ex.name)}" data-comp="${parseCompletionRate(ex.completion_rate, 100)}" data-reps="${ex.reps}" data-target="${ex.target_reps || ex.reps}" data-muscle="${escapeHtml(ex.primary_muscle || '')}" data-substitute="${escapeHtml(ex.substitute || '')}" ${ex.id === activeExerciseId ? 'selected' : ''}>
-                        Bài ${idx + 1}: ${escapeHtml((ex.name || '').split('(')[0].trim())} (${ex.is_timed && ex.duration_sec > 0 ? `${ex.duration_sec}s` : `${ex.reps} reps`} · AI: ${formatCompletionRate(ex.completion_rate ?? 100)}%)
+                        Bài ${idx + 1}: ${escapeHtml((ex.name || '').split('(')[0].trim())} (${formatSubExerciseVolume(ex)} · AI: ${formatCompletionRate(ex.completion_rate ?? 100)}%)
                       </option>
                     `).join("") : '<option value="" data-comp="0">Buổi này chưa có danh sách bài</option>'}
                   </select>
@@ -666,7 +716,7 @@ export const ProgressView = {
                   <th>Bài tập</th>
                   <th>Lịch tuần</th>
                   <th>Trạng thái</th>
-                  <th>Số Reps</th>
+                  <th>Reps / Giữ</th>
                   <th>Thời lượng</th>
                   <th>Calo tiêu hao</th>
                   <th style="text-align: center; min-width: 75px;">RPE</th>
@@ -687,7 +737,7 @@ export const ProgressView = {
                           ${item.exercises.map(ex => `
                             <span style="font-size: 0.72rem; background: var(--bg-card); border: 1px solid var(--border-color); padding: 0.15rem 0.45rem; border-radius: 4px; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 0.3rem;">
                               <span>${escapeHtml((ex.name || '').split('(')[0].trim())}</span>
-                              <b style="color: var(--accent-emerald); font-weight: 700;">${ex.is_timed && ex.duration_sec > 0 ? `${ex.duration_sec}s` : `${ex.reps} reps`}</b>
+                              <b style="color: var(--accent-emerald); font-weight: 700;">${formatSubExerciseVolume(ex)}</b>
                               ${ex.rpe ? `<span class="badge ${ex.rpe >= 8 ? 'badge-advanced' : ex.rpe >= 6 ? 'badge-intermediate' : 'badge-beginner'}" style="font-size: 0.65rem; padding: 0.05rem 0.25rem;">RPE ${ex.rpe}</span>` : ''}
                             </span>
                           `).join("")}
@@ -696,7 +746,7 @@ export const ProgressView = {
                     </td>
                     <td><span class="badge badge-beginner">${escapeHtml(item.day || "Tập tự do")}</span></td>
                     <td>${item.status === "abandoned" ? "Bỏ dở" : "Hoàn thành"}</td>
-                    <td><strong>${item.reps}</strong> reps</td>
+                    <td>${formatSessionVolumeCell(item)}</td>
                     <td>${Math.floor(((item.duration_sec ?? item.duration_seconds) || 0) / 60)}p ${((item.duration_sec ?? item.duration_seconds) || 0) % 60}s</td>
                     <td><span style="color: var(--accent-emerald); font-weight: 700;">${item.calories || 0} kcal</span></td>
                     <td style="text-align: center; white-space: nowrap;">
@@ -905,7 +955,7 @@ export const ProgressView = {
         this.selectedExerciseId = activeExId;
         exSelect.innerHTML = selectedSession.exercises.map((ex, idx) => `
           <option value="${escapeHtml(ex.id)}" data-name="${escapeHtml(ex.name)}" data-comp="${parseCompletionRate(ex.completion_rate, 100)}" data-reps="${ex.reps}" data-target="${ex.target_reps || ex.reps}" data-muscle="${escapeHtml(ex.primary_muscle || '')}" data-substitute="${escapeHtml(ex.substitute || '')}" ${ex.id === activeExId ? 'selected' : ''}>
-            Bài ${idx + 1}: ${escapeHtml((ex.name || '').split('(')[0].trim())} (${ex.is_timed && ex.duration_sec > 0 ? `${ex.duration_sec}s` : `${ex.reps} reps`} · AI: ${formatCompletionRate(ex.completion_rate ?? 100)}%)
+            Bài ${idx + 1}: ${escapeHtml((ex.name || '').split('(')[0].trim())} (${formatSubExerciseVolume(ex)} · AI: ${formatCompletionRate(ex.completion_rate ?? 100)}%)
           </option>
         `).join("");
       } else {

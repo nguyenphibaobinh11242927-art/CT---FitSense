@@ -2,7 +2,7 @@
  * FitSense Dashboard View
  */
 
-import { API } from "../api.js?v=3.0.2";
+import { API } from "../api.js?v=3.0.3";
 
 function escapeHtml(str) {
   return String(str ?? "")
@@ -11,6 +11,17 @@ function escapeHtml(str) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function formatDashTargetMetric(ex) {
+  const raw = String(ex?.reps ?? "12").trim();
+  const text = `${ex?.id || ""} ${ex?.name || ""}`.toLowerCase();
+  const isTimed = /^\d+\s*(s|giây|sec)\b/i.test(raw) || /\b(plank|side_plank|wall_sit|hold|tĩnh|march_in_place|superman)\b/i.test(text);
+  if (isTimed) {
+    const clean = /^\d+\s*(s|giây|sec)\b/i.test(raw) ? raw.replace(/\s*(giây|sec)\b/i, "s") : `${parseInt(raw, 10) || 30}s`;
+    return `<span class="ex-metric">⏱️ <strong>${escapeHtml(clean)}</strong></span>`;
+  }
+  return `<span class="ex-metric">🎯 <strong>${escapeHtml(raw)}</strong> reps</span>`;
 }
 
 export const DashboardView = {
@@ -115,7 +126,7 @@ export const DashboardView = {
             <div class="stat-info">
               <span class="stat-label">Thời gian tập luyện</span>
               <span class="stat-value">${stats.total_duration_min} phút</span>
-              <span class="stat-sub">Độ chuẩn xác cao</span>
+              <span class="stat-sub">${stats.total_workouts > 0 ? "Độ chuẩn xác cao" : "Chưa có buổi tập nào"}</span>
             </div>
           </div>
 
@@ -167,7 +178,7 @@ export const DashboardView = {
 
                     <div class="ex-card-metrics">
                       <span class="ex-metric">🔢 <strong>${escapeHtml(ex.sets)}</strong> hiệp</span>
-                      <span class="ex-metric">🎯 <strong>${escapeHtml(ex.reps)}</strong>${/^\d+\s*(s|giây|sec)\b/i.test(String(ex.reps || "")) ? "" : " reps"}</span>
+                      ${formatDashTargetMetric(ex)}
                       ${ex.hold_seconds > 0 ? `<span class="ex-metric">Giữ <strong>${escapeHtml(ex.hold_seconds)}s</strong> mỗi rep</span>` : ""}
                       <span class="ex-metric">⏱️ Nghỉ <strong>${escapeHtml(ex.rest_sec ?? 60)}s</strong></span>
                     </div>
@@ -288,15 +299,17 @@ export const DashboardView = {
 
       container.querySelectorAll(".btn-dash-start-single").forEach((btn) => {
         btn.addEventListener("click", () => {
-          const exercise = todaySchedule.exercises[Number(btn.dataset.exIndex)];
+          const startIdx = Number(btn.dataset.exIndex);
+          const allExercises = todaySchedule.exercises || [];
+          const exercise = allExercises[startIdx];
           if (!exercise) return;
           window.startWorkoutSession(
             exercise.id || "custom",
             exercise.name,
             parseInt(exercise.reps, 10) || 12,
             todaySchedule.day,
-            [exercise, ...(todaySchedule.exercises || []).slice(Number(btn.dataset.exIndex) + 1)],
-            exercise
+            allExercises,
+            { ...exercise, startIndex: startIdx }
           );
         });
       });
