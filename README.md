@@ -13,8 +13,8 @@ Hệ thống Trợ lý AI hỗ trợ rèn luyện Thể dục Thể thao & Calis
    - Tính toán chỉ số BMI tự động, quản lý mục tiêu rèn luyện, dụng cụ hiện có và hồ sơ thể trạng.
    - **Tự động thích ứng hạn chế vận động:** Khi người dùng cập nhật hạn chế mới (khớp gối yếu, đau lưng, cổ tay đau,...), hệ thống tự động rà soát và thay thế bài tập trong giáo án bằng các bài tập an toàn, tương thích nhóm cơ.
 
-2. **Kế hoạch Tập luyện Tuần & AI cục bộ ([`backend/routers/planner.py`](backend/routers/planner.py), [`src/planner_generation.py`](src/planner_generation.py), [`src/local_ai.py`](src/local_ai.py), [`src/adaptive_weekly_plan.py`](src/adaptive_weekly_plan.py)):**
-   - Sinh giáo án tuần 7 ngày cá nhân hóa bằng model chạy trên Ollama, với bộ kiểm tra bài tập và hồ sơ trong FitSense.
+2. **Kế hoạch Tập luyện Tuần & AI ([`backend/routers/planner.py`](backend/routers/planner.py), [`src/planner_generation.py`](src/planner_generation.py), [`src/local_ai.py`](src/local_ai.py), [`src/adaptive_weekly_plan.py`](src/adaptive_weekly_plan.py)):**
+   - Sinh giáo án tuần 7 ngày cá nhân hóa bằng AI từ backend (hỗ trợ **Google AI Studio / Gemini** và **Ollama cục bộ**), kèm bộ kiểm định schema bài tập và hồ sơ trong FitSense.
    - **Tái cấu trúc lịch thông minh khi tập lệch ngày:** Cho phép chọn tập buổi khác thay cho hôm nay, AI tự động chuyển buổi tập và sắp xếp lại các ngày còn lại trong tuần để cân bằng nhóm cơ & ngày nghỉ sinh học.
    - Hỗ trợ đổi bài tập tương đương theo nhóm cơ chính/phụ, nạp giáo án cá nhân từ file (`.json` / `.csv`), cảnh báo phục hồi cơ bắp và lưu trạng thái hoàn thành.
 
@@ -60,14 +60,23 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 2. Chuẩn bị AI cục bộ
-Cài [Ollama](https://ollama.com/download) trên máy chạy backend FitSense. Nếu ứng dụng Ollama chưa chạy, mở một terminal và chạy `ollama serve`. Sau đó tải model mặc định:
+### 2. Chuẩn bị dịch vụ AI (Google AI Studio hoặc Ollama cục bộ)
+FitSense hỗ trợ 2 nhà cung cấp AI cho chat Capybara và sinh giáo án tuần thông qua [`src/local_ai.py`](src/local_ai.py) (cấu hình trong `.env` theo mẫu [`.env.example`](.env.example)):
 
-```bash
-ollama pull qwen3.5:4b
-```
+- **Tùy chọn A — Google AI Studio (Gemini, ưu tiên khi cấu hình API key):**
+  ```env
+  AI_PROVIDER=gemini
+  GEMINI_API_KEY=your_google_ai_studio_api_key_here
+  GEMINI_MODEL=gemini-3.5-flash-lite
+  ```
+- **Tùy chọn B — AI cục bộ bằng [Ollama](https://ollama.com/download):**
+  Nếu ứng dụng Ollama chưa chạy, mở một terminal và chạy `ollama serve`, sau đó tải model mặc định:
+  ```bash
+  ollama pull qwen3.5:4b
+  ```
+  Đặt `AI_PROVIDER=ollama`, `OLLAMA_BASE_URL=http://127.0.0.1:11434` và `OLLAMA_MODEL=qwen3.5:4b` trong `.env` (hoặc để trống `GEMINI_API_KEY` để hệ thống mặc định dùng Ollama). Lần chat đầu trên Ollama có thể chậm hơn do model cần nạp vào bộ nhớ.
 
-FitSense mặc định gửi chat Capybara và yêu cầu tạo giáo án tới `http://127.0.0.1:11434`. Nếu Ollama chạy ở địa chỉ khác trên hạ tầng của nhóm hoặc bạn dùng model khác, đặt `OLLAMA_BASE_URL` và `OLLAMA_MODEL` trong `.env` theo [`.env.example`](.env.example). Lần chat đầu có thể chậm hơn do model cần được nạp vào bộ nhớ. Capy đưa bản xem trước trước mỗi thay đổi lịch và chỉ lưu khi bạn bấm Áp dụng.
+Capybara luôn đưa bản xem trước trước mỗi thay đổi lịch và chỉ lưu khi bạn bấm **Áp dụng**.
 
 ### 3. Khởi chạy Ứng dụng Web FitSense
 Chạy máy chủ ứng dụng FastAPI phục vụ toàn bộ Web Client và REST API:
@@ -108,6 +117,7 @@ frontend/                      # Giao diện Web Client (HTML5, CSS3, ES6 JavaSc
 └── js/
     ├── api.js                 # REST API fetch client kết nối Backend
     ├── state.js               # Reactive state store quản lý trạng thái
+    ├── streak_storage.js      # Lưu bản tóm tắt Streak theo tài khoản trong localStorage
     ├── app.js                 # SPA Router, theme switcher & điều phối sự kiện
     ├── workers/
     │   └── pose_landmarker.worker.js # Web Worker xử lý MediaPipe Pose off-main-thread
@@ -151,9 +161,9 @@ src/                           # Modules thuật toán & logic tính toán CT c�
 ├── muscle_recovery.py         # Ma trận phục hồi sinh lý 10 nhóm cơ (48h / 24h)
 ├── planner_generation.py      # Tích hợp prompt & kiểm tra JSON sinh giáo án
 ├── progress_analytics.py      # Thống kê Pandas/Plotly, kỷ lục PRs & chuẩn Streak
-├── local_ai.py                # Gọi model Ollama từ backend
+├── local_ai.py                # Kết nối AI từ backend (Google AI Studio Gemini / Ollama cục bộ)
 └── profile.py                 # Xử lý hồ sơ thể chất, tính BMI & xác thực thông tin cá nhân
-tests/                         # Bộ kiểm thử tự động toàn diện (53 tệp: 33 Python / 497 pytest cases (+233 subtests) + 20 Node.js `.mjs`)
+tests/                         # Bộ kiểm thử tự động toàn diện (56 tệp: 35 Python / 513 pytest cases (+233 subtests) + 21 Node.js `.mjs`)
 docs/                          # Báo cáo cuối kỳ, Slide HTML, Logbook nhóm 3 (SCRUM-28) & biên bản nghiệm thu
 ```
 
@@ -161,7 +171,7 @@ docs/                          # Báo cáo cuối kỳ, Slide HTML, Logbook nhó
 
 ## 🧪 Chạy Kiểm thử (Tests)
 
-Chạy bộ kiểm thử tự động Python từ thư mục gốc dự án. Các ca kiểm thử AI mô phỏng phản hồi Ollama:
+Chạy bộ kiểm thử tự động Python từ thư mục gốc dự án. Các ca kiểm thử AI mô phỏng phản hồi LLM (Google AI Studio / Ollama):
 ```powershell
 python -m pytest -v
 python -m unittest discover -s tests -q
