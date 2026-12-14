@@ -14,6 +14,44 @@ function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
+const MUSCLE_LABELS_VI = {
+  chest: "Ngực",
+  back: "Lưng / xô",
+  shoulders: "Vai",
+  triceps: "Tay sau",
+  biceps: "Tay trước",
+  core: "Bụng / core",
+  glutes: "Mông",
+  quads: "Đùi trước",
+  hamstrings: "Đùi sau",
+  calves: "Bắp chân",
+  hip_flexors: "Cơ gập hông",
+};
+
+const EQUIPMENT_LABELS_VI = {
+  mat: "Thảm tập",
+  chair: "Ghế / Điểm tựa",
+  band: "Dây kháng lực",
+  wall: "Tường",
+  pullup_bar: "Xà đơn",
+  bar: "Xà đơn",
+};
+
+const CATEGORY_LABELS_VI = {
+  Bodyweight: "Trọng lượng cơ thể",
+  Calisthenics: "Thể hình tự do",
+  Cardio: "Tim mạch",
+  Core: "Cốt lõi",
+  Mobility: "Linh hoạt & Phục hồi",
+  Strength: "Sức mạnh",
+};
+
+const DIFFICULTY_LABELS_VI = {
+  Beginner: "Cơ bản",
+  Intermediate: "Trung cấp",
+  Advanced: "Nâng cao",
+};
+
 export const LibraryView = {
   catalog: [],
   meta: null,
@@ -100,9 +138,9 @@ export const LibraryView = {
           <div class="filter-pills-row" id="difficulty-filters-row">
             <span style="font-size: 0.82rem; font-weight: 700; color: var(--text-muted); align-self: center;">Độ khó:</span>
             <button class="filter-btn ${!this.activeFilters.difficulty ? 'active' : ''}" data-diff="">Tất cả</button>
-            <button class="filter-btn ${this.activeFilters.difficulty === 'Beginner' ? 'active' : ''}" data-diff="Beginner">Beginner</button>
-            <button class="filter-btn ${this.activeFilters.difficulty === 'Intermediate' ? 'active' : ''}" data-diff="Intermediate">Intermediate</button>
-            <button class="filter-btn ${this.activeFilters.difficulty === 'Advanced' ? 'active' : ''}" data-diff="Advanced">Advanced</button>
+            <button class="filter-btn ${this.activeFilters.difficulty === 'Beginner' ? 'active' : ''}" data-diff="Beginner">Cơ bản</button>
+            <button class="filter-btn ${this.activeFilters.difficulty === 'Intermediate' ? 'active' : ''}" data-diff="Intermediate">Trung cấp</button>
+            <button class="filter-btn ${this.activeFilters.difficulty === 'Advanced' ? 'active' : ''}" data-diff="Advanced">Nâng cao</button>
           </div>
 
           <div style="display: flex; gap: 0.5rem; align-items: center;">
@@ -246,17 +284,17 @@ export const LibraryView = {
               <div style="display: flex; gap: 0.35rem; align-items: center;">
                 ${ex.has_personal_warning ? `<span class="badge badge-advanced" style="font-size: 0.72rem; padding: 0.2rem 0.5rem;">⚠️ Hạn chế</span>` : ""}
                 <span class="badge ${ex.difficulty === 'Advanced' ? 'badge-advanced' : ex.difficulty === 'Intermediate' ? 'badge-intermediate' : 'badge-beginner'}">
-                  ${escapeHtml(ex.difficulty)}
+                  ${escapeHtml(DIFFICULTY_LABELS_VI[ex.difficulty] || ex.difficulty)}
                 </span>
               </div>
             </div>
-            <div class="lib-card-sub">${escapeHtml(ex.name_en)} • ${escapeHtml(ex.category)}</div>
+            <div class="lib-card-sub">${escapeHtml(ex.name_en)} • ${escapeHtml(CATEGORY_LABELS_VI[ex.category] || ex.category)}</div>
             
             <p class="lib-card-desc">${escapeHtml(ex.description)}</p>
 
             <div class="ex-card-muscles" style="margin-bottom: 1.25rem;">
-              ${(ex.primary_muscles || []).map((m) => `<span class="muscle-pill" style="border-color: var(--border-glow);">${escapeHtml(m)}</span>`).join("")}
-              ${(ex.equipment || []).map((eq) => `<span class="muscle-pill">${escapeHtml(eq)}</span>`).join("")}
+              ${(ex.primary_muscles || []).map((m) => `<span class="muscle-pill" style="border-color: var(--border-glow);">${escapeHtml(this.meta?.muscles?.[m] || MUSCLE_LABELS_VI[m] || m)}</span>`).join("")}
+              ${(ex.equipment || []).map((eq) => `<span class="muscle-pill">${escapeHtml(this.meta?.equipment?.[eq] || EQUIPMENT_LABELS_VI[eq] || eq)}</span>`).join("")}
             </div>
 
             <div style="display: flex; gap: 0.6rem; margin-top: auto;">
@@ -379,10 +417,10 @@ export const LibraryView = {
         <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 1rem;">
           <div>
             <h3 style="font-size: 1.4rem; font-weight: 800; color: var(--text-primary);">${escapeHtml(ex.name)}</h3>
-            <div style="font-size: 0.9rem; color: var(--accent-cyan);">${escapeHtml(ex.name_en)} • ${escapeHtml(ex.category)}</div>
+            <div style="font-size: 0.9rem; color: var(--accent-cyan);">${escapeHtml(ex.name_en)} • ${escapeHtml(CATEGORY_LABELS_VI[ex.category] || ex.category)}</div>
           </div>
           <span class="badge ${ex.difficulty === 'Advanced' ? 'badge-advanced' : ex.difficulty === 'Intermediate' ? 'badge-intermediate' : 'badge-beginner'}" style="font-size: 0.85rem; padding: 0.3rem 0.75rem;">
-            ${escapeHtml(ex.difficulty)}
+            ${escapeHtml(DIFFICULTY_LABELS_VI[ex.difficulty] || ex.difficulty)}
           </span>
         </div>
 
@@ -436,7 +474,7 @@ export const LibraryView = {
           <div style="margin-bottom: 1.5rem; padding: 0.85rem; background: var(--surface-card); border-radius: var(--radius-sm); border: 1px solid var(--border-subtle);">
             <h5 style="font-weight: 700; font-size: 0.88rem; margin-bottom: 0.4rem; color: var(--accent-cyan);">🔄 Gợi ý bài tập thay thế an toàn:</h5>
             <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-              ${ex.suggested_alternatives.map((a) => `<span class="muscle-pill btn-alt-click" style="cursor: pointer; border-color: var(--accent-cyan);" data-alt-id="${escapeHtml(a.id)}">👉 ${escapeHtml(a.name)} (${escapeHtml(a.difficulty)})</span>`).join("")}
+              ${ex.suggested_alternatives.map((a) => `<span class="muscle-pill btn-alt-click" style="cursor: pointer; border-color: var(--accent-cyan);" data-alt-id="${escapeHtml(a.id)}">👉 ${escapeHtml(a.name)} (${escapeHtml(DIFFICULTY_LABELS_VI[a.difficulty] || a.difficulty)})</span>`).join("")}
             </div>
           </div>
         ` : ""}

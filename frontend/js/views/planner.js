@@ -28,6 +28,21 @@ const EQUIPMENT_LABELS_VI = {
   pullup_bar: "Xà đơn",
 };
 
+const CATEGORY_LABELS_VI = {
+  Bodyweight: "Trọng lượng cơ thể",
+  Calisthenics: "Thể hình tự do",
+  Cardio: "Tim mạch",
+  Core: "Cốt lõi",
+  Mobility: "Linh hoạt & Phục hồi",
+  Strength: "Sức mạnh",
+};
+
+const DIFFICULTY_LABELS_VI = {
+  Beginner: "Cơ bản",
+  Intermediate: "Trung cấp",
+  Advanced: "Nâng cao",
+};
+
 function escapeHtml(value) {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
@@ -1190,9 +1205,9 @@ export const PlannerView = {
             <div class="stat-card" style="justify-content: space-between; cursor: ${isAlreadyInDay ? "default" : "pointer"}; padding: 1rem; ${isAlreadyInDay ? "opacity: 0.72;" : ""}" data-alt-id="${alt.id}">
               <div>
                 <div style="font-weight: 700; font-size: 1rem; color: var(--text-primary);">${alt.name}</div>
-                <div style="font-size: 0.8rem; color: var(--text-muted);">${alt.name_en} • ${alt.category}</div>
+                <div style="font-size: 0.8rem; color: var(--text-muted);">${alt.name_en} • ${CATEGORY_LABELS_VI[alt.category] || alt.category}</div>
                 <div style="display: flex; flex-wrap: wrap; gap: 0.4rem; margin-top: 0.4rem;">
-                  <span class="badge badge-beginner">${alt.difficulty}</span>
+                  <span class="badge ${alt.difficulty === "Advanced" ? "badge-advanced" : alt.difficulty === "Intermediate" ? "badge-intermediate" : "badge-beginner"}">${DIFFICULTY_LABELS_VI[alt.difficulty] || alt.difficulty}</span>
                   <span class="muscle-pill">${(alt.primary_muscles || []).map((m) => MUSCLE_LABELS_VI[m] || m).join(", ")}</span>
                   ${isAlreadyInDay ? `<span class="badge badge-outline" style="font-size: 0.72rem;">Đã có trong buổi</span>` : ""}
                   ${alt.id === prescribed?.id ? `<span class="muscle-pill">${prescribed.sets} hiệp × ${prescribed.reps} rep · Nghỉ ${prescribed.rest_sec}s</span>` : ""}
