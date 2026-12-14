@@ -304,7 +304,7 @@ export function scoreProfile(profile, stats) {
     case "standing_upper": {
       if (medBodyAngle < 45 || medShoulderAboveHip < 0.45) return 0.05;
       if (!isStrictUpright) return 0.18;
-      if ((minKneeAngle !== null && minKneeAngle < 148) || kneeRange >= 20) return 0.18;
+      if ((minKneeAngle !== null && minKneeAngle < 138) || kneeRange >= 25) return 0.18;
       let score = elbowRange >= 20 || wristSpanRange >= 0.25 ? 0.86 : 0.34;
       if (minWristBelowShoulder !== null && minWristBelowShoulder < -0.50 && ankleSpreadRange >= 0.45) {
         score -= 0.35;
@@ -356,8 +356,8 @@ export function scoreProfile(profile, stats) {
     }
 
     case "prone_push": {
-      if (medBodyAngle > 52 || medTorsoAngle > 50 || !isNotSupine) return 0.08;
-      if (medWristBelowShoulder === null || medWristBelowShoulder < 0.08) return 0.12;
+      if (medBodyAngle > 56 || medTorsoAngle > 54 || !isNotSupine) return 0.08;
+      if (medWristBelowShoulder === null || medWristBelowShoulder < 0.04) return 0.12;
       let score = 0.58;
       if (
         (medElbowAngle !== null && medElbowAngle >= 132) ||
@@ -390,8 +390,8 @@ export function scoreProfile(profile, stats) {
     }
 
     case "knee_push": {
-      if (medBodyAngle > 52 || medTorsoAngle > 50 || !isNotSupine) return 0.08;
-      if (medWristBelowShoulder === null || medWristBelowShoulder < 0.08) return 0.12;
+      if (medBodyAngle > 56 || medTorsoAngle > 54 || !isNotSupine) return 0.08;
+      if (medWristBelowShoulder === null || medWristBelowShoulder < 0.04) return 0.12;
       let score = 0.55;
       if (
         (medElbowAngle !== null && medElbowAngle >= 130) ||
@@ -539,11 +539,11 @@ export function scoreProfile(profile, stats) {
 }
 
 export function createVideoExerciseSync(options = {}) {
-  const windowMs = options.windowMs ?? 2200;
-  const minSamples = options.minSamples ?? 7;
-  const minWindowSpanMs = options.minWindowSpanMs ?? 900;
-  const holdMs = options.holdMs ?? 1200;
-  const cooldownMs = options.cooldownMs ?? 4000;
+  const windowMs = options.windowMs ?? 1800;
+  const minSamples = options.minSamples ?? 6;
+  const minWindowSpanMs = options.minWindowSpanMs ?? 650;
+  const holdMs = options.holdMs ?? 650;
+  const cooldownMs = options.cooldownMs ?? 1800;
   const minTargetScore = options.minTargetScore ?? 0.72;
   const maxCurrentScore = options.maxCurrentScore ?? 0.48;
   const minMargin = options.minMargin ?? 0.25;
@@ -580,7 +580,7 @@ export function createVideoExerciseSync(options = {}) {
     const t = Number(now) || 0;
     const features = extractPoseFeatures(pose, width, height);
     if (features) {
-      samples.push({ t, features });
+      samples.push({ t, features, pose, width, height });
     }
     const cutoff = t - windowMs;
     while (samples.length > 0 && samples[0].t < cutoff) {
@@ -595,10 +595,8 @@ export function createVideoExerciseSync(options = {}) {
       return { action: "none" };
     }
 
-    const stats = summarizeFeatureWindow(samples.map((s) => s.features));
     const currentExercise = Array.isArray(exerciseList) ? exerciseList[currentIdx] : null;
     const currentProfile = classifyExerciseProfile(currentExercise);
-    const currentScore = scoreProfile(currentProfile, stats);
 
     const isCompleted = (idx) => (
       typeof completedIndices?.has === "function"
@@ -608,40 +606,73 @@ export function createVideoExerciseSync(options = {}) {
           : false
     );
 
-    if (Array.isArray(exerciseList) && exerciseList.length > 1) {
+    const evaluateWindow = (winSamples) => {
+      const stats = summarizeFeatureWindow(winSamples.map((s) => s.features));
+      const curScore = scoreProfile(currentProfile, stats);
       const scored = [];
-      for (let idx = 0; idx < exerciseList.length; idx++) {
-        if (idx === currentIdx || isCompleted(idx)) continue;
-        const prof = classifyExerciseProfile(exerciseList[idx]);
-        if (prof === "unknown") continue;
-        const sc = scoreProfile(prof, stats);
-        scored.push({ idx, profile: prof, score: sc });
+      if (Array.isArray(exerciseList) && exerciseList.length > 1) {
+        for (let idx = 0; idx < exerciseList.length; idx++) {
+          if (idx === currentIdx || isCompleted(idx)) continue;
+          const prof = classifyExerciseProfile(exerciseList[idx]);
+          if (prof === "unknown") continue;
+          const sc = scoreProfile(prof, stats);
+          scored.push({ idx, profile: prof, score: sc });
+        }
+        scored.sort((a, b) => {
+          const diff = b.score - a.score;
+          if (Math.abs(diff) > 0.08) return diff;
+          const aIsNext = a.idx === currentIdx + 1 ? 1 : 0;
+          const bIsNext = b.idx === currentIdx + 1 ? 1 : 0;
+          if (aIsNext !== bIsNext) return bIsNext - aIsNext;
+          const aAfter = a.idx > currentIdx ? 1 : 0;
+          const bAfter = b.idx > currentIdx ? 1 : 0;
+          if (aAfter !== bAfter) return bAfter - aAfter;
+          return a.idx - b.idx;
+        });
       }
-      scored.sort((a, b) => {
-        const diff = b.score - a.score;
-        if (Math.abs(diff) > 0.08) return diff;
-        const aIsNext = a.idx === currentIdx + 1 ? 1 : 0;
-        const bIsNext = b.idx === currentIdx + 1 ? 1 : 0;
-        if (aIsNext !== bIsNext) return bIsNext - aIsNext;
-        const aAfter = a.idx > currentIdx ? 1 : 0;
-        const bAfter = b.idx > currentIdx ? 1 : 0;
-        if (aAfter !== bAfter) return bAfter - aAfter;
-        return a.idx - b.idx;
-      });
-
-      const best = scored[0];
-      if (
+      const best = scored[0] || null;
+      const matches = Boolean(
         best &&
         best.score >= minTargetScore &&
-        currentScore <= maxCurrentScore &&
-        best.score - currentScore >= minMargin
-      ) {
+        curScore <= maxCurrentScore &&
+        best.score - curScore >= minMargin
+      );
+      return {
+        stats,
+        currentScore: curScore,
+        best,
+        matches,
+        margin: best ? best.score - curScore : -Infinity,
+      };
+    };
+
+    const fullEval = evaluateWindow(samples);
+    let activeEval = fullEval;
+    const recentSamples = samples.filter((s) => s.t >= t - 1200);
+    if (recentSamples.length >= minSamples) {
+      const recentSpan = recentSamples[recentSamples.length - 1].t - recentSamples[0].t;
+      if (recentSpan >= minWindowSpanMs) {
+        const recentEval = evaluateWindow(recentSamples);
+        if (recentEval.matches && (!fullEval.matches || recentEval.margin > fullEval.margin)) {
+          activeEval = recentEval;
+        }
+      }
+    }
+
+    const { stats, currentScore, best, matches } = activeEval;
+
+    if (Array.isArray(exerciseList) && exerciseList.length > 1) {
+      if (matches && best) {
         if (candidateIdx !== best.idx) {
           candidateIdx = best.idx;
           candidateSince = t;
         }
         if (t - candidateSince >= holdMs) {
           const targetExercise = exerciseList[best.idx];
+          const bufferedFrames = samples
+            .filter((s) => s.t >= candidateSince - 900 && Array.isArray(s.pose))
+            .slice(-24)
+            .map((s) => ({ t: s.t, pose: s.pose, width: s.width, height: s.height }));
           return {
             action: "switch",
             targetIdx: best.idx,
@@ -650,6 +681,7 @@ export function createVideoExerciseSync(options = {}) {
             currentScore: Number(currentScore.toFixed(2)),
             targetScore: Number(best.score.toFixed(2)),
             reason: `Phát hiện chuyển động thuộc "${targetExercise?.name || PROFILE_LABELS[best.profile]}"`,
+            bufferedFrames,
           };
         }
       } else {

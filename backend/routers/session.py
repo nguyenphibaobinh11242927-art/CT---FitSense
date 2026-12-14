@@ -42,7 +42,7 @@ MODEL_PATH = Path(__file__).resolve().parents[2] / "models" / "pose_landmarker_l
 _CACHED_MODEL_B64 = None
 
 _ELBOW_EXERCISE_RE = re.compile(
-    r"push_?up|dip|pull|row|chin|arm|chest|press|hit_dat|chong_day|tricep|bicep|curl|raise|shoulder_tap",
+    r"push_?up|dip|pull|row|chin|arm|chest|press|hit_dat|chong_day|tricep|bicep|curl|(?:w_?|lateral_?|front_|arm_?)raise|shoulder_tap",
     re.IGNORECASE,
 )
 
@@ -54,12 +54,17 @@ def _uses_elbow_angle(exercise_id: str | None) -> bool:
 def _create_fsm_for_exercise(exercise_id: str | None) -> RepCounterFSM:
     if _uses_elbow_angle(exercise_id):
         return RepCounterFSM(
-            up_thresh=142.0,
-            going_down_thresh=135.0,
+            up_thresh=140.0,
+            going_down_thresh=133.0,
             going_up_thresh=118.0,
             down_thresh=110.0,
         )
-    return RepCounterFSM()
+    return RepCounterFSM(
+        up_thresh=152.0,
+        going_down_thresh=146.0,
+        going_up_thresh=105.0,
+        down_thresh=92.0,
+    )
 
 
 @router.get("/model")
@@ -375,6 +380,7 @@ def _summary(session: dict) -> dict:
         "current_set": session["current_set"],
         "target_reps": session["target_reps"],
         "total_target_reps": sum(session["planned_targets"].values()),
+        "state": session["fsm"].state,
         "rep_count": session["fsm"].rep_count,
         "total_reps": session["result"]["record"]["reps"] if "result" in session else sum(entry["reps"] for entry in sets),
         "sets": sets,
@@ -421,11 +427,14 @@ def _get_active_seconds(session: dict, now: float | None = None) -> float:
     return active_seconds
 
 
-def _open_set(session: dict) -> None:
+def _open_set(session: dict, *, ready: bool = False) -> None:
     session["fsm"] = _create_fsm_for_exercise(session["exercise_id"])
     session["fsm"].rep_count = session["set_reps"].get(_set_key(session), 0)
     session["correction"] = SquatCorrection() if session["exercise_id"] == "squat" else None
-    _reset_tracking(session)
+    if ready:
+        session["status"] = "active"
+    else:
+        _reset_tracking(session)
 
 
 @router.get("/summary/{session_id}")
@@ -493,7 +502,7 @@ def switch_session_exercise(payload: SessionSwitchExerciseRequest, request: Requ
             exercise_index=index, current_set=payload.current_set, total_sets=payload.total_sets,
         )
         session["planned_targets"][index] = payload.target_reps * payload.total_sets
-        _open_set(session)
+        _open_set(session, ready=True)
         _persist_session_snapshot(session)
         return {
             "success": True, **_summary(session), "exercise_name": ex_name, "total_sets": payload.total_sets,
@@ -595,8 +604,19 @@ def _process_frame(session: dict, payload: FSMRepRequest):
         session["activity_angle"] = clamped_angle
         _record_active_signal(session)
     
-    # Calculate depth percentage relative to exercise FSM range
-    depth_pct = max(0.0, min(100.0, (fsm.up_thresh - clamped_angle) / max(1.0, fsm.up_thresh - fsm.down_thresh) * 100.0))
+    # Calculate depth percentage relative to exercise FSM range (only 100% when bottom threshold is reached)
+    if fsm.state == fsm.WAITING_FOR_UP:
+        depth_pct = 0.0
+    elif clamped_angle <= fsm.down_thresh:
+        depth_pct = 100.0
+    else:
+        depth_pct = max(
+            0.0,
+            min(
+                99.0,
+                float(int((fsm.up_thresh - clamped_angle) / max(1.0, fsm.up_thresh - fsm.down_thresh) * 100.0)),
+            ),
+        )
 
     voice_cue = None
     voice_event = None

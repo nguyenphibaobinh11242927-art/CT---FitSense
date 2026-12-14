@@ -561,3 +561,272 @@ test("auto-sync skips completed exercises, supports post-rest suppressFor, and b
   );
   assert.equal(switchCalls, 0);
 });
+
+test("alternating Squat -> Push-up -> Squat triggers quickly with bufferedFrames and replays buffered rep", async () => {
+  const sync = createVideoExerciseSync();
+  const exerciseList = [
+    { id: "squat", name: "Squat thể dục", sets: 2, reps: 5 },
+    { id: "push_up", name: "Hít đất chuẩn", sets: 2, reps: 5 },
+  ];
+
+  // Squat warmup for 800ms
+  for (let i = 0; i < 6; i++) {
+    sync.update({ pose: squatPose((i % 3) / 2), width: 640, height: 480, now: i * 160, exerciseList, currentIdx: 0 });
+  }
+  // Switch to Push-up; should switch in < 2.2s and attach bufferedFrames
+  let sw1 = null;
+  for (let i = 0; i < 16; i++) {
+    const t = 1100 + i * 160;
+    const dec = sync.update({ pose: pushupPose(i % 2 === 0 ? 0.0 : 1.0), width: 640, height: 480, now: t, exerciseList, currentIdx: 0 });
+    if (dec.action === "switch") {
+      sw1 = dec;
+      sync.notifySwitched(t);
+      break;
+    }
+  }
+  assert.ok(sw1, "expected fast switch to Push-up");
+  assert.equal(sw1.targetIdx, 1);
+  assert.ok(Array.isArray(sw1.bufferedFrames) && sw1.bufferedFrames.length >= 4);
+
+  // Cooldown is 1800ms; alternating back to Squat after cooldown succeeds promptly
+  let sw2 = null;
+  for (let i = 0; i < 20; i++) {
+    const t = 5400 + i * 160;
+    const dec = sync.update({ pose: squatPose((i % 4) / 3), width: 640, height: 480, now: t, exerciseList, currentIdx: 1 });
+    if (dec.action === "switch") {
+      sw2 = dec;
+      break;
+    }
+  }
+  assert.ok(sw2, "expected switch back to Squat on alternating session");
+  assert.equal(sw2.targetIdx, 0);
+
+  // Verify WorkoutView replays bufferedFrames (in both file and camera modes) and counts the rep + updates depth honestly
+  const source = readFileSync(new URL("../frontend/js/views/workout.js", import.meta.url), "utf8")
+    .replace(/import\.meta\.url/g, '"http://localhost/js/views/workout.js"')
+    .replace(/^import .*;\r?$/gm, "")
+    .replace("export const WorkoutView", "const WorkoutView");
+  const { computeDisplayDepthPct, createLocalRepFsm } = runInNewContext(
+    source + "\n({ computeDisplayDepthPct, createLocalRepFsm })",
+    { window: {}, document: { getElementById: () => null }, console }
+  );
+  assert.equal(computeDisplayDepthPct(90, "squat", "WAITING_FOR_UP"), 0);
+  assert.equal(computeDisplayDepthPct(92.4, "squat", "STATE_GOING_DOWN"), 99);
+  assert.equal(computeDisplayDepthPct(92.0, "squat", "STATE_DOWN"), 100);
+  const softFsm = createLocalRepFsm("squat", "STATE_UP", 0);
+  assert.equal(softFsm.update(90).state, "STATE_DOWN");
+  assert.equal(softFsm.update(154).rep_incremented, true);
+
+  const elements = new Map(["hud-rep-count", "hud-fsm-badge", "hud-depth-bar", "hud-depth-percent"].map((id) => [
+    id, { textContent: "", style: {} },
+  ]));
+  const sentAngles = [];
+  let now = 5000;
+  class StubWorker {
+    postMessage(msg, transfer = []) {
+      if (msg.type === "init") queueMicrotask(() => this.onmessage({ data: { type: "ready", delegate: "CPU" } }));
+      if (msg.type === "frame") transfer[0]?.close?.();
+    }
+    terminate() {}
+  }
+  const view = runInNewContext(source + "\nWorkoutView", {
+    API: {
+      session: {
+        async switchExercise() { return { rep_count: 0, state: "STATE_UP" }; },
+        async sendAngle(_sid, angle) {
+          sentAngles.push(angle);
+          return { rep_count: 1, rep_incremented: angle >= 140, state: "STATE_UP", depth_pct: 0, angle };
+        },
+      },
+    },
+    Toast: { success() {}, error() {}, info() {} },
+    Worker: StubWorker,
+    URL,
+    OffscreenCanvas: class {},
+    createImageBitmap: async () => ({ close() {} }),
+    fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(16) }),
+    navigator: { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32", maxTouchPoints: 0 },
+    window: { location: { origin: "http://localhost" }, speechSynthesis: { getVoices: () => [], cancel() {}, speak() {} } },
+    document: { getElementById: (id) => elements.get(id) || null, querySelector: () => null },
+    performance: { now: () => now },
+    requestAnimationFrame() { return 1; },
+    cancelAnimationFrame() {},
+    queueMicrotask,
+    structuredClone,
+    setTimeout,
+    clearTimeout,
+    clearInterval,
+    console,
+  });
+
+  view.sessionId = "sess-replay";
+  view.workoutMode = "ai";
+  view.isWorkingOut = true;
+  view.videoSourceType = "camera";
+  view.videoAutoSyncEnabled = true;
+  view.videoReviewInspectionMode = false;
+  view.exerciseList = exerciseList;
+  view.currentExerciseIdx = 0;
+  view.exerciseId = "squat";
+  view.exerciseName = "Squat thể dục";
+  view.targetReps = 5;
+  view.totalSets = 2;
+  view.currentSet = 1;
+  view.videoEl = { readyState: 2, paused: false, ended: false, currentTime: 0, videoWidth: 640, videoHeight: 480 };
+  view.canvasEl = { width: 640, height: 480 };
+  view.ctx = { clearRect() {} };
+  view.startFrameAnalysisLoop(0);
+  await new Promise((r) => setTimeout(r, 10));
+
+  const ok = await view.handleAutoExerciseSync({
+    action: "switch",
+    targetIdx: 1,
+    targetExercise: exerciseList[1],
+    detectedProfile: "prone_push",
+    bufferedFrames: [
+      { t: 4800, pose: pushupPose(0.0), width: 640, height: 480 },
+      { t: 4900, pose: pushupPose(1.0), width: 640, height: 480 },
+      { t: 5000, pose: pushupPose(0.0), width: 640, height: 480 },
+    ],
+  }, 5.0, 5000);
+  assert.equal(ok, true);
+  assert.equal(view.currentState, "STATE_UP");
+  assert.equal(view.repCount, 1);
+  assert.ok(sentAngles.length >= 1);
+});
+
+test("loadVideoFile keeps STATE_UP across video switch and ignores stale detector result", async () => {
+  const source = readFileSync(new URL("../frontend/js/views/workout.js", import.meta.url), "utf8")
+    .replace(/import\.meta\.url/g, '"http://localhost/js/views/workout.js"')
+    .replace(/^import .*;\r?$/gm, "")
+    .replace("export const WorkoutView", "const WorkoutView");
+
+  const sentAngles = [];
+  let switchCalls = 0;
+  let now = 100;
+  let nextRafId = 1;
+  const rafCallbacks = new Map();
+  let workerInstance = null;
+  class StubWorker {
+    constructor() { workerInstance = this; }
+    postMessage(msg, transfer = []) {
+      if (msg.type === "init") {
+        queueMicrotask(() => this.onmessage({ data: { type: "ready", delegate: "GPU" } }));
+      } else if (msg.type === "prefer-cpu") {
+        queueMicrotask(() => this.onmessage({ data: { type: "delegate-change", delegate: "CPU" } }));
+      } else if (msg.type === "frame") {
+        transfer[0]?.close?.();
+      }
+    }
+    terminate() {}
+  }
+
+  const fakeVideo = {
+    style: {},
+    classList: { remove() {}, add() {} },
+    listeners: {},
+    readyState: 2,
+    paused: false,
+    ended: false,
+    currentTime: 0,
+    videoWidth: 640,
+    videoHeight: 480,
+    src: "",
+    addEventListener(evt, cb) { this.listeners[evt] = cb; },
+    removeEventListener(evt) { delete this.listeners[evt]; },
+    load() { queueMicrotask(() => this.listeners.loadeddata?.()); },
+    async play() {},
+    pause() {},
+    removeAttribute() {},
+  };
+
+  const elements = new Map([
+    ["hud-fsm-badge", { textContent: "", style: {} }],
+    ["hud-rep-count", { textContent: "0", style: {} }],
+    ["hud-depth-bar", { textContent: "", style: {} }],
+    ["hud-depth-percent", { textContent: "", style: {} }],
+    ["hud-angle-val", { textContent: "", style: {} }],
+  ]);
+
+  class MockURL extends URL {
+    static createObjectURL() { return "blob:video-2"; }
+    static revokeObjectURL() {}
+  }
+
+  const view = runInNewContext(source + "\nWorkoutView", {
+    API: {
+      session: {
+        async switchExercise() { switchCalls++; return { rep_count: 0, state: "STATE_UP" }; },
+        async sendAngle(_sid, angle) {
+          sentAngles.push(angle);
+          return { rep_count: 0, rep_incremented: false, state: "STATE_UP", depth_pct: 0, angle };
+        },
+      },
+    },
+    Toast: { success() {}, error() {}, info() {} },
+    Worker: StubWorker,
+    URL: MockURL,
+    OffscreenCanvas: class {},
+    createImageBitmap: async () => ({ close() {} }),
+    fetch: async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(16) }),
+    navigator: { userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32", maxTouchPoints: 0 },
+    window: { location: { origin: "http://localhost" }, speechSynthesis: { getVoices: () => [], cancel() {}, speak() {} } },
+    document: { getElementById: (id) => elements.get(id) || null, querySelector: () => null, body: { classList: { add() {}, remove() {} } } },
+    performance: { now: () => now },
+    requestAnimationFrame(cb) { const id = nextRafId++; rafCallbacks.set(id, cb); return id; },
+    cancelAnimationFrame(id) { rafCallbacks.delete(id); },
+    queueMicrotask,
+    structuredClone,
+    setTimeout,
+    clearTimeout,
+    clearInterval,
+    console,
+  });
+
+  view.sessionId = "sess-switch-vid";
+  view.workoutMode = "ai";
+  view.isWorkingOut = true;
+  view.videoSourceType = "file";
+  view.exerciseList = [{ id: "squat", name: "Squat thể dục", sets: 2, reps: 5 }];
+  view.currentExerciseIdx = 0;
+  view.exerciseId = "squat";
+  view.exerciseName = "Squat thể dục";
+  view.targetReps = 5;
+  view.totalSets = 2;
+  view.currentSet = 1;
+  view.videoEl = fakeVideo;
+  view.canvasEl = { width: 0, height: 0, style: {} };
+  view.ctx = { clearRect() {} };
+
+  view.startFrameAnalysisLoop(0);
+  await new Promise((r) => setTimeout(r, 15));
+  // Simulate a stale result sitting on detector.latestResult from Video 1
+  workerInstance.onmessage({ data: { type: "result", id: 9, capturedAt: 50, landmarks: squatPose(1.0), delegate: "GPU", inferMs: 10 } });
+
+  await view.loadVideoFile({ name: "video2.mp4" });
+  assert.equal(switchCalls, 1);
+  assert.equal(view.currentState, "STATE_UP");
+  assert.equal(sentAngles.includes(null), false);
+
+  // First RAF tick must NOT process stale id=9 from Video 1
+  const runNextRaf = () => {
+    const first = rafCallbacks.entries().next();
+    if (!first.done) {
+      rafCallbacks.delete(first.value[0]);
+      first.value[1]();
+    }
+  };
+  const beforeCalls = sentAngles.length;
+  runNextRaf();
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(sentAngles.length, beforeCalls);
+
+  // New result from Video 2 (bottom then up) immediately counts Rep 1 without waiting for a prior upright frame
+  now = 250;
+  workerInstance.onmessage({ data: { type: "result", id: 10, capturedAt: 200, landmarks: squatPose(1.0), delegate: "CPU", inferMs: 10 } });
+  runNextRaf();
+  now = 450;
+  workerInstance.onmessage({ data: { type: "result", id: 11, capturedAt: 400, landmarks: squatPose(0.0), delegate: "CPU", inferMs: 10 } });
+  runNextRaf();
+  assert.equal(view.repCount, 1);
+});

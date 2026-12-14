@@ -2146,5 +2146,72 @@ def test_realign_and_restructure_avoid_duplicate_exercises_and_auto_repair(tmp_p
             assert len(ids) == len(set(ids)), f"Duplicate IDs after weekly restructure in {day['day']}: {ids}"
 
 
+def test_session_switch_ready_state_honest_depth_and_calf_raise_classification():
+    from backend.main import app
+    from backend.routers import session
+
+    assert session._uses_elbow_angle("calf_raise") is False
+    assert session._uses_elbow_angle("standing_w_raise") is True
+    assert session._uses_elbow_angle("push_up") is True
+
+    client = TestClient(app)
+    with patch.dict(session.ACTIVE_SESSIONS, {}, clear=True):
+        start = client.post("/api/session/start", json={
+            "exercise_id": "squat",
+            "target_reps": 5,
+            "total_sets": 2,
+            "exercise_list": [
+                {"id": "squat", "name": "Squat", "sets": 2, "reps": 5},
+                {"id": "push_up", "name": "Push-up", "sets": 2, "reps": 5},
+            ],
+        })
+        assert start.status_code == 200
+        sid = start.json()["session_id"]
+
+        # WAITING_FOR_UP reports depth_pct == 0.0 (never 100%)
+        lost = client.post("/api/session/fsm-rep", json={
+            "session_id": sid, "angle": None, "tracking_interrupted": True, "frame_id": 1,
+        }).json()
+        assert lost["state"] == "WAITING_FOR_UP"
+        assert lost["depth_pct"] == 0.0
+
+        while_waiting = client.post("/api/session/fsm-rep", json={
+            "session_id": sid, "angle": 85.0, "frame_id": 2,
+        }).json()
+        assert while_waiting["state"] == "WAITING_FOR_UP"
+        assert while_waiting["depth_pct"] == 0.0
+
+        # switch-exercise resets immediately into ready STATE_UP
+        sw = client.post("/api/session/switch-exercise", json={
+            "session_id": sid,
+            "exercise_id": "squat",
+            "target_reps": 5,
+            "current_set": 1,
+            "total_sets": 2,
+            "exercise_index": 0,
+        })
+        assert sw.status_code == 200
+        assert sw.json()["state"] == "STATE_UP"
+
+        # Near-bottom angle (> 92.0) must never report 100.0% depth
+        near_bottom = client.post("/api/session/fsm-rep", json={
+            "session_id": sid, "angle": 92.4, "frame_id": 3,
+        }).json()
+        assert near_bottom["depth_pct"] <= 99.0
+
+        # Bottom angle (<= 92.0) hits 100.0%, and soft lockout 154° counts rep #1 cleanly
+        at_bottom = client.post("/api/session/fsm-rep", json={
+            "session_id": sid, "angle": 90.0, "frame_id": 4,
+        }).json()
+        assert at_bottom["state"] == "STATE_DOWN"
+        assert at_bottom["depth_pct"] == 100.0
+
+        soft_lock = client.post("/api/session/fsm-rep", json={
+            "session_id": sid, "angle": 154.0, "frame_id": 5,
+        }).json()
+        assert soft_lock["rep_incremented"] is True
+        assert soft_lock["rep_count"] == 1
+
+
 if __name__ == "__main__":
     unittest.main()

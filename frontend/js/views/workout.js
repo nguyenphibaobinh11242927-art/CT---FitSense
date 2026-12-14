@@ -8,7 +8,7 @@ import { Toast } from "../components/toast.js?v=3.0.1";
 import { createVoiceCoach } from "/assets/webcam/voice_coach.mjs?v=voice-feedback-3";
 import { createCameraPositionMonitor, POSITION_MESSAGES } from "../camera_position.mjs?v=3.0.1";
 import { createVoiceCommands } from "../voice_commands.mjs?v=3.0.4";
-import { createVideoExerciseSync, createShallowRepTracker, formatVideoTime } from "../video_exercise_sync.mjs?v=3.0.4";
+import { createVideoExerciseSync, createShallowRepTracker, formatVideoTime } from "../video_exercise_sync.mjs?v=3.0.5";
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -46,16 +46,23 @@ function angleAt(a, b, c) {
 }
 
 function usesElbowAngle(exerciseId) {
-  return /push_?up|dip|pull|row|chin|arm|chest|press|hit_dat|chong_day|tricep|bicep|curl|raise|shoulder_tap/.test(
+  return /push_?up|dip|pull|row|chin|arm|chest|press|hit_dat|chong_day|tricep|bicep|curl|(?:w_?|lateral_?|front_|arm_?)raise|shoulder_tap/.test(
     (exerciseId || "").toLowerCase()
   );
 }
 
 function getExerciseFsmThresholds(exerciseId) {
   if (usesElbowAngle(exerciseId)) {
-    return { up: 142, down: 110, goingDown: 135, goingUp: 118 };
+    return { up: 140, down: 110, goingDown: 133, goingUp: 118 };
   }
-  return { up: 160, down: 90, goingDown: 150, goingUp: 105 };
+  return { up: 152, down: 92, goingDown: 146, goingUp: 105 };
+}
+
+function computeDisplayDepthPct(angle, exerciseId, fsmState = "STATE_UP") {
+  if (!Number.isFinite(angle) || fsmState === "WAITING_FOR_UP") return 0;
+  const { up, down } = getExerciseFsmThresholds(exerciseId);
+  if (angle <= down) return 100;
+  return Math.max(0, Math.min(99, Math.floor(((up - angle) / Math.max(1, up - down)) * 100)));
 }
 
 function createLocalRepFsm(exerciseId, initialState = "STATE_UP", initialCount = 0) {
@@ -318,13 +325,31 @@ async function createWorkerDetector(modelBytes, { preferCPU = Boolean(WorkoutVie
       lastInferMs: 0,
       lastResultAt: 0,
       preferCpuSent: false,
+      preferCpuResolvers: [],
       failed: false,
       preferCPU: () => {
-        if (detector.failed || detector.preferCpuSent || detector.delegate !== "GPU") return;
-        detector.preferCpuSent = true;
-        try {
-          worker.postMessage({ type: "prefer-cpu" });
-        } catch {}
+        if (detector.failed || detector.delegate === "CPU") {
+          return Promise.resolve(detector.delegate);
+        }
+        if (!detector.preferCpuSent) {
+          detector.preferCpuSent = true;
+          try {
+            worker.postMessage({ type: "prefer-cpu" });
+          } catch {
+            return Promise.resolve(detector.delegate);
+          }
+        }
+        return new Promise((resolve) => {
+          const done = () => {
+            clearTimeout(timer);
+            resolve(detector.delegate);
+          };
+          const timer = setTimeout(() => {
+            detector.preferCpuResolvers = detector.preferCpuResolvers.filter((fn) => fn !== done);
+            done();
+          }, 450);
+          detector.preferCpuResolvers.push(done);
+        });
       },
       preferGPU: () => {
         if (detector.failed || isMobileDevice() || detector.delegate !== "CPU") return;
@@ -362,6 +387,10 @@ async function createWorkerDetector(modelBytes, { preferCPU = Boolean(WorkoutVie
         reject(new Error(data.message || "Pose worker initialization failed."));
       } else if (data?.type === "delegate-change") {
         detector.delegate = data.delegate || detector.delegate;
+        if (detector.delegate === "CPU" && detector.preferCpuResolvers.length > 0) {
+          const resolvers = detector.preferCpuResolvers.splice(0);
+          resolvers.forEach((fn) => fn());
+        }
       } else if (data?.type === "result") {
         detector.pending = false;
         detector.lastResultAt = performance.now();
@@ -1024,7 +1053,7 @@ export const WorkoutView = {
     // Camera buttons
     const handleCameraClick = () => {
       if (this.videoSourceType !== "none") {
-        this.stopVideoSource();
+        this.stopVideoSource({ skipPoseReset: true });
       } else {
         this.startCamera();
       }
@@ -2261,14 +2290,16 @@ export const WorkoutView = {
     this.restSeconds = targetEx.rest_sec ?? 60;
     this.restDurationSec = this.restSeconds;
     this.currentSet = targetSet;
-    this.currentState = "WAITING_FOR_UP";
+    this.currentState = switched?.state || "STATE_UP";
     this.currentDepthPct = 0;
     this.repCount = this.workoutMode === "manual"
       ? this.manualSetReps.get(this.manualSetKey()) ?? 0
       : switched.rep_count ?? 0;
     this._lastLoggedPositionWarning = null;
     this._kneeValgusStartAt = null;
-    this.videoExerciseSync?.suppressFor?.(this.getNowMs(), 3500);
+    if (!options.autoSync) {
+      this.videoExerciseSync?.suppressFor?.(this.getNowMs(), 3500);
+    }
     this.videoShallowTracker?.reset?.();
 
     this.updateSetsDisplay();
@@ -2432,7 +2463,9 @@ export const WorkoutView = {
 
   async handleAutoExerciseSync(decision, videoTime = 0, now = 0) {
     if (!decision || decision.action === "none") return false;
-    if (this.videoSourceType !== "file" || !this.videoAutoSyncEnabled || this.videoReviewInspectionMode) {
+    const isFileSource = this.videoSourceType === "file";
+    const isCameraSource = this.videoSourceType === "camera";
+    if ((!isFileSource && !isCameraSource) || !this.videoAutoSyncEnabled || this.videoReviewInspectionMode) {
       return false;
     }
     if (
@@ -2464,31 +2497,36 @@ export const WorkoutView = {
       const prevTarget = this.targetReps || 12;
       try {
         const ok = await this.jumpToExercise(targetIdx, { autoSync: true });
-        if (!ok || this.videoSourceType !== "file") return false;
+        if (!ok || (this.videoSourceType !== "file" && this.videoSourceType !== "camera")) return false;
         this.videoExerciseSync?.notifySwitched?.(now);
         this.videoShallowTracker?.reset?.();
-        if (!(this.videoExerciseReps instanceof Map)) this.videoExerciseReps = new Map();
-        this.videoExerciseReps.set(targetIdx, {
-          id: this.exerciseId,
-          name: this.exerciseName,
-          reps: this.repCount || 0,
-          target: this.targetReps || 12,
-        });
-        this.recordVideoReviewEvent({
-          kind: "auto_switch",
-          severity: "info",
-          videoTime,
-          exerciseName: this.exerciseName,
-          cooldownMs: 2000,
-          message: `AI nhận diện bạn đã chuyển từ ${prevName} (${prevReps}/${prevTarget} reps) sang ${this.exerciseName} — đã tự đồng bộ bộ đếm!`,
-        });
+        if (Array.isArray(decision.bufferedFrames) && decision.bufferedFrames.length > 0) {
+          this._replayAutoSyncFrames?.(decision.bufferedFrames);
+        }
+        if (this.videoSourceType === "file") {
+          if (!(this.videoExerciseReps instanceof Map)) this.videoExerciseReps = new Map();
+          this.videoExerciseReps.set(targetIdx, {
+            id: this.exerciseId,
+            name: this.exerciseName,
+            reps: this.repCount || 0,
+            target: this.targetReps || 12,
+          });
+          this.recordVideoReviewEvent({
+            kind: "auto_switch",
+            severity: "info",
+            videoTime,
+            exerciseName: this.exerciseName,
+            cooldownMs: 2000,
+            message: `AI nhận diện bạn đã chuyển từ ${prevName} (${prevReps}/${prevTarget} reps) sang ${this.exerciseName} — đã tự đồng bộ bộ đếm!`,
+          });
+        }
         return true;
       } finally {
         this._autoSwitchInFlight = false;
       }
     }
 
-    if (decision.action === "mismatch") {
+    if (decision.action === "mismatch" && isFileSource) {
       this.recordVideoReviewEvent({
         kind: "mismatch_hint",
         severity: "warn",
@@ -2852,7 +2890,7 @@ export const WorkoutView = {
   async startCamera() {
     if (!await this.selectWorkoutMode("ai")) return;
     document.getElementById("btn-mode-camera")?.click();
-    this.stopVideoSource();
+    this.stopVideoSource({ skipPoseReset: true });
 
     const stage = document.getElementById("hud-stage");
     const standby = document.getElementById("stage-standby");
@@ -2890,6 +2928,9 @@ export const WorkoutView = {
       this.videoSourceType = "camera";
       this.isCameraRunning = true;
       this._preferCpuDetector = false;
+      if (typeof createVideoExerciseSync === "function") {
+        this.videoExerciseSync = createVideoExerciseSync();
+      }
       globalThis.__FitSenseSpaceBg?.setPaused?.(true);
       if (typeof document !== "undefined") document.body?.classList?.add("hud-media-active");
 
@@ -2909,7 +2950,7 @@ export const WorkoutView = {
       if (liveText) liveText.textContent = "LIVE CAMERA FEED";
 
       if (!this.isWorkingOut && !await this.startWorkout()) {
-        this.stopVideoSource();
+        this.stopVideoSource({ skipPoseReset: true });
         return;
       }
       this.startFrameAnalysisLoop(500);
@@ -2921,7 +2962,7 @@ export const WorkoutView = {
       const message = err?.name === "NotAllowedError"
         ? "Hãy cấp quyền camera trong trình duyệt rồi thử lại."
         : "Không mở được camera. Hãy chọn webcam khác trong mục Nguồn camera hoặc tải video.";
-      this.stopVideoSource();
+      this.stopVideoSource({ skipPoseReset: true });
       void this.refreshCameraInputs();
       Toast.error(message);
       if (standby) standby.classList.remove("hidden");
@@ -2942,7 +2983,7 @@ export const WorkoutView = {
     if (manualPanel) manualPanel.style.display = "none";
     if (techMetrics) techMetrics.style.display = "";
 
-    this.stopVideoSource();
+    this.stopVideoSource({ skipPoseReset: true });
 
     const stage = document.getElementById("hud-stage");
     const standby = document.getElementById("stage-standby");
@@ -3044,7 +3085,7 @@ export const WorkoutView = {
       if (this.activeVideoUrl !== videoUrl || this.videoSourceType !== "file") return;
       if (!loaded) {
         Toast.error("Không thể phát định dạng video này. Hãy thử file MP4/WebM khác.");
-        this.stopVideoSource();
+        this.stopVideoSource({ skipPoseReset: true });
         return;
       }
 
@@ -3067,17 +3108,34 @@ export const WorkoutView = {
     } finally {
       this._preferCpuDetector = false;
     }
-    if (detector?.delegate === "GPU") detector.preferCPU?.();
+    if (detector?.delegate === "GPU") await detector.preferCPU?.();
     if (this.activeVideoUrl !== videoUrl || this.videoSourceType !== "file") return;
     if (!detector) {
       Toast.error("Không khởi tạo được AI Pose để phân tích video.");
     }
 
+    const hadActiveSession = Boolean(this.isWorkingOut && this.sessionId);
     if (!this.isWorkingOut && !await this.startWorkout()) {
       if (this.activeVideoUrl === videoUrl) this.stopVideoSource();
       return;
     }
     if (this.activeVideoUrl !== videoUrl || this.videoSourceType !== "file") return;
+
+    if (hadActiveSession) {
+      const synced = await this.syncPoseExercise(
+        this.exerciseId,
+        this.exerciseName,
+        this.targetReps,
+        this.currentSet,
+        this.totalSets,
+        this.currentExerciseIdx,
+      );
+      if (!synced || this.activeVideoUrl !== videoUrl || this.videoSourceType !== "file") return;
+      this.currentState = synced.state || "STATE_UP";
+    } else {
+      this.currentState = "STATE_UP";
+    }
+    this.updateHUDDisplay(null, this.currentState, 0, null);
 
     if (this.videoEl) {
       try {
@@ -3094,13 +3152,13 @@ export const WorkoutView = {
     this.speak(`Đã tải video bài tập. AI đang theo dõi chuyển động.`);
   },
 
-  stopVideoSource() {
+  stopVideoSource(options = {}) {
     if (this.poseInitTimer !== null) {
       clearTimeout(this.poseInitTimer);
       this.poseInitTimer = null;
     }
     this.positionMonitor?.reset();
-    if (this.videoSourceType !== "none") this.resetPoseFeedback();
+    if (this.videoSourceType !== "none" && !options.skipPoseReset) this.resetPoseFeedback();
     if (this.stream) {
       this.stream.getTracks().forEach((track) => track.stop());
       this.stream = null;
@@ -3140,6 +3198,7 @@ export const WorkoutView = {
     this._onPoseRequestSettled = null;
     this._hasPendingAngleSync = null;
     this._onServerFsmSync = null;
+    this._replayAutoSyncFrames = null;
     const isWorkoutActive = typeof document !== "undefined" && document.getElementById("view-workout")?.classList?.contains("active");
     if (!isWorkoutActive) {
       globalThis.__FitSenseSpaceBg?.setPaused?.(false);
@@ -3226,7 +3285,7 @@ export const WorkoutView = {
     let lastVideoTime = null;
     let hasNewVideoFrame = false;
     let lastInferenceAt = 0;
-    let lastProcessedResultId = 0;
+    let lastProcessedResultId = poseDetectorInstance?.latestResult?.id || 0;
     let lastVideoFrameAt = performance.now();
     let lastValidAngleAt = performance.now();
     let pendingExtrema = [];
@@ -3441,7 +3500,7 @@ export const WorkoutView = {
       const canRunLocalFsm = this.workoutMode === "ai" && this.isWorkingOut && !this.isResting &&
         Boolean(this.sessionId) && !this.setCompletionPending && !this.setCompletionTimer;
       if (angle === null) {
-        if ((forceInterrupt || now - lastValidAngleAt >= 350) && !trackingLossSent) {
+        if ((forceInterrupt || now - lastValidAngleAt >= 750) && !trackingLossSent) {
           if (canRunLocalFsm) {
             ensureLocalFsm().update(null);
           }
@@ -3463,7 +3522,7 @@ export const WorkoutView = {
           if (!(this.targetReps > 0 && fsm.repCount >= this.targetReps)) {
             const prevLocalState = fsm.state;
             const localResult = fsm.update(angle);
-            const liveDepth = Math.max(0, Math.min(100, ((up - angle) / Math.max(1, up - down)) * 100));
+            const liveDepth = computeDisplayDepthPct(angle, this.exerciseId, localResult.state);
             if (localResult.rep_incremented) {
               const nextCount = this.targetReps > 0
                 ? Math.min(this.targetReps, localResult.rep_count)
@@ -3522,6 +3581,67 @@ export const WorkoutView = {
         }
       }
       flushTrackedAngle(now);
+    };
+
+    this._replayAutoSyncFrames = (frames) => {
+      if (this._videoFrameLoopGen !== videoLoopGen || !Array.isArray(frames) || !frames.length) return;
+      if (
+        this.workoutMode !== "ai" ||
+        !this.isWorkingOut ||
+        this.isResting ||
+        !this.sessionId ||
+        this.setCompletionPending ||
+        this.setCompletionTimer
+      ) {
+        return;
+      }
+      trackedEpoch = this.poseEpoch;
+      clearPendingAngles();
+      const isUpper = usesElbowAngle(this.exerciseId);
+      const landmarkType = isUpper ? "elbow" : "knee";
+      const { up, down, goingDown } = getExerciseFsmThresholds(this.exerciseId);
+      const measured = [];
+      for (const f of frames) {
+        const a = this.measureTrackedAngle(f?.pose, f?.width || 640, f?.height || 480, isUpper, this.exerciseId);
+        if (Number.isFinite(a)) measured.push({ angle: a, t: Number(f.t) || performance.now() });
+      }
+      if (!measured.length) return;
+
+      let phase = "up";
+      let minDown = null;
+      let minDownAt = 0;
+      let peakUp = null;
+      let peakUpAt = 0;
+      for (const item of measured) {
+        if (phase === "up") {
+          if (item.angle <= down) {
+            phase = "down";
+            minDown = item.angle;
+            minDownAt = item.t;
+          }
+        } else if (phase === "down") {
+          if (item.angle <= down && (minDown === null || item.angle < minDown)) {
+            minDown = item.angle;
+            minDownAt = item.t;
+          } else if (item.angle >= up) {
+            phase = "done";
+            peakUp = item.angle;
+            peakUpAt = item.t;
+          }
+        } else if (phase === "done") {
+          break;
+        }
+      }
+      if (minDown !== null) {
+        sendTrackedAngle(minDown, minDownAt, landmarkType);
+        if (peakUp !== null) {
+          sendTrackedAngle(peakUp, peakUpAt, landmarkType);
+        }
+      }
+      const tail = measured[measured.length - 1];
+      if (tail && tail.angle < goingDown && (peakUp !== null || minDown === null || tail.t > minDownAt)) {
+        sendTrackedAngle(tail.angle, tail.t, landmarkType);
+      }
     };
 
     const step = (fromWorkerResult = false) => {
@@ -3644,47 +3764,49 @@ export const WorkoutView = {
           cachedDetectedAngle = this.measureTrackedAngle(pose, w, h, usesElbowAngle(this.exerciseId));
           if (cachedDetectedAngle !== null && this.workoutMode === "ai" && this.isWorkingOut &&
               !this.isResting && !this.setCompletionPending) {
-            const { up, down } = getExerciseFsmThresholds(this.exerciseId);
-            const liveDepth = Math.max(0, Math.min(100, ((up - cachedDetectedAngle) / Math.max(1, up - down)) * 100));
+            const fsmStateForDepth = localFsm?.state || this.currentState;
+            const liveDepth = computeDisplayDepthPct(cachedDetectedAngle, this.exerciseId, fsmStateForDepth);
+            const displayDepth = liveDepth >= 100 ? 100 : Math.floor(liveDepth);
             this.currentAngle = cachedDetectedAngle;
             this.currentDepthPct = liveDepth;
             setTextIfChanged(ui.hudAngleVal, `${Math.round(cachedDetectedAngle)}°`);
             setStyleIfChanged(ui.hudDepthBar, "width", `${liveDepth}%`);
-            setTextIfChanged(ui.hudDepthPct, `${Math.round(liveDepth)}%`);
+            setTextIfChanged(ui.hudDepthPct, `${displayDepth}%`);
           }
-          if (this.videoSourceType === "file" && !this.videoReviewInspectionMode) {
-            if (this.videoExerciseSync && this.videoAutoSyncEnabled) {
-              const syncDecision = this.videoExerciseSync.update({
-                pose,
-                width: w,
-                height: h,
-                now,
-                exerciseList: this.exerciseList,
-                currentIdx: this.currentExerciseIdx,
-                completedIndices: this.completedExercises,
-              });
-              if (syncDecision && syncDecision.action !== "none") {
-                void this.handleAutoExerciseSync(syncDecision, v.currentTime || 0, now);
-              }
+          const isMediaSyncActive =
+            (this.videoSourceType === "file" || this.videoSourceType === "camera") && !this.videoReviewInspectionMode;
+          if (isMediaSyncActive && this.videoExerciseSync && this.videoAutoSyncEnabled &&
+              (this.videoSourceType === "file" || (this.exerciseList?.length || 0) > 1)) {
+            const syncDecision = this.videoExerciseSync.update({
+              pose,
+              width: w,
+              height: h,
+              now,
+              exerciseList: this.exerciseList,
+              currentIdx: this.currentExerciseIdx,
+              completedIndices: this.completedExercises,
+            });
+            if (syncDecision && syncDecision.action !== "none") {
+              void this.handleAutoExerciseSync(syncDecision, v.currentTime || 0, now);
             }
-            if (this.videoShallowTracker) {
-              const currentEx = this.exerciseList?.[this.currentExerciseIdx];
-              const shallowResult = this.videoShallowTracker.update({
-                angle: cachedDetectedAngle,
-                repCount: this.repCount,
-                isTimed: this.isTimedExercise(currentEx || { id: this.exerciseId, name: this.exerciseName, reps: this.targetReps }),
-                isUpper: usesElbowAngle(this.exerciseId),
+          }
+          if (this.videoSourceType === "file" && !this.videoReviewInspectionMode && this.videoShallowTracker) {
+            const currentEx = this.exerciseList?.[this.currentExerciseIdx];
+            const shallowResult = this.videoShallowTracker.update({
+              angle: cachedDetectedAngle,
+              repCount: this.repCount,
+              isTimed: this.isTimedExercise(currentEx || { id: this.exerciseId, name: this.exerciseName, reps: this.targetReps }),
+              isUpper: usesElbowAngle(this.exerciseId),
+            });
+            if (shallowResult?.shallow) {
+              this.recordVideoReviewEvent({
+                kind: "shallow_rep",
+                severity: "warn",
+                videoTime: v.currentTime || 0,
+                exerciseName: this.exerciseName,
+                cooldownMs: 2500,
+                message: `Chưa đủ biên độ (${shallowResult.minAngle}° thay vì ≤ ${shallowResult.targetAngle}°), rep không được tính.`,
               });
-              if (shallowResult?.shallow) {
-                this.recordVideoReviewEvent({
-                  kind: "shallow_rep",
-                  severity: "warn",
-                  videoTime: v.currentTime || 0,
-                  exerciseName: this.exerciseName,
-                  cooldownMs: 2500,
-                  message: `Chưa đủ biên độ (${shallowResult.minAngle}° thay vì ≤ ${shallowResult.targetAngle}°), rep không được tính.`,
-                });
-              }
             }
           }
         } else {
@@ -3901,7 +4023,7 @@ export const WorkoutView = {
       return null;
     }
     const chains = isUpper ? [[11, 13, 15], [12, 14, 16]] : [[23, 25, 27], [24, 26, 28]];
-    const minVis = isUpper ? 0.42 : 0.6;
+    const minVis = isUpper ? 0.42 : 0.45;
     const trackedPoint = index => {
       const point = pose[index];
       if (!point || (point.visibility ?? 0) < minVis || (point.presence ?? 1) < minVis ||
@@ -4362,8 +4484,10 @@ export const WorkoutView = {
 
     const bar = document.getElementById("hud-depth-bar");
     const barPct = document.getElementById("hud-depth-percent");
-    setStyleIfChanged(bar, "width", `${depthPct}%`);
-    setTextIfChanged(barPct, `${Math.round(depthPct)}%`);
+    const safeDepth = Number.isFinite(Number(depthPct)) ? Math.max(0, Math.min(100, Number(depthPct))) : 0;
+    const displayDepth = safeDepth >= 100 ? 100 : Math.floor(safeDepth);
+    setStyleIfChanged(bar, "width", `${safeDepth}%`);
+    setTextIfChanged(barPct, `${displayDepth}%`);
 
     const circle = document.getElementById("rep-progress-circle");
     if (circle && this.workoutMode !== "manual") {
@@ -4533,7 +4657,7 @@ export const WorkoutView = {
             : report("Chưa thể bật camera.");
         case "camera_off":
           if (this.videoSourceType === "none") return report("Camera và video đang tắt.");
-          this.stopVideoSource();
+          this.stopVideoSource({ skipPoseReset: true });
           return report("Đã tắt camera.", true);
         case "voice_on":
           if (this.voiceCoach?.supported === false) return report("Trình duyệt không hỗ trợ HLV giọng nói.");
@@ -4809,7 +4933,8 @@ export const WorkoutView = {
     this._onPoseRequestSettled = null;
     this._hasPendingAngleSync = null;
     this._onServerFsmSync = null;
-    this.stopVideoSource();
+    this._replayAutoSyncFrames = null;
+    this.stopVideoSource({ skipPoseReset: true });
     const button = document.getElementById("btn-toggle-workout");
     if (button) {
       button.innerHTML = "▶️ Tiếp tục tập";
