@@ -215,16 +215,14 @@ def test_sunday_fatigue_rotates_fatigued_muscles_out_of_monday_and_applies_injur
     }).json()["session_token"]
     headers = {"X-FitSense-Session": tok}
 
-    # Add knee injury restriction to profile
+    # Add knee injury restriction & seed Week 2 plan under sunday_w2 (not real today)
+    monkeypatch.setattr(planner, "_today", lambda: sunday_w2)
     client.put("/api/profile", headers=headers, json={
         "name": "Sunday Trainer",
         "email": email,
         "restrictions": ["Khớp gối yếu (Tránh Squat quá sâu, Jumping)"],
         "equipment": ["Không có dụng cụ (Chỉ tập Bodyweight)"],
     })
-
-    # Seed Week 2 plan & mark week_number = 2 on sunday_w2
-    monkeypatch.setattr(planner, "_today", lambda: sunday_w2)
     client.post("/api/planner/reset", headers=headers)
     weekly_action_storage.save_week_number(email, 2, sunday_w2)
     planner.USER_WEEK_NUMBERS[email] = 2
