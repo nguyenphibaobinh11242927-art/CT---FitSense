@@ -552,7 +552,7 @@ export const PlannerView = {
                     </div>
                   </div>
                   <span class="badge ${ex.difficulty === 'Advanced' ? 'badge-advanced' : ex.difficulty === 'Intermediate' ? 'badge-intermediate' : 'badge-beginner'}">
-                    ${ex.difficulty || 'Beginner'}
+                    ${escapeHtml(DIFFICULTY_LABELS_VI[ex.difficulty] || ex.difficulty || 'Cơ bản')}
                   </span>
                 </div>
 

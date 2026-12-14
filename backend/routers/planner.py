@@ -43,7 +43,7 @@ from src.adaptive_weekly_plan import (
 )
 from src.exercise_library import EQUIPMENT, MUSCLES, TIMED_EXERCISE_IDS, compatible_replacements, resolve_exercise
 from src.planner_view import parse_uploaded_plan
-from src.workout_planner import WorkoutPlanError
+from src.workout_planner import WEEKLY_PLAN_SCHEMA, WorkoutPlanError
 
 router = APIRouter(prefix="/api/planner", tags=["Planner"])
 
@@ -507,7 +507,7 @@ def generate_schedule(payload: PlanGenerationRequest, request: Request):
             profile=profile,
             goal=goal_key,
             library=catalog,
-            complete=complete_with_ollama,
+            complete=lambda prompt: complete_with_ollama(prompt, response_schema=WEEKLY_PLAN_SCHEMA),
         )
     except LocalAIServiceError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc

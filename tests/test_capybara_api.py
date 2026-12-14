@@ -514,3 +514,25 @@ def test_multiturn_move_and_contextual_no_change_replies(env):
     assert wrist_safe["applied"] is False
     assert "cổ tay" in wrist_safe["reply"].lower()
     assert "Lịch hiện tại đã phù hợp" not in wrist_safe["reply"]
+
+
+def test_convert_specific_day_to_rest_day_chat_and_confirm(env):
+    client, _plan, _history = env
+    planner.USER_SCHEDULES[EMAIL_A][4] = {
+        "day": "Thứ 6",
+        "is_rest": False,
+        "focus": "Lower Body",
+        "exercises": [{"id": "glute_bridge", "name": "Glute Bridge", "sets": 3, "reps": 12}],
+    }
+    reply = client.post(
+        CHAT,
+        headers=TOKEN_A,
+        json={"message": "Đổi Thứ 6 tuần này thành ngày nghỉ phục hồi giúp tôi"},
+    ).json()
+    assert reply["skill"] == "rest_days"
+    assert reply["params"]["specific_rest_days"] == ["Thứ 6"]
+    assert reply["preview"] is not None
+    assert confirm(client, reply).json()["applied"] is True
+    updated = planner.get_user_schedule(EMAIL_A)
+    assert updated[4]["is_rest"] is True
+    assert updated[4]["exercises"] == []

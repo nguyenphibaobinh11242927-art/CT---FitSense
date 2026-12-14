@@ -96,7 +96,9 @@ def complete_with_gemini(
         "responseMimeType": "application/json",
     }
     if response_schema is not None:
-        generation_config["responseJsonSchema"] = response_schema
+        generation_config["responseJsonSchema"] = {
+            k: v for k, v in response_schema.items() if k != "$schema"
+        }
 
     body: dict = {
         "contents": _build_gemini_contents(prompt, chat_history),

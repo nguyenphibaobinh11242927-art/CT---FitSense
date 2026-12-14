@@ -17,6 +17,9 @@ export const Capybara = {
   cycleTimer: null,
   hideTimeout: null,
   wanderTimer: null,
+  initialWalkTimer: null,
+  walkEndTimer: null,
+  popTimer: null,
   dismissTimer: null,
   resumeTimer: null,
   isDismissedByUser: false,
@@ -87,6 +90,7 @@ export const Capybara = {
     const onPointerDown = (e) => {
       if (e.button && e.button !== 0) return;
       if (this.resumeTimer) clearTimeout(this.resumeTimer);
+      this.stopWalk();
       this.isPaused = true;
       startX = e.clientX || e.touches?.[0]?.clientX || 0;
       startY = e.clientY || e.touches?.[0]?.clientY || 0;
@@ -132,7 +136,12 @@ export const Capybara = {
         } else if (elapsed < 350 && dragDistance < 6) {
           // Plain click on Capybara: Open Capybara AI Chat Dialog (SCRUM-31)!
           this.setChatOpen(true);
-          import("./capybara_chat.js?v=3.0.12").then((m) => m.CapybaraChat?.open());
+          import("./capybara_chat.js?v=3.0.13").then((m) => m.CapybaraChat?.open());
+        } else {
+          if (this.resumeTimer) clearTimeout(this.resumeTimer);
+          this.resumeTimer = setTimeout(() => {
+            if (!this.isChatOpen) this.isPaused = false;
+          }, 5000);
         }
       };
 
@@ -155,58 +164,129 @@ export const Capybara = {
         if (this.resumeTimer) clearTimeout(this.resumeTimer);
         this.resumeTimer = setTimeout(() => {
           if (!this.isChatOpen) this.isPaused = false;
-        }, 5000);
+        }, 3000);
       }
     });
   },
 
+  isWorkoutViewActive() {
+    return (
+      typeof document !== "undefined" &&
+      Boolean(document.getElementById("view-workout")?.classList?.contains("active"))
+    );
+  },
+
+  setFacing(facingLeft) {
+    this.isFacingLeft = Boolean(facingLeft);
+    if (!this.avatarEl) return;
+    this.avatarEl.style?.setProperty?.("--capy-face", this.isFacingLeft ? "-1" : "1");
+    if (this.avatarEl.style) {
+      this.avatarEl.style.transform = this.isFacingLeft ? "scaleX(-1)" : "";
+    }
+  },
+
+  stopWalk() {
+    if (this.walkEndTimer) {
+      clearTimeout(this.walkEndTimer);
+      this.walkEndTimer = null;
+    }
+    this.avatarEl?.classList?.remove("is-walking");
+    this.element?.classList?.remove("is-moving");
+  },
+
+  onViewChange(viewName) {
+    if (viewName === "workout") {
+      this.stopWalk();
+      this.hideBubble(false);
+      return;
+    }
+    if (this.element && !this.isChatOpen && !this.isDismissedByUser) {
+      this.startPeriodicCycle();
+    }
+  },
+
+  resetInteractionState() {
+    if (this.dismissTimer) {
+      clearTimeout(this.dismissTimer);
+      this.dismissTimer = null;
+    }
+    if (this.resumeTimer) {
+      clearTimeout(this.resumeTimer);
+      this.resumeTimer = null;
+    }
+    this.stopWalk();
+    this.isChatOpen = false;
+    this.isPaused = false;
+    this.isDismissedByUser = false;
+    if (this.element) {
+      this.startPeriodicCycle();
+      this.startWandering();
+    }
+  },
+
   startWandering() {
     if (this.wanderTimer) clearInterval(this.wanderTimer);
+    if (this.initialWalkTimer) clearTimeout(this.initialWalkTimer);
 
-    // Every 22 seconds, take a walk along bottom dock
-    this.wanderTimer = setInterval(() => {
-      if (this.isChatOpen || this.isPaused || this.isDragging) return;
-      const workoutView = document.getElementById("view-workout");
-      if (workoutView && workoutView.classList.contains("active")) return;
-
+    this.initialWalkTimer = setTimeout(() => {
+      this.initialWalkTimer = null;
+      if (this.isChatOpen || this.isPaused || this.isDragging || this.isWorkoutViewActive()) return;
       this.takeWalk();
-    }, 22000);
+    }, 5000);
+
+    // Every 12 seconds, take a walk along bottom dock
+    this.wanderTimer = setInterval(() => {
+      if (this.isChatOpen || this.isPaused || this.isDragging || this.isWorkoutViewActive()) return;
+      this.takeWalk();
+    }, 12000);
   },
 
   takeWalk() {
-    if (this.isChatOpen || this.isPaused || this.isDragging) return;
+    if (this.isChatOpen || this.isPaused || this.isDragging || this.isWorkoutViewActive()) return;
 
     const screenWidth = window.innerWidth;
-    const companionWidth = this.elementWidth || 378;
-    const maxWalkLeft = Math.min(48, Math.max(0, screenWidth - 16 - companionWidth - 16));
-    if (maxWalkLeft < 50) return;
-    const targetOffset = -Math.floor(Math.random() * maxWalkLeft);
+    const companionWidth = this.elementWidth || 300;
+    const maxWalkLeft = Math.max(0, screenWidth - 28 - companionWidth - 16);
+    if (maxWalkLeft < 60) return;
+
+    const minStep = Math.min(120, Math.floor(maxWalkLeft * 0.45));
+    let targetOffset = -Math.floor(Math.random() * maxWalkLeft);
+    for (let attempt = 0; attempt < 6 && Math.abs(targetOffset - this.currentX) < minStep; attempt += 1) {
+      targetOffset = -Math.floor(Math.random() * maxWalkLeft);
+    }
+    if (Math.abs(targetOffset - this.currentX) < minStep) {
+      const farEndpoint = Math.abs(this.currentX) > maxWalkLeft / 2 ? 0 : -maxWalkLeft;
+      const stepDir = farEndpoint >= this.currentX ? 1 : -1;
+      targetOffset = Math.max(-maxWalkLeft, Math.min(0, this.currentX + stepDir * minStep));
+    }
 
     const distance = Math.abs(targetOffset - this.currentX);
-    if (distance < 50) return;
+    if (distance < 40) return;
 
-    // Determine facing direction
-    this.isFacingLeft = targetOffset < this.currentX;
-    this.avatarEl.style.transform = this.isFacingLeft ? "scaleX(-1)" : "scaleX(1)";
+    this.stopWalk();
+    this.setFacing(targetOffset < this.currentX);
 
-    // Walking speed: ~60px/s, clamped between 2.5s and 6s
-    const walkDurationSec = Math.max(2.5, Math.min(6, distance / 60));
+    // Walking speed: ~75px/s, clamped between 2.2s and 5.5s
+    const walkDurationSec = Math.max(2.2, Math.min(5.5, distance / 75));
 
     // Add walking CSS class
-    this.avatarEl.classList.add("is-walking");
-    this.element.classList.add("is-moving");
-    this.element.style.transition = `transform ${walkDurationSec}s cubic-bezier(0.25, 1, 0.5, 1)`;
+    this.avatarEl?.classList?.add("is-walking");
+    this.element?.classList?.add("is-moving");
+    if (this.element?.style) {
+      this.element.style.transition = `transform ${walkDurationSec}s cubic-bezier(0.25, 1, 0.5, 1)`;
+    }
 
     this.currentX = targetOffset;
-    this.currentY = Math.floor(Math.random() * 12) - 4;
+    this.currentY = Math.floor(Math.random() * 10) - 8;
     this.applyPosition();
     this.updateBubbleDirection();
 
     // When arrival complete
-    setTimeout(() => {
-      this.avatarEl.classList.remove("is-walking");
-      this.element.classList.remove("is-moving");
-      this.avatarEl.style.transform = this.isFacingLeft ? "scaleX(-1)" : "";
+    this.walkEndTimer = setTimeout(() => {
+      this.walkEndTimer = null;
+      this.avatarEl?.classList?.remove("is-walking");
+      this.element?.classList?.remove("is-moving");
+      this.setFacing(this.isFacingLeft);
     }, walkDurationSec * 1000);
   },
 
@@ -247,14 +327,11 @@ export const Capybara = {
     if (this.cycleTimer) clearInterval(this.cycleTimer);
     if (this.hideTimeout) clearTimeout(this.hideTimeout);
 
-    const SHOW_MS = 5500;
-    const HIDE_MS = 24000;
-    const isWorkoutActive = () =>
-      typeof document !== "undefined" &&
-      Boolean(document.getElementById("view-workout")?.classList?.contains("active"));
+    const SHOW_MS = 7500;
+    const HIDE_MS = 5000;
 
     // Initial show
-    if (!this.isChatOpen && !isWorkoutActive()) {
+    if (!this.isChatOpen && !this.isWorkoutViewActive()) {
       this.showBubble();
       this.hideTimeout = setTimeout(() => {
         if (!this.isDismissedByUser && !this.isChatOpen) this.hideBubble(false);
@@ -263,7 +340,7 @@ export const Capybara = {
 
     // Recurring intermittent cycle
     this.cycleTimer = setInterval(() => {
-      if (this.isChatOpen || this.isDismissedByUser || isWorkoutActive()) return;
+      if (this.isChatOpen || this.isDismissedByUser || this.isWorkoutViewActive()) return;
 
       this.nextQuote(false);
       this.showBubble();
@@ -287,6 +364,7 @@ export const Capybara = {
     }
     if (this.isChatOpen) {
       this.isPaused = true;
+      this.stopWalk();
       if (this.hideTimeout) {
         clearTimeout(this.hideTimeout);
         this.hideTimeout = null;
@@ -310,9 +388,7 @@ export const Capybara = {
 
   showBubble() {
     if (!this.bubbleEl || this.isChatOpen) return;
-    if (typeof document !== "undefined" && document.getElementById("view-workout")?.classList?.contains("active")) {
-      return;
-    }
+    if (this.isWorkoutViewActive()) return;
     this.bubbleEl.classList.remove("hidden");
     this.updateBubbleDirection();
   },
@@ -354,10 +430,14 @@ export const Capybara = {
     this.setSpeech(this.quotes[this.currentQuoteIdx]);
 
     if (userClicked && this.avatarEl) {
-      this.avatarEl.style.transform = "scale(1.2) rotate(8deg)";
-      setTimeout(() => {
-        this.avatarEl.style.transform = this.isFacingLeft ? "scaleX(-1)" : "";
-      }, 250);
+      if (this.popTimer) clearTimeout(this.popTimer);
+      this.avatarEl.classList?.remove("is-popping");
+      void this.avatarEl.offsetWidth;
+      this.avatarEl.classList?.add("is-popping");
+      this.popTimer = setTimeout(() => {
+        this.popTimer = null;
+        this.avatarEl?.classList?.remove("is-popping");
+      }, 320);
     }
   },
 };

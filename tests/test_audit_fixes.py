@@ -104,6 +104,8 @@ class TestAuditFixesFrontendContracts(unittest.TestCase):
         self.assertIn("top: 76px;", style_css)
         self.assertIn("body.view-workout-active .capy-speech-bubble", style_css)
         self.assertIn(".lib-card-header", style_css)
+        self.assertIn("flex-wrap: wrap;", style_css)
+        self.assertNotIn("@media (max-width: 760px)", style_css)
 
         self.assertIn("white-space: normal;", workout_css)
         self.assertNotIn("text-overflow: ellipsis;", workout_css.split(".camera-guide-item .guide-text strong", 1)[1].split("}", 1)[0])
@@ -138,6 +140,92 @@ class TestAuditFixesFrontendContracts(unittest.TestCase):
         self.assertIn("_openLocalGoogleChooserModal", app_js)
         self.assertIn("view-workout-active", app_js)
         self.assertIn("Chào mừng đến với FitSense", app_js)
+
+        self.assertIn("DIFFICULTY_LABELS_VI[ex.difficulty]", planner_js)
+        self.assertNotIn("${ex.difficulty || 'Beginner'}", planner_js)
+
+
+class TestPostAuditBugfixes(unittest.TestCase):
+    def test_evaluate_multi_exercise_session_does_not_append_flow_id(self):
+        from copy import deepcopy
+        from unittest.mock import patch
+        from backend.routers import planner, progress
+
+        client = TestClient(app)
+        token = "tok-eval-no-ghost"
+        email = "eval.noghost@fitsense.vn"
+        history = [
+            {
+                "id": "w-01",
+                "actual_date": date.today().isoformat(),
+                "exercise_id": "lower_body_flow",
+                "exercise_name": "Squat + Glute Bridge + Calf Raise",
+                "reps": 40,
+                "completed_reps": 40,
+                "duration_sec": 600,
+                "completion_rate": 100.0,
+                "status": "completed",
+                "exercises": [
+                    {"id": "squat", "name": "Squat", "reps": 15},
+                    {"id": "glute_bridge", "name": "Glute Bridge", "reps": 15},
+                    {"id": "calf_raise", "name": "Calf Raise", "reps": 10},
+                ],
+            }
+        ]
+        evals = []
+        with (
+            patch.dict(auth.SESSION_TOKENS, {token: {"user_email": email, "is_logged_in": True}}),
+            patch.object(progress, "_resolve_progress_lists_for_request", return_value=(email, history, evals, False)),
+            patch.dict(planner.USER_SCHEDULES, {email: deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)}),
+        ):
+            res = client.post(
+                "/api/progress/evaluate",
+                headers={auth.SESSION_HEADER_NAME: token},
+                json={"session_id": "w-01", "scope": "session", "rpe": 6, "soreness": [], "auto_apply": False},
+            )
+            self.assertEqual(res.status_code, 200, res.text)
+            self.assertEqual(len(history[0]["exercises"]), 3)
+            self.assertNotIn("lower_body_flow", [ex.get("id") for ex in history[0]["exercises"]])
+
+    def test_planner_generate_uses_weekly_plan_schema_and_gemini_strips_dollar_schema(self):
+        import json
+        from copy import deepcopy
+        from unittest.mock import Mock, patch
+        from backend.routers import planner
+        from src import local_ai
+        from src.workout_planner import WEEKLY_PLAN_SCHEMA
+
+        days = [{"day": d, "exercises": []} for d in range(1, 8)]
+        days[0]["exercises"] = [{
+            "exercise_id": "push_up", "sets": 3, "reps": 10, "hold_seconds": 0, "rest_seconds": 60,
+            "alternative": None,
+        }]
+        client = TestClient(app)
+        email = "schema.check@fitsense.vn"
+        token = "tok-schema-check"
+        captured = {}
+
+        def fake_complete(prompt, **kwargs):
+            captured.update(kwargs)
+            return json.dumps({"goal": "endurance", "days": days})
+
+        with (
+            patch.dict(auth.SESSION_TOKENS, {token: {"user_email": email, "is_logged_in": True}}),
+            patch.dict(planner.USER_SCHEDULES, {email: deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)}),
+            patch.object(planner, "load_profile", return_value={"goal": "Sức bền", "fitness_level": "Beginner", "restrictions": [], "equipment": []}),
+            patch.object(planner, "complete_with_ollama", side_effect=fake_complete),
+        ):
+            res = client.post("/api/planner/generate", headers={auth.SESSION_HEADER_NAME: token}, json={"goal": "Sức bền", "use_ai": True})
+            self.assertEqual(res.status_code, 200, res.text)
+            self.assertEqual(captured.get("response_schema"), WEEKLY_PLAN_SCHEMA)
+
+        ok_resp = Mock(status_code=200, json=lambda: {"candidates": [{"content": {"parts": [{"text": '{"ok": true}'}]}}]})
+        post_mock = Mock(return_value=ok_resp)
+        with patch.dict("os.environ", {"AI_PROVIDER": "gemini", "GEMINI_API_KEY": "fake-key"}), patch.object(local_ai.requests, "post", post_mock):
+            local_ai.complete_with_gemini("hello", response_schema=WEEKLY_PLAN_SCHEMA)
+            sent_schema = post_mock.call_args.kwargs["json"]["generationConfig"]["responseJsonSchema"]
+            self.assertNotIn("$schema", sent_schema)
+            self.assertEqual(sent_schema["required"], ["goal", "days"])
 
 
 if __name__ == "__main__":

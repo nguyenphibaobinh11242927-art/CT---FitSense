@@ -93,3 +93,15 @@ class TestWeeklyActions(unittest.TestCase):
                     weekly_action_storage.save_plan("a@example.test", changed, today)
             self.assertEqual(weekly_action_storage.read_plan("a@example.test", today), self.plan)
             self.assertEqual(len(list(Path(directory).iterdir())), 1)
+
+    def test_knee_swap_avoids_same_day_duplicate(self):
+        self.plan[2]["exercises"] = [
+            {"id": "squat", "name": "Squat", "sets": 3, "reps": 10},
+            {"id": "glute_bridge", "name": "Glute Bridge", "sets": 3, "reps": 12},
+            {"id": "calf_raise", "name": "Calf Raise", "sets": 3, "reps": 15},
+        ]
+        updated, changes = swap_exercise_for_injury(self.plan, "knee", self.catalog, 2, {"mat"})
+        day_ids = [ex["id"] for ex in updated[2]["exercises"]]
+        self.assertEqual(changes[0]["status"], "replaced")
+        self.assertNotEqual(day_ids[0], "glute_bridge")
+        self.assertEqual(len(day_ids), len(set(day_ids)))

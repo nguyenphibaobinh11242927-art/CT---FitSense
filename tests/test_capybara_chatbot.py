@@ -322,3 +322,20 @@ def test_offline_catalog_qa_symptom_expansion_and_multiturn_move():
     assert turn2.action == "move_workout_day"
     assert turn2.params.from_day == "Thứ 6"
     assert turn2.params.to_day == "Thứ 7"
+
+    prevent = capybara_agent.classify_intent(
+        "Hướng dẫn hít đất đúng kỹ thuật để không bị đau cổ tay và võng lưng",
+        today=date(2026, 12, 14),
+    )
+    assert prevent.intent == "QA_FITNESS_APP"
+    assert prevent.action is None
+    assert prevent.skill is None
+
+    make_rest = capybara_agent.classify_intent(
+        "Đổi Thứ 6 tuần này thành ngày nghỉ phục hồi giúp tôi",
+        today=date(2026, 12, 14),
+    )
+    assert make_rest.intent == "RESCHEDULE_DELOAD"
+    assert make_rest.skill == "rest_days"
+    assert make_rest.params.specific_rest_days == ["Thứ 6"]
+    assert make_rest.params.week == "current"

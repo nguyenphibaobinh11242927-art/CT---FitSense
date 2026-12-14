@@ -6,15 +6,15 @@
 import { API } from "./api.js?v=3.0.3";
 import { Store } from "./state.js?v=3.0.0";
 import { Toast } from "./components/toast.js?v=3.0.2";
-import { Capybara } from "./components/capybara.js?v=3.0.11";
-import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.12";
+import { Capybara } from "./components/capybara.js?v=3.0.12";
+import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.13";
 import { SpaceBg } from "./components/space-bg.js?v=3.1.2";
 
-import { DashboardView } from "./views/dashboard.js?v=3.0.6";
-import { PlannerView } from "./views/planner.js?v=3.0.18";
+import { DashboardView } from "./views/dashboard.js?v=3.0.7";
+import { PlannerView } from "./views/planner.js?v=3.0.19";
 import { LibraryView } from "./views/library.js?v=3.0.12";
 import { WorkoutView } from "./views/workout.js?v=3.0.35";
-import { ProgressView } from "./views/progress.js?v=3.0.19";
+import { ProgressView } from "./views/progress.js?v=3.0.20";
 import { ProfileView } from "./views/profile.js?v=3.0.8";
 
 function escapeHtml(value) {
@@ -221,6 +221,7 @@ class FitSenseApp {
       await Capybara.init();
     } else {
       await Capybara.refresh();
+      Capybara.resetInteractionState();
     }
 
     // Load initial user state into Header
@@ -422,6 +423,7 @@ class FitSenseApp {
     if (targetSection) {
       targetSection.classList.add("active");
     }
+    Capybara.onViewChange(viewName);
 
     if (window.scrollY > 40) {
       requestAnimationFrame(() => window.scrollTo(0, 0));

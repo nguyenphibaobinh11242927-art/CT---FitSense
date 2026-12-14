@@ -127,6 +127,11 @@ _JOINT_TERMS: dict[Joint, str] = {
     "lower_back": r"lung duoi|that lung",
 }
 _SYMPTOM = r"(?:dau|nhuc|sung|e|moi|cang|chan thuong)"
+_PREVENT_OR_NEGATE_SYMPTOM = re.compile(
+    r"(?:^|\b)(?:(?:de )?(?:khong|chua|khoi|tranh|han che|phong(?: tranh)?|giam nguy co|do|bot) "
+    r"(?:(?:bi|con|gay|lam|thay|he) )*|"
+    r"(?:da )?het )$"
+)
 _LEG_REGION = r"(?:chan|dui|bap chan|co chan|ban chan|(?:khop )?goi)"
 _LEG_PAIN = re.compile(
     rf"\b(?:{_SYMPTOM} (?:o |vung )?{_LEG_REGION}|"
@@ -157,8 +162,8 @@ _NON_ACTION = re.compile(
     r")\b"
 )
 _EDUCATIONAL = re.compile(
-    r"^(?:tai sao|vi du|chang han|gia thich|(?:chi (?:minh|toi|em) )?cach)\b"
-    r"|\b(?:la gi|nghia la gi|nhu the nao|the nao|bang cach nao|lam cach nao)\b"
+    r"^(?:tai sao|vi du|chang han|gia thich|huong dan|chi dan|(?:chi (?:minh|toi|em) )?cach)\b"
+    r"|\b(?:la gi|nghia la gi|nhu the nao|the nao|bang cach nao|lam cach nao|dung ky thuat)\b"
 )
 _KEEP_SCHEDULE = re.compile(
     r"(?:^|[.,] )(?:(?:minh|toi|em) )?(?:dung doi|khong can doi|giu nguyen) lich(?: tap)?(?: (?:nhe|nha|thoi))?[.,]*$"
@@ -213,6 +218,9 @@ _TRAIN_AND_REST_OTHERS = re.compile(
 )
 _TRAIN_ONLY_DAYS = re.compile(
     rf"\b(?:chi(?: (?:muon|ranh|can|co the))? tap|tap (?:chi|duy nhat|moi)) (?:vao )?({_DAY.pattern})"
+)
+_MAKE_REST_DAY = re.compile(
+    rf"\b(?:doi|chuyen|dat|bien|cho|de) (?:buoi |lich |ngay )?(?P<day>{_DAY.pattern})(?: tuan (?:nay|sau|toi))? (?:thanh|lam|sang|ve) ngay nghi\b"
 )
 _GENERIC_OFFLINE_FALLBACK = (
     "Capy có thể giúp bạn tìm hiểu bài tập Calisthenics, dinh dưỡng phục hồi "
@@ -323,14 +331,17 @@ def _deload(text: str, model_percentage: float | None = None) -> CapybaraReply:
 
 
 def _injury(text: str, mentions_schedule_change: bool) -> CapybaraReply | None:
-    joints = [
-        joint for joint, aliases in _JOINT_TERMS.items()
-        if re.search(
+    joints = []
+    for joint, aliases in _JOINT_TERMS.items():
+        pattern = (
             rf"\b{_SYMPTOM} (?:o |vung )?(?:{aliases})\b"
-            rf"|\b(?:{aliases}) (?:(?:minh|toi|em|bi|dang|hoi|rat) )*{_SYMPTOM}\b",
-            text,
+            rf"|\b(?:{aliases}) (?:(?:minh|toi|em|bi|dang|hoi|rat) )*{_SYMPTOM}\b"
         )
-    ]
+        if any(
+            not _PREVENT_OR_NEGATE_SYMPTOM.search(text[:m.start()])
+            for m in re.finditer(pattern, text)
+        ):
+            joints.append(joint)
     if not joints and not re.search(
         rf"^(?:(?:minh|toi|em) )?(?:bi |dang )?{_SYMPTOM}(?: qua| lam)?[.,!?]*$",
         text,
@@ -393,7 +404,7 @@ def _offline_qa(text: str) -> CapybaraReply:
             "Tạm bỏ bài chân là bỏ các bài dùng chân khỏi buổi hôm nay. "
             "Capy sẽ cho bạn xem những bài bị ảnh hưởng trước, rồi bạn chọn Áp dụng hoặc Bỏ qua."
         )
-    elif re.search(r"\b(?:chong day|hit dat|push[ -]?ups?)\b", text) and not re.search(r"\b(?:dau|nhuc|moi)\b", text):
+    elif re.search(r"\b(?:chong day|hit dat|push[ -]?ups?)\b", text) and not _injury(text, False):
         answer = "Khi chống đẩy, thử giữ thân người thẳng và hạ xuống có kiểm soát. Bạn muốn hỏi thêm về tư thế hay số rep?"
     elif re.search(r"\b(?:thu vien|tim bai tap)\b", text):
         answer = "Mở mục Thư viện để tìm bài tập theo tên, nhóm cơ hoặc dụng cụ bạn có."
@@ -509,6 +520,21 @@ def _rest_preferences(text: str, today: date, previous: IntentParams | None) -> 
         if week:
             values["week"] = None if len(set(weeks)) > 1 and _ALTERNATIVE.search(text) else week
         return IntentParams.model_validate(values)
+
+    make_rest_match = _MAKE_REST_DAY.search(text)
+    if make_rest_match and not _PAST_REPORT.search(text):
+        day_token = make_rest_match.group("day")
+        rest_day_name = _resolve_day(day_token, today)
+        if rest_day_name:
+            values.pop("rest_day", None)
+            values.pop("train_days", None)
+            values.pop("rest_days", None)
+            values["specific_rest_days"] = [rest_day_name]
+            if week:
+                values["week"] = None if len(set(weeks)) > 1 and _ALTERNATIVE.search(text) else week
+            elif day_token in _RELATIVE_DAYS:
+                values["week"] = "current"
+            return IntentParams.model_validate(values)
 
     counts = _REST_COUNT.findall(text)
     short_day = re.sub(r"[.,!? ]*(?:nhe|di|thoi|a)?[.,!? ]*$", "", text).strip()
@@ -761,7 +787,7 @@ def respond_to_message(
     context = {"message": message}
     if rest_context is not None:
         context["pending_rest_preferences"] = rest_context.model_dump(
-            include={"rest_days", "week", "rest_day"}, exclude_none=True,
+            include={"rest_days", "week", "rest_day", "train_days", "specific_rest_days"}, exclude_none=True,
         )
     elif move_context is not None:
         context["pending_move_preferences"] = move_context.model_dump(include={"from_day", "to_day"}, exclude_none=True)
@@ -830,6 +856,7 @@ def respond_to_message(
             or _TRAIN_AND_REST_OTHERS.search(text)
             or _TRAIN_ONLY_DAYS.search(text)
             or _REST_WHOLE_WEEK.search(text)
+            or _MAKE_REST_DAY.search(text)
             or _REST_COUNT.search(text)
         )
     )

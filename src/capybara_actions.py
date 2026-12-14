@@ -27,11 +27,13 @@ def _day(schedule, name):
     raise ActionError('Ngày tập không hợp lệ.')
 
 
-def _replacement(original, catalog, limits, equipment):
+def _replacement(original, catalog, limits, equipment, exclude_ids=()):
     primary, secondary = set(original['primary_muscles']), set(original['secondary_muscles'])
+    excluded = set(exclude_ids)
     ranked = []
     for candidate in catalog:
-        if (candidate['id'] == original['id'] or limits.intersection(candidate['avoid_if'])
+        if (candidate['id'] == original['id'] or candidate['id'] in excluded
+                or limits.intersection(candidate['avoid_if'])
                 or not set(candidate['equipment']).issubset(equipment)
                 or LEVELS.index(candidate['difficulty']) > LEVELS.index(original['difficulty'])):
             continue
@@ -63,15 +65,22 @@ def swap_exercise_for_injury(schedule, injury, catalog, today_index, equipment, 
     for day in plan:
         if DEFAULT_DAYS.index(day['day']) < today_index or _completed(day) or day.get('is_rest'):
             continue
+        day_ids = [
+            (resolve_exercise(ex.get('id') or ex.get('name', ''), catalog) or {}).get('id') or ex.get('id')
+            for ex in day['exercises']
+        ]
         for i, old in enumerate(day['exercises']):
             original = resolve_exercise(old.get('id') or old.get('name', ''), catalog)
             if original and not limits.intersection(original['avoid_if']):
                 continue
             if old.get('paused'):
                 continue
-            candidate = _replacement(original, catalog, limits, equipment) if original else None
+            exclude_ids = {eid for idx, eid in enumerate(day_ids) if idx != i and eid}
+            candidate = _replacement(original, catalog, limits, equipment, exclude_ids=exclude_ids) if original else None
             new = _prescription(old, candidate) if candidate else {**old, 'paused': True, 'pause_reason': 'Chưa xác định bài thay thế phù hợp; không thực hiện khi đang đau.'}
             day['exercises'][i] = new
+            if candidate:
+                day_ids[i] = candidate['id']
             diff.append({'target_day': day['day'], 'exercise_index': i, 'old_exercise': old,
                          'new_exercise': new if candidate else None, 'status': 'replaced' if candidate else 'paused'})
     return plan, diff

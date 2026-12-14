@@ -1021,9 +1021,12 @@ def _submit_evaluation_locked(payload: EvaluationSubmitRequest, request: Request
         )
     duration_sec = duration_sec or 0
 
+    has_recorded_exercises = bool(
+        target_w and isinstance(target_w.get("exercises"), list) and target_w["exercises"]
+    )
     if payload.scope == "exercise":
         if target_ex is not None:
-            source_exercises = [target_ex]
+            source_exercises = [deepcopy(target_ex)]
         elif payload.exercise_id:
             from backend.routers.exercises import get_catalog
 
@@ -1034,8 +1037,12 @@ def _submit_evaluation_locked(payload: EvaluationSubmitRequest, request: Request
             ]
         else:
             source_exercises = []
-    elif target_w and isinstance(target_w.get("exercises"), list) and target_w["exercises"]:
-        source_exercises = target_w["exercises"]
+    elif has_recorded_exercises:
+        source_exercises = [
+            deepcopy(exercise)
+            for exercise in target_w["exercises"]
+            if isinstance(exercise, dict)
+        ]
     else:
         source_exercises = []
         exercise_ids = set()
@@ -1089,7 +1096,7 @@ def _submit_evaluation_locked(payload: EvaluationSubmitRequest, request: Request
         if payload.exercise_id:
             source_ids.add(str(payload.exercise_id))
         if payload.scope != "exercise" and target_w:
-            if target_w.get("exercise_id"):
+            if not has_recorded_exercises and target_w.get("exercise_id"):
                 source_ids.add(str(target_w["exercise_id"]))
             source_ids.update(
                 str(entry["exercise_id"])

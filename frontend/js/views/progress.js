@@ -5,8 +5,8 @@
  */
 
 import { API } from "../api.js?v=3.0.3";
-import { Toast } from "../components/toast.js?v=3.0.2";
 import { Store } from "../state.js?v=3.0.0";
+import { Toast } from "../components/toast.js?v=3.0.2";
 import { resolveDisplayStreak } from "../streak_storage.js?v=1.0.0";
 import {
   cleanupMuscleHeatmapTimer,
@@ -1190,7 +1190,7 @@ export const ProgressView = {
         document.dispatchEvent(new CustomEvent("capy:plan-updated", {
           detail: { source: "progress", autoApplied: Boolean(autoApply) },
         }));
-        import("../components/capybara.js?v=3.0.11").then((m) => m.Capybara.refresh());
+        import("../components/capybara.js?v=3.0.12").then((m) => m.Capybara.refresh());
         await this.render(true);
 
         const recContainer = document.getElementById("eval-recommendation-container");

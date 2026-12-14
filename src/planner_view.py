@@ -15,7 +15,7 @@ from src.adaptive_weekly_plan import (start_actual_workout, recovery_warnings, D
 from src.weekly_plan_storage import load_week_state, save_week_state
 from src.planner_generation import DEFAULT_DAYS, generate_ai_schedule, profile_goal_id
 from src.local_ai import complete_with_ollama
-from src.workout_planner import GOALS, WorkoutPlanError
+from src.workout_planner import GOALS, WEEKLY_PLAN_SCHEMA, WorkoutPlanError
 
 
 def get_today_weekday_name(now: datetime | None = None) -> str:
@@ -319,7 +319,12 @@ def render_planner_view():
         if st.button("🔄 Tái lập Kế hoạch AI", disabled=goal is None, use_container_width=True):
             try:
                 with st.spinner("Đang tạo giáo án tuần bằng AI…"):
-                    generated = generate_ai_schedule(profile, goal, library, complete_with_ollama)
+                    generated = generate_ai_schedule(
+                        profile,
+                        goal,
+                        library,
+                        lambda prompt: complete_with_ollama(prompt, response_schema=WEEKLY_PLAN_SCHEMA),
+                    )
             except WorkoutPlanError as error:
                 st.error(str(error))
             else:

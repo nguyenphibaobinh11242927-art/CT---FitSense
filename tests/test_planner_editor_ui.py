@@ -88,9 +88,9 @@ class TestPlannerEditorUI(unittest.TestCase):
         with open(self.app_js_path, "r", encoding="utf-8") as f:
             app_js = f.read()
 
-        self.assertIn("/css/style.css?v=3.1.10", html)
-        self.assertIn("/js/app.js?v=3.1.47", html)
-        self.assertIn("./views/planner.js?v=3.0.18", app_js)
+        self.assertIn("/css/style.css?v=3.1.12", html)
+        self.assertIn("/js/app.js?v=3.1.49", html)
+        self.assertIn("./views/planner.js?v=3.0.19", app_js)
 
         with open(self.planner_js_path, "r", encoding="utf-8") as f:
             planner_js = f.read()
