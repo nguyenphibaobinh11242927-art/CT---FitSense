@@ -1,8 +1,24 @@
 # FitSense — AI Fitness & Workout Assistant
 
-Hệ thống Trợ lý AI hỗ trợ rèn luyện Thể dục Thể thao & Calisthenics thích ứng thông minh.  
-**Môn học:** CSC10014 — Tư duy Tính toán (Computational Thinking) — HCMUS.  
-**Kiến trúc hệ thống:** Decoupled Architecture (FastAPI REST Backend + Modern HTML5/CSS3/ES6 JavaScript Web Client).
+Hệ thống Trợ lý AI hỗ trợ rèn luyện Thể dục Thể thao & Calisthenics thích ứng thông minh.
+
+- **Môn học:** CSC10014 — Tư duy Tính toán (Computational Thinking) — HCMUS.
+- **Kiến trúc hệ thống:** Decoupled Architecture (FastAPI REST Backend + Modern HTML5/CSS3/ES6 JavaScript Web Client).
+- **Landing Page (GitHub Pages):** https://nguyenphibaobinh11242927-art.github.io/CT---FitSense/
+- **Slide trình chiếu HTML:** https://nguyenphibaobinh11242927-art.github.io/CT---FitSense/fitsense_presentation.html
+
+---
+
+## 👥 Thành viên Dự án (Nhóm 3 — CSC10014)
+
+| Mã TV | Họ và tên | MSSV | Vai trò & Module phụ trách |
+|---|---|---:|---|
+| **M01** | Nguyễn Phi Bảo Bình *(Trưởng nhóm)* | `25127020` | MediaPipe Pose Tracking (`SCRUM-14`), Tính toàn vẹn phiên tập (`SCRUM-20`), Lưu trữ lịch sử chat Capybara SHA-256 (`SCRUM-34`), Đóng gói & tích hợp `main` (`SCRUM-28`) |
+| **M02** | Nguyễn Nhật Thùy Khanh | `25127373` | Kiến trúc FastAPI SPA (`SCRUM-11`), Giao diện Cyber-HUD (`SCRUM-19`), Đánh giá RPE/DOMS sau buổi tập (`SCRUM-22`), Cửa sổ Chat Capybara AI (`SCRUM-31`) |
+| **M03** | Đậu Cao Dũng | `25127301` | Hồ sơ thể chất & BMI (`SCRUM-13`), Thư viện 28 bài Calisthenics (`SCRUM-17`), Bộ kiểm thử biên QA (`SCRUM-24`), Capybara Action Engine (`SCRUM-30`) |
+| **M04** | Nguyễn Diệp Vĩnh Khang | `25127366` | Sinh kế hoạch tuần AI (`SCRUM-12`), Voice Coach tiếng Việt (`SCRUM-15`), Khẩu lệnh HUD (`SCRUM-23`), Bộ phân loại ý định Capybara Agent (`SCRUM-29`), Review `SCRUM-26/28` |
+| **M05** | Trương Cẩm Tú Nga | `25127427` | Thống kê Pandas/Plotly & PRs (`SCRUM-21`), Action Card & 4 SVG Capybara (`SCRUM-32`), Bản đồ nhiệt 10 nhóm cơ (`SCRUM-26`), Báo cáo & Slide (`SCRUM-27`) |
+| **M06** | Nguyễn Minh Huy | `25127062` | FSM cử chỉ Giơ tay/Chữ X (`SCRUM-16`), Pipeline Webcam (`SCRUM-18`), Trợ lý giọng nói STT/TTS (`SCRUM-33`), Adaptive Deload & Fair Streak (`SCRUM-25`), Review `SCRUM-24` |
 
 ---
 
@@ -45,8 +61,12 @@ Hệ thống Trợ lý AI hỗ trợ rèn luyện Thể dục Thể thao & Calis
 
 Khuyến nghị môi trường **Python 3.10 – 3.12+** (mở terminal tại thư mục gốc dự án):
 
-### 1. Tạo môi trường ảo & cài đặt thư viện
+### 1. Tải mã nguồn, tạo môi trường ảo & cài đặt thư viện
 ```bash
+# Clone mã nguồn từ GitHub
+git clone https://github.com/nguyenphibaobinh11242927-art/CT---FitSense.git
+cd CT---FitSense
+
 # Tạo môi trường ảo
 python -m venv .venv
 
@@ -61,7 +81,7 @@ pip install -r requirements.txt
 ```
 
 ### 2. Chuẩn bị dịch vụ AI (Google AI Studio hoặc Ollama cục bộ)
-FitSense hỗ trợ 2 nhà cung cấp AI cho chat Capybara và sinh giáo án tuần thông qua [`src/local_ai.py`](src/local_ai.py) (cấu hình trong `.env` theo mẫu [`.env.example`](.env.example)):
+Tạo file `.env` từ file mẫu [`.env.example`](.env.example) (`Copy-Item .env.example .env` trên PowerShell hoặc `cp .env.example .env` trên Linux/macOS). FitSense hỗ trợ 2 nhà cung cấp AI cho chat Capybara và sinh giáo án tuần thông qua [`src/local_ai.py`](src/local_ai.py):
 
 - **Tùy chọn A — Google AI Studio (Gemini, ưu tiên khi cấu hình API key):**
   ```env
@@ -164,7 +184,7 @@ src/                           # Modules thuật toán & logic tính toán CT c�
 ├── local_ai.py                # Kết nối AI từ backend (Google AI Studio Gemini / Ollama cục bộ)
 └── profile.py                 # Xử lý hồ sơ thể chất, tính BMI & xác thực thông tin cá nhân
 tests/                         # Bộ kiểm thử tự động toàn diện (56 tệp: 35 Python / 513 pytest cases (+233 subtests) + 21 Node.js `.mjs`)
-docs/                          # Báo cáo cuối kỳ, Slide HTML, Logbook nhóm 3 (SCRUM-28) & biên bản nghiệm thu
+docs/                          # Landing Page GitHub Pages (index.html), Slide HTML, Báo cáo cuối kỳ, Logbook (SCRUM-28) & biên bản nghiệm thu
 ```
 
 ---
@@ -186,6 +206,8 @@ node --test tests/*.mjs
 
 ## 🔗 Liên kết Dự án
 
+- **Landing Page (GitHub Pages):** https://nguyenphibaobinh11242927-art.github.io/CT---FitSense/ *(deploy từ [`docs/index.html`](docs/index.html) trên nhánh `main` — bật trong GitHub: `Settings → Pages → Deploy from a branch → main / /docs → Save`)*
+- **Slide thuyết trình HTML:** https://nguyenphibaobinh11242927-art.github.io/CT---FitSense/fitsense_presentation.html ([`docs/fitsense_presentation.html`](docs/fitsense_presentation.html))
 - **Jira Board:** https://fitsense2026.atlassian.net/jira/software/projects/SCRUM/boards/1 (Project: `FitSense - AI Fitness & Workout Assistant`, Key: `SCRUM`)
 - **Nhánh chính:** `main`
-- **Tài liệu:** [`docs/`](docs/)
+- **Tài liệu:** [`docs/`](docs/) · [`docs/Logbook_Nhom3_FitSense.md`](docs/Logbook_Nhom3_FitSense.md)

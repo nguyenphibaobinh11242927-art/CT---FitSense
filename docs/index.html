@@ -1,0 +1,1387 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FitSense — Trợ lý AI Calisthenics &amp; Thị giác Máy tính | Nhóm 3 CSC10014</title>
+  <meta name="description" content="FitSense — Hệ thống Trợ lý AI hỗ trợ rèn luyện Thể dục Thể thao &amp; Calisthenics thích ứng thông minh. Đồ án môn CSC10014 — Tư duy Tính toán, ĐH KHTN — ĐHQG-HCM." />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%2230 96 452 325%22><defs><linearGradient id=%22pG%22 gradientUnits=%22userSpaceOnUse%22 x1=%2265%22 y1=%22260%22 x2=%22258%22 y2=%22260%22><stop offset=%220%25%22 stop-color=%22%23f472b6%22/><stop offset=%2260%25%22 stop-color=%22%23f472b6%22/><stop offset=%22100%25%22 stop-color=%22%23ffffff%22/></linearGradient><linearGradient id=%22bG%22 gradientUnits=%22userSpaceOnUse%22 x1=%22254%22 y1=%22260%22 x2=%22450%22 y2=%22260%22><stop offset=%220%25%22 stop-color=%22%23ffffff%22/><stop offset=%2240%25%22 stop-color=%22%2338bdf8%22/><stop offset=%22100%25%22 stop-color=%22%2338bdf8%22/></linearGradient></defs><path d=%22M267 251L259 243L252 236L244 228L236 221L228 214L220 207L212 200L204 194L195 188L186 183L178 178L168 174L159 171L150 168L140 166L130 166L120 166L109 168L98 171L89 175L80 180L71 185L64 191L57 198L52 206L47 213L43 222L39 230L37 239L35 248L34 257L34 267L34 276L35 285L37 296L41 306L45 315L51 324L57 332L64 340L72 346L81 351L90 356L100 359L111 361L121 362L132 363L143 362L154 360L165 357L176 353L184 349L191 345L198 341L204 337L210 332L216 328L222 323L227 317L232 312L237 307L242 301L247 296L251 290L255 285L260 279L264 273L268 268L270 265L270 261L270 258L269 254L267 251L264 249L261 248L258 248L254 248L251 250L248 252L244 257L239 262L235 267L230 272L225 277L221 281L216 286L211 290L206 294L201 298L196 302L191 306L186 309L180 312L175 315L169 317L164 319L155 322L147 324L139 325L131 325L124 325L117 324L111 322L105 320L100 317L95 314L91 310L87 306L83 302L80 297L78 291L76 286L75 279L74 273L74 266L74 260L74 254L75 248L77 242L79 237L81 232L84 227L87 223L90 219L95 215L99 211L105 208L110 206L117 203L124 202L130 201L137 201L143 202L150 203L157 205L164 208L172 211L179 215L187 219L194 224L202 230L210 236L218 242L226 248L234 255L241 262L249 269L252 271L256 272L259 272L263 272L266 270L268 267L270 264L270 261L270 257L269 254 Z%22 fill=%22url(%23pG)%22/><path d=%22M245 269L253 276L260 284L268 291L276 298L283 304L292 310L300 316L308 322L317 327L325 332L334 336L344 339L353 342L363 343L373 344L383 344L393 344L403 342L413 339L423 335L432 330L440 324L447 318L454 311L460 303L465 295L469 286L472 277L475 268L476 259L477 249L478 240L477 230L476 221L473 210L470 199L465 190L459 181L453 173L445 165L437 159L428 154L418 150L408 147L398 145L387 145L376 145L365 147L354 149L343 153L333 158L325 162L318 166L311 171L305 176L299 182L293 187L288 193L283 199L278 204L273 210L269 216L264 223L260 229L256 235L252 241L248 247L244 253L242 256L242 259L242 263L243 266L245 269L248 271L251 272L255 272L258 272L262 270L264 267L269 262L273 256L278 251L282 245L287 240L291 235L296 230L301 224L306 220L310 215L315 211L320 206L326 203L331 199L336 196L342 193L347 190L356 187L364 184L371 183L379 182L386 182L393 183L399 184L405 186L410 189L415 192L420 195L424 199L427 204L430 209L433 214L435 220L436 227L437 234L438 241L438 247L437 254L436 260L434 266L432 271L430 277L427 282L424 287L420 291L416 295L412 299L406 302L401 304L394 307L387 308L380 309L374 310L367 310L360 309L353 307L346 305L338 303L331 299L323 296L316 291L308 287L301 281L293 276L285 270L278 264L270 258L263 251L260 249L256 248L253 248L249 248L246 250L244 253L242 256L242 260L242 263L243 266 Z%22 fill=%22url(%23bG)%22/><circle cx=%22256%22 cy=%22144%22 r=%2223%22 fill=%22%23ffffff%22/></svg>" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg-primary: #070a13;
+      --bg-secondary: #0d1527;
+      --bg-surface: rgba(17, 28, 51, 0.78);
+      --bg-surface-solid: #111c33;
+      --bg-surface-hover: rgba(28, 45, 80, 0.92);
+      --bg-code: #0b1120;
+      --border-color: rgba(56, 189, 248, 0.18);
+      --border-glow: rgba(56, 189, 248, 0.44);
+      --text-primary: #f8fafc;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --accent-cyan: #38bdf8;
+      --accent-cyan-glow: rgba(56, 189, 248, 0.18);
+      --accent-emerald: #4ade80;
+      --accent-emerald-glow: rgba(74, 222, 128, 0.16);
+      --accent-pink: #f472b6;
+      --accent-pink-glow: rgba(244, 114, 182, 0.16);
+      --accent-amber: #fbbf24;
+      --accent-amber-glow: rgba(251, 191, 36, 0.16);
+      --accent-purple: #818cf8;
+      --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.42);
+      --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.58);
+      --radius-sm: 10px;
+      --radius-md: 16px;
+      --radius-lg: 22px;
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    [data-theme="light"] {
+      --bg-primary: #f4f7fc;
+      --bg-secondary: #eaf0f8;
+      --bg-surface: rgba(255, 255, 255, 0.92);
+      --bg-surface-solid: #ffffff;
+      --bg-surface-hover: #ffffff;
+      --bg-code: #0f172a;
+      --border-color: rgba(15, 23, 42, 0.11);
+      --border-glow: rgba(2, 132, 199, 0.42);
+      --text-primary: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #64748b;
+      --accent-cyan: #0284c7;
+      --accent-cyan-glow: rgba(2, 132, 199, 0.12);
+      --accent-emerald: #16a34a;
+      --accent-emerald-glow: rgba(22, 163, 74, 0.12);
+      --accent-pink: #db2777;
+      --accent-pink-glow: rgba(219, 39, 119, 0.11);
+      --accent-amber: #d97706;
+      --accent-amber-glow: rgba(217, 119, 6, 0.12);
+      --accent-purple: #6366f1;
+      --shadow-md: 0 10px 26px rgba(15, 23, 42, 0.08);
+      --shadow-lg: 0 20px 48px rgba(15, 23, 42, 0.12);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background:
+        radial-gradient(circle at 12% 10%, rgba(244, 114, 182, 0.14), transparent 36%),
+        radial-gradient(circle at 88% 12%, rgba(56, 189, 248, 0.16), transparent 38%),
+        radial-gradient(circle at 50% 85%, rgba(74, 222, 128, 0.08), transparent 45%),
+        var(--bg-primary);
+      color: var(--text-primary);
+      line-height: 1.65;
+      min-height: 100vh;
+      overflow-x: clip;
+    }
+
+    .hero-grid > *,
+    .capy-spotlight > * {
+      min-width: 0;
+    }
+
+    a { color: inherit; text-decoration: none; }
+    .container { max-width: 1180px; margin: 0 auto; padding: 0 1.25rem; }
+
+    /* Sticky Navbar */
+    .navbar {
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      background: rgba(7, 10, 19, 0.78);
+      border-bottom: 1px solid var(--border-color);
+    }
+    [data-theme="light"] .navbar {
+      background: rgba(255, 255, 255, 0.86);
+    }
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 0.75rem 1.25rem;
+      max-width: 1180px;
+      margin: 0 auto;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      flex-shrink: 0;
+    }
+    .brand-logo {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, rgba(46, 26, 72, 0.9), rgba(15, 23, 42, 0.95));
+      border: 1.5px solid rgba(244, 114, 182, 0.45);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3px;
+      box-shadow: 0 4px 14px rgba(56, 189, 248, 0.22);
+    }
+    [data-theme="light"] .brand-logo {
+      background: linear-gradient(135deg, #fdf2f8, #ffffff, #e0f2fe);
+      border-color: rgba(244, 114, 182, 0.4);
+    }
+    .brand-name {
+      font-size: 1.22rem;
+      font-weight: 900;
+      letter-spacing: -0.5px;
+      background: linear-gradient(90deg, #f472b6 0%, #ffffff 48%, #38bdf8 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    [data-theme="light"] .brand-name {
+      background: linear-gradient(90deg, #db2777 0%, #0f172a 48%, #0284c7 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .brand-pill {
+      font-size: 0.7rem;
+      font-weight: 700;
+      color: var(--accent-cyan);
+      background: var(--accent-cyan-glow);
+      border: 1px solid var(--border-color);
+      padding: 0.16rem 0.55rem;
+      border-radius: 999px;
+      letter-spacing: 0.4px;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 0.25rem;
+    }
+    .nav-links a {
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+      padding: 0.42rem 0.75rem;
+      border-radius: var(--radius-sm);
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .nav-links a:hover {
+      color: var(--text-primary);
+      background: var(--accent-cyan-glow);
+    }
+    .nav-actions {
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      flex-shrink: 0;
+    }
+
+    /* Buttons */
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.45rem;
+      padding: 0.65rem 1.2rem;
+      border-radius: 12px;
+      font-weight: 700;
+      font-size: 0.92rem;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: transform 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+      font-family: inherit;
+    }
+    .btn:hover { transform: translateY(-1px); }
+    .btn-sm { padding: 0.45rem 0.85rem; font-size: 0.83rem; border-radius: 10px; }
+    .btn-primary {
+      background: linear-gradient(135deg, #0ea5e9, #38bdf8 55%, #4ade80);
+      color: #070a13;
+      box-shadow: 0 8px 24px rgba(56, 189, 248, 0.3);
+    }
+    .btn-primary:hover { box-shadow: 0 12px 30px rgba(56, 189, 248, 0.42); }
+    .btn-secondary {
+      background: linear-gradient(135deg, rgba(244, 114, 182, 0.2), rgba(56, 189, 248, 0.2));
+      color: var(--text-primary);
+      border-color: var(--border-glow);
+    }
+    .btn-outline {
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      border-color: var(--border-color);
+    }
+    .btn-outline:hover { border-color: var(--border-glow); }
+    .btn-icon {
+      width: 36px;
+      height: 36px;
+      padding: 0;
+      border-radius: 10px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      color: var(--text-primary);
+      font-size: 1rem;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* Hero */
+    .hero { padding: 4.25rem 0 3.25rem; }
+    .hero-grid {
+      display: grid;
+      grid-template-columns: 1.08fr 0.92fr;
+      gap: 2.5rem;
+      align-items: center;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.82rem;
+      font-weight: 700;
+      color: var(--accent-cyan);
+      background: var(--accent-cyan-glow);
+      border: 1px solid var(--border-glow);
+      padding: 0.35rem 0.85rem;
+      border-radius: 999px;
+      margin-bottom: 1.15rem;
+    }
+    .hero h1 {
+      margin: 0 0 1.1rem;
+      font-size: clamp(2.1rem, 4.2vw, 3.25rem);
+      font-weight: 900;
+      line-height: 1.12;
+      letter-spacing: -1.1px;
+    }
+    .text-gradient {
+      background: linear-gradient(90deg, #f472b6 0%, #38bdf8 52%, #4ade80 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    [data-theme="light"] .text-gradient {
+      background: linear-gradient(90deg, #db2777 0%, #0284c7 52%, #16a34a 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .hero-desc {
+      margin: 0 0 1.65rem;
+      font-size: 1.04rem;
+      color: var(--text-secondary);
+      max-width: 56ch;
+    }
+    .hero-cta {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      margin-bottom: 2rem;
+    }
+    .metrics-bar {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 0.75rem;
+    }
+    .metric-box {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-sm);
+      padding: 0.85rem 0.9rem;
+    }
+    .metric-val {
+      font-size: 1.38rem;
+      font-weight: 900;
+      color: var(--accent-cyan);
+      line-height: 1.15;
+    }
+    .metric-label {
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      margin-top: 0.2rem;
+    }
+
+    /* Interactive Hero Showcase Card */
+    .showcase-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-glow);
+      border-radius: var(--radius-lg);
+      padding: 1.35rem;
+      box-shadow: var(--shadow-lg);
+      display: flex;
+      flex-direction: column;
+      gap: 1rem;
+      min-width: 0;
+    }
+    .hud-mock {
+      background: linear-gradient(145deg, rgba(10, 17, 34, 0.96), rgba(17, 30, 56, 0.96));
+      color: #f8fafc;
+      border: 1px solid rgba(56, 189, 248, 0.28);
+      border-radius: var(--radius-md);
+      padding: 1rem 1.1rem;
+    }
+    .hud-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 0.75rem;
+      font-size: 0.78rem;
+      font-weight: 700;
+    }
+    .live-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      color: #4ade80;
+      background: rgba(74, 222, 128, 0.14);
+      border: 1px solid rgba(74, 222, 128, 0.35);
+      padding: 0.2rem 0.6rem;
+      border-radius: 999px;
+    }
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #4ade80;
+      box-shadow: 0 0 8px #4ade80;
+    }
+    .hud-stats {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 0.6rem;
+      margin-bottom: 0.75rem;
+    }
+    .hud-pill {
+      background: rgba(30, 41, 59, 0.75);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      border-radius: 10px;
+      padding: 0.55rem 0.65rem;
+      text-align: center;
+    }
+    .hud-pill small { display: block; font-size: 0.68rem; color: #94a3b8; }
+    .hud-pill strong { font-size: 1rem; color: #38bdf8; }
+    .hud-foot {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      font-size: 0.75rem;
+      color: #cbd5e1;
+    }
+    .hud-chip {
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      padding: 0.2rem 0.55rem;
+      border-radius: 999px;
+    }
+
+    /* Interactive Capy Demo */
+    .capy-demo {
+      background: var(--bg-surface-solid);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-md);
+      padding: 1rem;
+    }
+    .capy-demo-head {
+      display: flex;
+      align-items: center;
+      gap: 0.7rem;
+      margin-bottom: 0.75rem;
+    }
+    .capy-avatar-circle {
+      width: 44px;
+      height: 44px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, rgba(251, 191, 36, 0.24), rgba(56, 189, 248, 0.2));
+      border: 1.5px solid var(--border-glow);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .capy-demo-title { font-weight: 800; font-size: 0.94rem; line-height: 1.2; }
+    .capy-demo-sub { font-size: 0.76rem; color: var(--text-muted); }
+    .demo-prompts {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem;
+      margin-bottom: 0.75rem;
+    }
+    .demo-chip {
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 0.32rem 0.65rem;
+      border-radius: 999px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      color: var(--text-secondary);
+      cursor: pointer;
+      font-family: inherit;
+      transition: all 0.15s ease;
+    }
+    .demo-chip.active, .demo-chip:hover {
+      background: var(--accent-cyan-glow);
+      border-color: var(--accent-cyan);
+      color: var(--text-primary);
+    }
+    [data-theme="light"] .demo-chip.active,
+    [data-theme="light"] .demo-chip:hover {
+      background: #e0f2fe;
+      border-color: #0284c7;
+      color: #0c4a6e;
+    }
+    .demo-reply {
+      font-size: 0.84rem;
+      color: var(--text-secondary);
+      background: var(--accent-cyan-glow);
+      border-left: 3px solid var(--accent-cyan);
+      border-radius: 8px;
+      padding: 0.65rem 0.8rem;
+      margin-bottom: 0.6rem;
+    }
+    .demo-diff {
+      font-size: 0.78rem;
+      background: var(--bg-surface);
+      border: 1px dashed var(--border-glow);
+      border-radius: 10px;
+      padding: 0.6rem 0.75rem;
+    }
+    .demo-diff strong { display: block; color: var(--accent-emerald); margin-bottom: 0.25rem; }
+    .demo-diff ul { margin: 0; padding-left: 1.1rem; color: var(--text-secondary); }
+
+    /* Sections */
+    section { padding: 3.5rem 0; }
+    .section-head {
+      text-align: center;
+      max-width: 720px;
+      margin: 0 auto 2.35rem;
+    }
+    .section-kicker {
+      font-size: 0.78rem;
+      font-weight: 800;
+      letter-spacing: 1.2px;
+      text-transform: uppercase;
+      color: var(--accent-cyan);
+      margin-bottom: 0.4rem;
+    }
+    .section-head h2 {
+      margin: 0 0 0.6rem;
+      font-size: clamp(1.6rem, 3vw, 2.25rem);
+      font-weight: 900;
+      letter-spacing: -0.6px;
+    }
+    .section-head p { margin: 0; color: var(--text-secondary); font-size: 0.98rem; }
+
+    /* Features */
+    .features-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1.15rem;
+    }
+    .card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-md);
+      padding: 1.35rem;
+      box-shadow: var(--shadow-md);
+      transition: transform 0.18s ease, border-color 0.18s ease;
+      min-width: 0;
+    }
+    .card:hover {
+      transform: translateY(-3px);
+      border-color: var(--border-glow);
+    }
+    .card-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: var(--accent-cyan-glow);
+      border: 1px solid var(--border-color);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.35rem;
+      margin-bottom: 0.9rem;
+    }
+    .card h3 { margin: 0 0 0.45rem; font-size: 1.05rem; font-weight: 800; }
+    .card p { margin: 0 0 0.85rem; font-size: 0.89rem; color: var(--text-secondary); }
+    .tag-row { display: flex; flex-wrap: wrap; gap: 0.38rem; }
+    .tag {
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 0.2rem 0.55rem;
+      border-radius: 999px;
+      background: var(--accent-cyan-glow);
+      color: var(--accent-cyan);
+      border: 1px solid var(--border-color);
+    }
+
+    /* Architecture */
+    .arch-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1.15rem;
+      margin-bottom: 1.5rem;
+    }
+    .arch-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-md);
+      padding: 1.35rem;
+      position: relative;
+      min-width: 0;
+    }
+    .arch-step {
+      font-size: 0.74rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      color: var(--accent-emerald);
+      margin-bottom: 0.35rem;
+    }
+    .arch-card h3 { margin: 0 0 0.5rem; font-size: 1.08rem; }
+    .arch-card ul {
+      margin: 0;
+      padding-left: 1.1rem;
+      font-size: 0.88rem;
+      color: var(--text-secondary);
+    }
+    .arch-card li { margin-bottom: 0.3rem; }
+    .tech-strip {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 0.55rem;
+    }
+    .tech-pill {
+      font-family: var(--font-mono);
+      font-size: 0.78rem;
+      font-weight: 600;
+      padding: 0.4rem 0.8rem;
+      border-radius: 999px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      color: var(--text-secondary);
+    }
+
+    /* Capybara 4-Mood & Adaptive Rules */
+    .capy-spotlight {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1.25rem;
+      align-items: stretch;
+    }
+    .moods-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.85rem;
+    }
+    .mood-item {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-md);
+      padding: 1rem;
+      display: flex;
+      align-items: center;
+      gap: 0.8rem;
+    }
+    .mood-svg {
+      width: 56px;
+      height: 56px;
+      border-radius: 50%;
+      background: var(--accent-amber-glow);
+      border: 1px solid var(--border-color);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+    .mood-svg svg { width: 48px; height: 48px; }
+    .mood-item strong { display: block; font-size: 0.94rem; }
+    .mood-item span { font-size: 0.8rem; color: var(--text-muted); }
+
+    .rules-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.8rem;
+    }
+    .rule-item {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-md);
+      padding: 1rem 1.15rem;
+    }
+    .rule-item strong { display: block; font-size: 0.95rem; margin-bottom: 0.25rem; color: var(--accent-cyan); }
+    .rule-item p { margin: 0; font-size: 0.87rem; color: var(--text-secondary); }
+
+    /* Team Section */
+    .team-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1.1rem;
+    }
+    .member-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-md);
+      padding: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.65rem;
+      box-shadow: var(--shadow-md);
+      min-width: 0;
+    }
+    .member-card.is-lead {
+      border-color: var(--border-glow);
+      box-shadow: 0 12px 34px rgba(56, 189, 248, 0.16);
+    }
+    .member-head {
+      display: flex;
+      align-items: center;
+      gap: 0.8rem;
+    }
+    .member-avatar {
+      width: 46px;
+      height: 46px;
+      border-radius: 13px;
+      background: linear-gradient(135deg, rgba(244, 114, 182, 0.28), rgba(56, 189, 248, 0.3));
+      border: 1px solid var(--border-glow);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 900;
+      font-size: 0.92rem;
+      color: var(--text-primary);
+      flex-shrink: 0;
+    }
+    .member-name { font-weight: 800; font-size: 1rem; line-height: 1.25; }
+    .member-meta {
+      font-family: var(--font-mono);
+      font-size: 0.77rem;
+      color: var(--accent-cyan);
+    }
+    .member-role {
+      display: inline-block;
+      font-size: 0.74rem;
+      font-weight: 700;
+      padding: 0.18rem 0.6rem;
+      border-radius: 999px;
+      background: var(--accent-emerald-glow);
+      color: var(--accent-emerald);
+      width: fit-content;
+    }
+    .member-card.is-lead .member-role {
+      background: var(--accent-pink-glow);
+      color: var(--accent-pink);
+    }
+    .member-tasks {
+      margin: 0;
+      font-size: 0.86rem;
+      color: var(--text-secondary);
+    }
+    .member-scrum {
+      font-family: var(--font-mono);
+      font-size: 0.74rem;
+      color: var(--text-muted);
+      margin-top: auto;
+      padding-top: 0.45rem;
+      border-top: 1px solid var(--border-color);
+    }
+
+    /* Setup Section */
+    .setup-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 1.15rem;
+    }
+    .setup-card {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-color);
+      border-radius: var(--radius-md);
+      padding: 1.25rem;
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+      min-width: 0;
+      max-width: 100%;
+    }
+    .setup-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .setup-step {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-weight: 800;
+      font-size: 0.98rem;
+    }
+    .step-num {
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      background: var(--accent-cyan);
+      color: #070a13;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.8rem;
+      font-weight: 900;
+    }
+    .copy-btn {
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 0.3rem 0.65rem;
+      border-radius: 8px;
+      background: var(--accent-cyan-glow);
+      border: 1px solid var(--border-color);
+      color: var(--accent-cyan);
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .copy-btn:hover { border-color: var(--accent-cyan); }
+    pre {
+      margin: 0;
+      max-width: 100%;
+      background: var(--bg-code);
+      color: #e2e8f0;
+      border: 1px solid rgba(56, 189, 248, 0.22);
+      border-radius: 10px;
+      padding: 0.85rem 1rem;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      line-height: 1.55;
+    }
+    .setup-note { font-size: 0.83rem; color: var(--text-muted); margin: 0; }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border-color);
+      padding: 2.25rem 0 2.75rem;
+      margin-top: 2rem;
+      background: rgba(7, 10, 19, 0.45);
+    }
+    [data-theme="light"] footer { background: rgba(255, 255, 255, 0.75); }
+    .footer-inner {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1.25rem;
+    }
+    .footer-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1rem;
+      font-size: 0.88rem;
+      font-weight: 600;
+      color: var(--text-secondary);
+    }
+    .footer-links a:hover { color: var(--accent-cyan); }
+
+    /* Responsive */
+    @media (max-width: 980px) {
+      .hero-grid, .capy-spotlight { grid-template-columns: 1fr; }
+      .features-grid, .arch-grid, .team-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .setup-grid { grid-template-columns: 1fr; }
+      .brand-pill { display: none; }
+    }
+    @media (max-width: 720px) {
+      .nav-inner { flex-wrap: wrap; }
+      .nav-links {
+        order: 3;
+        width: 100%;
+        overflow-x: auto;
+        padding-top: 0.45rem;
+        border-top: 1px solid var(--border-color);
+      }
+      .metrics-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .features-grid, .arch-grid, .team-grid, .moods-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="navbar">
+    <div class="nav-inner">
+      <a href="#top" class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="30 96 452 325" width="30" height="30" fill="none">
+            <defs>
+              <linearGradient id="navPinkG" gradientUnits="userSpaceOnUse" x1="65" y1="260" x2="258" y2="260">
+                <stop offset="0%" stop-color="#f472b6" />
+                <stop offset="58%" stop-color="#f472b6" />
+                <stop offset="100%" stop-color="#ffffff" />
+              </linearGradient>
+              <linearGradient id="navBlueG" gradientUnits="userSpaceOnUse" x1="254" y1="260" x2="450" y2="260">
+                <stop offset="0%" stop-color="#ffffff" />
+                <stop offset="42%" stop-color="#38bdf8" />
+                <stop offset="100%" stop-color="#38bdf8" />
+              </linearGradient>
+            </defs>
+            <path d="M267 251L259 243L252 236L244 228L236 221L228 214L220 207L212 200L204 194L195 188L186 183L178 178L168 174L159 171L150 168L140 166L130 166L120 166L109 168L98 171L89 175L80 180L71 185L64 191L57 198L52 206L47 213L43 222L39 230L37 239L35 248L34 257L34 267L34 276L35 285L37 296L41 306L45 315L51 324L57 332L64 340L72 346L81 351L90 356L100 359L111 361L121 362L132 363L143 362L154 360L165 357L176 353L184 349L191 345L198 341L204 337L210 332L216 328L222 323L227 317L232 312L237 307L242 301L247 296L251 290L255 285L260 279L264 273L268 268L270 265L270 261L270 258L269 254L267 251L264 249L261 248L258 248L254 248L251 250L248 252L244 257L239 262L235 267L230 272L225 277L221 281L216 286L211 290L206 294L201 298L196 302L191 306L186 309L180 312L175 315L169 317L164 319L155 322L147 324L139 325L131 325L124 325L117 324L111 322L105 320L100 317L95 314L91 310L87 306L83 302L80 297L78 291L76 286L75 279L74 273L74 266L74 260L74 254L75 248L77 242L79 237L81 232L84 227L87 223L90 219L95 215L99 211L105 208L110 206L117 203L124 202L130 201L137 201L143 202L150 203L157 205L164 208L172 211L179 215L187 219L194 224L202 230L210 236L218 242L226 248L234 255L241 262L249 269L252 271L256 272L259 272L263 272L266 270L268 267L270 264L270 261L270 257L269 254 Z" fill="url(#navPinkG)" />
+            <path d="M245 269L253 276L260 284L268 291L276 298L283 304L292 310L300 316L308 322L317 327L325 332L334 336L344 339L353 342L363 343L373 344L383 344L393 344L403 342L413 339L423 335L432 330L440 324L447 318L454 311L460 303L465 295L469 286L472 277L475 268L476 259L477 249L478 240L477 230L476 221L473 210L470 199L465 190L459 181L453 173L445 165L437 159L428 154L418 150L408 147L398 145L387 145L376 145L365 147L354 149L343 153L333 158L325 162L318 166L311 171L305 176L299 182L293 187L288 193L283 199L278 204L273 210L269 216L264 223L260 229L256 235L252 241L248 247L244 253L242 256L242 259L242 263L243 266L245 269L248 271L251 272L255 272L258 272L262 270L264 267L269 262L273 256L278 251L282 245L287 240L291 235L296 230L301 224L306 220L310 215L315 211L320 206L326 203L331 199L336 196L342 193L347 190L356 187L364 184L371 183L379 182L386 182L393 183L399 184L405 186L410 189L415 192L420 195L424 199L427 204L430 209L433 214L435 220L436 227L437 234L438 241L438 247L437 254L436 260L434 266L432 271L430 277L427 282L424 287L420 291L416 295L412 299L406 302L401 304L394 307L387 308L380 309L374 310L367 310L360 309L353 307L346 305L338 303L331 299L323 296L316 291L308 287L301 281L293 276L285 270L278 264L270 258L263 251L260 249L256 248L253 248L249 248L246 250L244 253L242 256L242 260L242 263L243 266 Z" fill="url(#navBlueG)" />
+            <circle cx="256" cy="144" r="23" fill="#ffffff" />
+          </svg>
+        </div>
+        <span class="brand-name">FitSense</span>
+        <span class="brand-pill">CSC10014 · HCMUS</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Điều hướng chính">
+        <a href="#features">Tính năng</a>
+        <a href="#architecture">Kiến trúc</a>
+        <a href="#capybara">Capybara AI</a>
+        <a href="#team">Thành viên</a>
+        <a href="#setup">Cài đặt</a>
+      </nav>
+
+      <div class="nav-actions">
+        <button class="btn-icon" id="theme-toggle" type="button" title="Đổi giao diện Tối / Sáng" aria-label="Đổi giao diện">🌙</button>
+        <a href="./fitsense_presentation.html" class="btn btn-outline btn-sm">📽️ Slide</a>
+        <a href="https://github.com/nguyenphibaobinh11242927-art/CT---FitSense" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- HERO -->
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <div class="eyebrow">🎓 Nhóm 3 · CSC10014 Tư duy Tính toán · ĐH KHTN — ĐHQG-HCM</div>
+          <h1><span class="text-gradient">FitSense</span> — Trợ lý AI Calisthenics Thích ứng Thông minh</h1>
+          <p class="hero-desc">
+            Nền tảng rèn luyện Calisthenics cá nhân hóa kết hợp <strong>AI Vision MediaPipe Pose</strong> ngay trên trình duyệt,
+            <strong>Máy trạng thái hữu hạn (FSM)</strong> đếm rep &amp; nhận diện cử chỉ rảnh tay,
+            <strong>Adaptive Deload 4 bậc + Heatmap 10 nhóm cơ</strong> và trợ lý đồng hành <strong>Capybara AI</strong> hỗ trợ giọng nói tiếng Việt.
+          </p>
+          <div class="hero-cta">
+            <a href="#setup" class="btn btn-primary">🚀 Cài đặt &amp; Chạy thử</a>
+            <a href="./fitsense_presentation.html" class="btn btn-secondary">📽️ Xem Slide Bảo vệ</a>
+            <a href="https://github.com/nguyenphibaobinh11242927-art/CT---FitSense" target="_blank" rel="noopener noreferrer" class="btn btn-outline">💻 Mã nguồn GitHub</a>
+          </div>
+          <div class="metrics-bar">
+            <div class="metric-box">
+              <div class="metric-val">28</div>
+              <div class="metric-label">Bài tập Calisthenics chuẩn hóa</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-val">10</div>
+              <div class="metric-label">Nhóm cơ Heatmap (24h/48h)</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-val">513+</div>
+              <div class="metric-label">Ca kiểm thử pytest (+233 subtests)</div>
+            </div>
+            <div class="metric-box">
+              <div class="metric-val">24/24</div>
+              <div class="metric-label">Tasks · 5 Sprints (96.0 SP)</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Interactive Preview -->
+        <div class="showcase-card" aria-label="Xem trước tính năng FitSense">
+          <div class="hud-mock">
+            <div class="hud-top">
+              <span>🎥 Cyber-HUD · Squat Thể dục</span>
+              <span class="live-badge"><span class="live-dot"></span> MediaPipe WASM</span>
+            </div>
+            <div class="hud-stats">
+              <div class="hud-pill"><small>AI Rep Count</small><strong>12 / 15</strong></div>
+              <div class="hud-pill"><small>Góc khớp gối</small><strong>88°</strong></div>
+              <div class="hud-pill"><small>Trạng thái FSM</small><strong>STATE_DOWN</strong></div>
+            </div>
+            <div class="hud-foot">
+              <span class="hud-chip">✋ Giơ tay: Bắt đầu</span>
+              <span class="hud-chip">🙅 Chữ X 1.5s: Xong hiệp</span>
+              <span class="hud-chip">🔊 Voice Coach Tiếng Việt</span>
+            </div>
+          </div>
+
+          <div class="capy-demo">
+            <div class="capy-demo-head">
+              <div class="capy-avatar-circle" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" width="38" height="38">
+                  <ellipse cx="60" cy="72" rx="42" ry="34" fill="#B58A63"/>
+                  <ellipse cx="30" cy="46" rx="9" ry="12" fill="#885532" transform="rotate(-15 30 46)"/>
+                  <ellipse cx="30" cy="46" rx="5" ry="7" fill="#DDA15E" transform="rotate(-15 30 46)"/>
+                  <ellipse cx="90" cy="46" rx="9" ry="12" fill="#885532" transform="rotate(15 90 46)"/>
+                  <ellipse cx="90" cy="46" rx="5" ry="7" fill="#DDA15E" transform="rotate(15 90 46)"/>
+                  <path d="M 40 68 C 40 56, 80 56, 80 68 C 80 82, 40 82, 40 68 Z" fill="#885532"/>
+                  <ellipse cx="54" cy="65" rx="3.2" ry="2.2" fill="#3D1E0B"/>
+                  <ellipse cx="66" cy="65" rx="3.2" ry="2.2" fill="#3D1E0B"/>
+                  <path d="M 38 54 Q 44 46 50 54" stroke="#2B1A0E" stroke-width="3.2" fill="none" stroke-linecap="round"/>
+                  <path d="M 70 54 Q 76 46 82 54" stroke="#2B1A0E" stroke-width="3.2" fill="none" stroke-linecap="round"/>
+                  <ellipse cx="36" cy="61" rx="7.5" ry="4.5" fill="#FB7185" opacity="0.75"/>
+                  <ellipse cx="84" cy="61" rx="7.5" ry="4.5" fill="#FB7185" opacity="0.75"/>
+                  <path d="M 54 73 Q 60 79 66 73" stroke="#4A2810" stroke-width="2.5" fill="none" stroke-linecap="round"/>
+                  <circle cx="60" cy="28" r="11" fill="#EA580C"/>
+                  <circle cx="59" cy="26" r="9.5" fill="#F97316"/>
+                  <path d="M 60 17 Q 67 13 69 16 Q 66 20 60 17 Z" fill="#22C55E"/>
+                </svg>
+              </div>
+              <div>
+                <div class="capy-demo-title">Capybara AI · Action Card Preview</div>
+                <div class="capy-demo-sub">Google AI Studio / Ollama · Luôn xem trước diff trước khi lưu</div>
+              </div>
+            </div>
+            <div class="demo-prompts" role="tablist" aria-label="Thử kịch bản Capybara AI">
+              <button class="demo-chip active" type="button" data-demo="knee">🩹 Đau gối khi squat</button>
+              <button class="demo-chip" type="button" data-demo="rest">📅 Nghỉ cả tuần trừ T5</button>
+              <button class="demo-chip" type="button" data-demo="deload">📉 Giảm tải 25%</button>
+            </div>
+            <div class="demo-reply" id="demo-reply">
+              Capy đã kiểm tra buổi hôm nay và đề xuất đổi bài tác động khớp gối sang lựa chọn an toàn hơn. Bạn xem bản xem trước bên dưới rồi bấm Áp dụng nhé! 🦫✨
+            </div>
+            <div class="demo-diff" id="demo-diff">
+              <strong>Xem trước thay đổi lịch (chưa ghi đè):</strong>
+              <ul>
+                <li>Squat Thể dục → Glute Bridge (an toàn khớp gối)</li>
+                <li>Giữ nguyên các bài thân trên &amp; core không liên quan</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FEATURES -->
+    <section id="features">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Hệ sinh thái 6 phân hệ cốt lõi</div>
+          <h2>Thiết kế khép kín từ Lập kế hoạch đến Phục hồi</h2>
+          <p>Mọi phân hệ dùng chung tầng thuật toán Tư duy Tính toán tại <code>src/</code> và đồng bộ thời gian thực qua FastAPI REST API.</p>
+        </div>
+
+        <div class="features-grid">
+          <article class="card">
+            <div class="card-icon">👤</div>
+            <h3>Tài khoản, Google OAuth &amp; Hồ sơ Thể chất</h3>
+            <p>Đăng nhập mật khẩu an toàn (scrypt) hoặc Google OAuth một chạm, tự tính BMI và tự động thay thế các bài tập không an toàn khi người dùng khai báo chấn thương gối, lưng, vai hoặc cổ tay.</p>
+            <div class="tag-row"><span class="tag">Google OAuth</span><span class="tag">Auto-Realign</span><span class="tag">Per-client Token</span></div>
+          </article>
+
+          <article class="card">
+            <div class="card-icon">📅</div>
+            <h3>Kế hoạch Tuần 7 ngày &amp; Re-plan Thông minh</h3>
+            <p>Sinh giáo án tuần bằng AI (Google AI Studio / Ollama) có kiểm định schema chặt chẽ, dời ngày tập linh hoạt, đổi bài tương đương theo nhóm cơ và chặn trùng bài trong ngày (<code>HTTP 422</code>).</p>
+            <div class="tag-row"><span class="tag">JSON Schema</span><span class="tag">Smart Re-plan</span><span class="tag">CSV / JSON Import</span></div>
+          </article>
+
+          <article class="card">
+            <div class="card-icon">📚</div>
+            <h3>Thư viện 28 Bài Calisthenics Chuẩn hóa</h3>
+            <p>Danh mục 28 bài tập chuẩn hóa JSON với sơ đồ giải phẫu cơ mặt trước/sau, hướng dẫn kỹ thuật tiếng Việt, minh họa trực quan và bộ lọc đa tiêu chí theo độ khó, nhóm cơ, dụng cụ.</p>
+            <div class="tag-row"><span class="tag">28 Bài tập</span><span class="tag">Lọc đa tiêu chí</span><span class="tag">Tiếng Việt 100%</span></div>
+          </article>
+
+          <article class="card">
+            <div class="card-icon">🎥</div>
+            <h3>Phòng tập Cyber-HUD &amp; AI Pose Tracking</h3>
+            <p>MediaPipe Pose chạy off-main-thread bằng Web Worker (WASM/WebGL), FSM đếm rep theo góc khớp, cử chỉ Giơ tay / Chữ X 1.5s, tải video tập sẵn, Chế độ Không dùng Camera &amp; Voice Coach tiếng Việt.</p>
+            <div class="tag-row"><span class="tag">Web Worker</span><span class="tag">FSM Rep &amp; X</span><span class="tag">Voice Coach</span></div>
+          </article>
+
+          <article class="card">
+            <div class="card-icon">📊</div>
+            <h3>Adaptive Deload 4 bậc &amp; Heatmap 10 Nhóm cơ</h3>
+            <p>Khảo sát RPE Borg (1–10) &amp; DOMS, đối chiếu tỉ lệ hoàn thành AI để đề xuất tải trọng (-15%, -5%, 0%, +10%), Heatmap phục hồi 48h/24h XSS-safe cùng quy tắc Streak công bằng.</p>
+            <div class="tag-row"><span class="tag">Adaptive 4 bậc</span><span class="tag">Heatmap 10 cơ</span><span class="tag">Fair Streak</span></div>
+          </article>
+
+          <article class="card">
+            <div class="card-icon">🦫</div>
+            <h3>Trợ lý Capybara AI &amp; STT/TTS Tiếng Việt</h3>
+            <p>Hiểu câu tiếng Việt tự nhiên/không dấu, nhớ ngữ cảnh nhiều lượt, tránh bẫy phủ định &amp; giả định, hiện Action Card xem trước diff trước khi áp dụng, lưu lịch sử riêng SHA-256 theo tài khoản.</p>
+            <div class="tag-row"><span class="tag">Multi-turn AI</span><span class="tag">Action Card</span><span class="tag">SHA-256 History</span></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- ARCHITECTURE -->
+    <section id="architecture">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Kiến trúc Decoupled &amp; Tư duy Tính toán</div>
+          <h2>Tách lớp rõ ràng, dễ kiểm thử &amp; mở rộng</h2>
+          <p>Logic thuật toán cốt lõi được tách khỏi giao diện để kiểm chứng xác định với 313 ca <code>unittest</code>, 513 ca <code>pytest</code> (+233 subtests) và 21 bộ kiểm thử <code>.mjs</code>.</p>
+        </div>
+
+        <div class="arch-grid">
+          <div class="arch-card">
+            <div class="arch-step">Tầng 1 · Presentation</div>
+            <h3>Web Client SPA (Vanilla ES6)</h3>
+            <ul>
+              <li>Single Page Application với 6 view độc lập &amp; Dark/Light theme.</li>
+              <li>MediaPipe Pose Web Worker + bộ lọc One-Euro + Frame Batching.</li>
+              <li>Web Speech STT/TTS tiếng Việt có khóa chéo micro Barge-in.</li>
+              <li>Biểu đồ Plotly.js lazy-load &amp; SVG Heatmap XSS-safe.</li>
+            </ul>
+          </div>
+
+          <div class="arch-card">
+            <div class="arch-step">Tầng 2 · REST API &amp; Guard</div>
+            <h3>FastAPI Backend (7 Routers)</h3>
+            <ul>
+              <li><code>auth</code>, <code>profile</code>, <code>exercises</code>, <code>planner</code>, <code>session</code>, <code>progress</code>, <code>capybara</code>.</li>
+              <li>Phân lập phiên bằng token per-client &amp; khóa ghi lịch an toàn.</li>
+              <li>Tài liệu OpenAPI tương tác tự động tại <code>/docs</code> và <code>/redoc</code>.</li>
+              <li>Cache-control bất biến theo cache-buster <code>?v=</code> cho tài nguyên tĩnh.</li>
+            </ul>
+          </div>
+
+          <div class="arch-card">
+            <div class="arch-step">Tầng 3 · Domain Engine &amp; AI</div>
+            <h3>CT Algorithms (<code>src/</code>) &amp; LLM</h3>
+            <ul>
+              <li>FSM đếm rep/cử chỉ, Adaptive Deload 4 bậc &amp; Muscle Recovery.</li>
+              <li>Capybara Intent Agent + Action Engine có bản xem trước bắt buộc.</li>
+              <li>Hỗ trợ kép <strong>Google AI Studio (Gemini)</strong> và <strong>Ollama cục bộ</strong>.</li>
+              <li>Lưu trữ dữ liệu cá nhân tách biệt hoàn toàn ngoài Git (<code>data/private/</code>).</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="tech-strip">
+          <span class="tech-pill">Python 3.10–3.12</span>
+          <span class="tech-pill">FastAPI + Pydantic</span>
+          <span class="tech-pill">Vanilla ES6 SPA</span>
+          <span class="tech-pill">MediaPipe Pose WASM</span>
+          <span class="tech-pill">Google AI Studio / Ollama</span>
+          <span class="tech-pill">Pandas + Plotly.js</span>
+          <span class="tech-pill">Web Speech STT/TTS</span>
+          <span class="tech-pill">pytest · unittest · node:test</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- CAPYBARA & ADAPTIVE RULES -->
+    <section id="capybara">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Trải nghiệm thông minh &amp; An toàn</div>
+          <h2>4 Biểu cảm Capybara &amp; Quy tắc Khoa học Thể chất</h2>
+          <p>Cân bằng giữa sự thân thiện khi luyện tập và kỷ luật kỹ thuật: không tự ý sửa lịch, không tính streak ảo, bảo vệ khớp khi mệt mỏi.</p>
+        </div>
+
+        <div class="capy-spotlight">
+          <div class="moods-grid">
+            <div class="mood-item">
+              <div class="mood-svg" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><ellipse cx="60" cy="72" rx="42" ry="34" fill="#B58A63"/><ellipse cx="30" cy="46" rx="9" ry="12" fill="#885532" transform="rotate(-15 30 46)"/><ellipse cx="30" cy="46" rx="5" ry="7" fill="#DDA15E" transform="rotate(-15 30 46)"/><ellipse cx="90" cy="46" rx="9" ry="12" fill="#885532" transform="rotate(15 90 46)"/><ellipse cx="90" cy="46" rx="5" ry="7" fill="#DDA15E" transform="rotate(15 90 46)"/><path d="M 40 68 C 40 56, 80 56, 80 68 C 80 82, 40 82, 40 68 Z" fill="#885532"/><ellipse cx="54" cy="65" rx="3.2" ry="2.2" fill="#3D1E0B"/><ellipse cx="66" cy="65" rx="3.2" ry="2.2" fill="#3D1E0B"/><path d="M 38 54 Q 44 46 50 54" stroke="#2B1A0E" stroke-width="3.2" fill="none" stroke-linecap="round"/><path d="M 70 54 Q 76 46 82 54" stroke="#2B1A0E" stroke-width="3.2" fill="none" stroke-linecap="round"/><ellipse cx="36" cy="61" rx="7.5" ry="4.5" fill="#FB7185" opacity="0.75"/><ellipse cx="84" cy="61" rx="7.5" ry="4.5" fill="#FB7185" opacity="0.75"/><path d="M 54 73 Q 60 79 66 73" stroke="#4A2810" stroke-width="2.5" fill="none" stroke-linecap="round"/><circle cx="60" cy="28" r="11" fill="#EA580C"/><circle cx="59" cy="26" r="9.5" fill="#F97316"/><path d="M 60 17 Q 67 13 69 16 Q 66 20 60 17 Z" fill="#22C55E"/><path d="M 24 25 L 26 29.5 L 30.5 31.5 L 26 33.5 L 24 38 L 22 33.5 L 17.5 31.5 L 22 29.5 Z" fill="#FACC15"/><ellipse cx="44" cy="98" rx="9" ry="6" fill="#885532"/><ellipse cx="76" cy="98" rx="9" ry="6" fill="#885532"/></svg>
+              </div>
+              <div><strong>Vui vẻ (Happy)</strong><span>Chào đón &amp; đồng hành mỗi buổi tập</span></div>
+            </div>
+
+            <div class="mood-item">
+              <div class="mood-svg" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><ellipse cx="60" cy="72" rx="42" ry="34" fill="#A47148"/><ellipse cx="30" cy="48" rx="9" ry="12" fill="#7D4B27" transform="rotate(-30 30 48)"/><ellipse cx="30" cy="48" rx="5" ry="7" fill="#C99468" transform="rotate(-30 30 48)"/><ellipse cx="90" cy="48" rx="9" ry="12" fill="#7D4B27" transform="rotate(30 90 48)"/><ellipse cx="90" cy="48" rx="5" ry="7" fill="#C99468" transform="rotate(30 90 48)"/><rect x="46" y="34" width="28" height="10" rx="5" fill="#FEF2F2" stroke="#F87171" stroke-width="1.5"/><path d="M 60 36 V 42 M 57 39 H 63" stroke="#EF4444" stroke-width="1.8" stroke-linecap="round"/><path d="M 40 68 C 40 56, 80 56, 80 68 C 80 82, 40 82, 40 68 Z" fill="#885532"/><ellipse cx="54" cy="65" rx="3.2" ry="2.2" fill="#3D1E0B"/><ellipse cx="66" cy="65" rx="3.2" ry="2.2" fill="#3D1E0B"/><ellipse cx="44" cy="54" rx="5.5" ry="7" fill="#2B1A0E"/><circle cx="43" cy="52" r="2.2" fill="#FFFFFF"/><ellipse cx="76" cy="54" rx="5.5" ry="7" fill="#2B1A0E"/><circle cx="75" cy="52" r="2.2" fill="#FFFFFF"/><path d="M 37 45 Q 43 41 49 46" stroke="#4A2810" stroke-width="2.6" fill="none" stroke-linecap="round"/><path d="M 83 45 Q 77 41 71 46" stroke="#4A2810" stroke-width="2.6" fill="none" stroke-linecap="round"/><path d="M 54 76 Q 60 71.5 66 76" stroke="#4A2810" stroke-width="2.4" fill="none" stroke-linecap="round"/><path d="M 85 62 C 82 66, 82 70, 85 72 C 88 70, 88 66, 85 62 Z" fill="#38BDF8"/><ellipse cx="44" cy="98" rx="9" ry="6" fill="#7D4B27"/><ellipse cx="76" cy="98" rx="9" ry="6" fill="#7D4B27"/></svg>
+              </div>
+              <div><strong>Lo lắng (Worried)</strong><span>Cảnh báo đau khớp &amp; gợi ý bài an toàn</span></div>
+            </div>
+
+            <div class="mood-item">
+              <div class="mood-svg" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><ellipse cx="60" cy="72" rx="42" ry="34" fill="#B58A63"/><ellipse cx="30" cy="46" rx="9" ry="12" fill="#885532" transform="rotate(-18 30 46)"/><ellipse cx="30" cy="46" rx="5" ry="7" fill="#DDA15E" transform="rotate(-18 30 46)"/><ellipse cx="90" cy="46" rx="9" ry="12" fill="#885532" transform="rotate(14 90 46)"/><ellipse cx="90" cy="46" rx="5" ry="7" fill="#DDA15E" transform="rotate(14 90 46)"/><path d="M 40 68 C 40 56, 80 56, 80 68 C 80 82, 40 82, 40 68 Z" fill="#885532"/><ellipse cx="54" cy="65" rx="3.2" ry="2.2" fill="#3D1E0B"/><ellipse cx="66" cy="65" rx="3.2" ry="2.2" fill="#3D1E0B"/><circle cx="44" cy="53" r="5" fill="#2B1A0E"/><circle cx="45.8" cy="51.2" r="1.9" fill="#FFFFFF"/><circle cx="76" cy="53" r="5" fill="#2B1A0E"/><circle cx="77.8" cy="51.2" r="1.9" fill="#FFFFFF"/><path d="M 37 45 L 49 45" stroke="#4A2810" stroke-width="2.5" stroke-linecap="round"/><path d="M 70 43 Q 76 38 83 43" stroke="#4A2810" stroke-width="2.5" fill="none" stroke-linecap="round"/><path d="M 55 75 Q 60 73.5 65 75.5" stroke="#4A2810" stroke-width="2.4" fill="none" stroke-linecap="round"/><ellipse cx="42" cy="98" rx="9" ry="6" fill="#885532"/><ellipse cx="71" cy="87" rx="9" ry="6.5" fill="#7D4B27" transform="rotate(-22 71 87)"/><circle cx="68" cy="34" r="2.5" fill="#38BDF8"/><circle cx="75" cy="26" r="3.8" fill="#38BDF8" opacity="0.88"/><circle cx="83" cy="18" r="5.2" fill="#38BDF8" opacity="0.75"/></svg>
+              </div>
+              <div><strong>Suy nghĩ (Thinking)</strong><span>Đang phân tích lịch &amp; ngữ cảnh</span></div>
+            </div>
+
+            <div class="mood-item">
+              <div class="mood-svg" aria-hidden="true">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120"><ellipse cx="60" cy="72" rx="42" ry="34" fill="#B58A63"/><ellipse cx="30" cy="45" rx="9" ry="12" fill="#885532" transform="rotate(-12 30 45)"/><ellipse cx="30" cy="45" rx="5" ry="7" fill="#DDA15E" transform="rotate(-12 30 45)"/><ellipse cx="90" cy="45" rx="9" ry="12" fill="#885532" transform="rotate(12 90 45)"/><ellipse cx="90" cy="45" rx="5" ry="7" fill="#DDA15E" transform="rotate(12 90 45)"/><path d="M 40 68 C 40 56, 80 56, 80 68 C 80 82, 40 82, 40 68 Z" fill="#885532"/><ellipse cx="54" cy="65" rx="3.2" ry="2.2" fill="#3D1E0B"/><ellipse cx="66" cy="65" rx="3.2" ry="2.2" fill="#3D1E0B"/><rect x="33" y="46" width="22" height="14" rx="5" fill="#0F172A" stroke="#FACC15" stroke-width="1.8"/><rect x="65" y="46" width="22" height="14" rx="5" fill="#0F172A" stroke="#FACC15" stroke-width="1.8"/><line x1="55" y1="52" x2="65" y2="52" stroke="#FACC15" stroke-width="2.4"/><path d="M 52 73 Q 61 81 69 72" stroke="#4A2810" stroke-width="2.8" fill="none" stroke-linecap="round"/><path d="M 48 34 L 51 22 L 60 28 L 69 22 L 72 34 Z" fill="#FACC15" stroke="#D97706" stroke-width="1.5" stroke-linejoin="round"/><path d="M 24 25 L 26 29.5 L 30.5 31.5 L 26 33.5 L 24 38 L 22 33.5 L 17.5 31.5 L 22 29.5 Z" fill="#FACC15"/><path d="M 96 25 L 98 29 L 102 31 L 98 33 L 96 37 L 94 33 L 90 31 L 94 29 Z" fill="#4ADE80"/><ellipse cx="44" cy="98" rx="9" ry="6" fill="#885532"/><ellipse cx="76" cy="98" rx="9" ry="6" fill="#885532"/></svg>
+              </div>
+              <div><strong>Tự hào (Proud)</strong><span>Chúc mừng hoàn thành buổi &amp; lập PR</span></div>
+            </div>
+          </div>
+
+          <div class="rules-list">
+            <div class="rule-item">
+              <strong>🛡️ An toàn Xem trước trước khi Áp dụng</strong>
+              <p>Mọi yêu cầu đổi bài, dời lịch hay giảm tải chỉ tạo bản nháp xem trước. Không bao giờ tự ghi lịch dù người dùng gõ “đồng ý” trong chat nếu chưa bấm nút <b>Áp dụng</b>.</p>
+            </div>
+            <div class="rule-item">
+              <strong>🔥 Quy tắc Streak công bằng (SCRUM-25)</strong>
+              <p>Buổi hoàn tất (<code>reps &gt; 0</code>) cần đạt <b>≥ 50% khối lượng</b> hoặc <b>≥ 10 phút vận động thực tế</b> (<code>≥ 600s</code>, tự trừ nghỉ/tạm dừng/ẩn tab) và tự bảo lưu ngày nghỉ theo lịch.</p>
+            </div>
+            <div class="rule-item">
+              <strong>🧬 Phục hồi cơ 48h/24h &amp; Adaptive Deload</strong>
+              <p>Kích hoạt giảm tải khi tỉ lệ hoàn thành <code>&lt; 70%</code> hoặc <code>RPE ≥ 9</code>, đồng thời hiển thị đếm ngược hồi phục riêng cho từng nhóm cơ lớn (48h) và nhóm cơ nhỏ (24h).</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TEAM -->
+    <section id="team">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Nhóm 3 · CSC10014 · HCMUS</div>
+          <h2>Đội ngũ Phát triển FitSense</h2>
+          <p>6 thành viên phối hợp theo mô hình Scrum qua 5 Sprint (24/24 Tasks · 96.0 Story Points hoàn thành 100%).</p>
+        </div>
+
+        <div class="team-grid">
+          <article class="member-card is-lead">
+            <div class="member-head">
+              <div class="member-avatar">M01</div>
+              <div>
+                <div class="member-name">Nguyễn Phi Bảo Bình</div>
+                <div class="member-meta">MSSV: 25127020</div>
+              </div>
+            </div>
+            <span class="member-role">Trưởng nhóm · Scrum Integration</span>
+            <p class="member-tasks">MediaPipe Pose Tracking, tính toàn vẹn phiên tập, lưu trữ lịch sử chat Capybara theo tài khoản SHA-256, đóng gói, review &amp; tích hợp nhánh <code>main</code>.</p>
+            <div class="member-scrum">SCRUM-14 · SCRUM-20 · SCRUM-34 · SCRUM-28</div>
+          </article>
+
+          <article class="member-card">
+            <div class="member-head">
+              <div class="member-avatar">M02</div>
+              <div>
+                <div class="member-name">Nguyễn Nhật Thùy Khanh</div>
+                <div class="member-meta">MSSV: 25127373</div>
+              </div>
+            </div>
+            <span class="member-role">Full-stack SPA &amp; HUD</span>
+            <p class="member-tasks">Kiến trúc FastAPI SPA hiện đại, giao diện Phòng tập Cyber-HUD, đánh giá RPE/DOMS sau buổi tập và khung cửa sổ Chat Capybara AI.</p>
+            <div class="member-scrum">SCRUM-11 · SCRUM-19 · SCRUM-22 · SCRUM-31</div>
+          </article>
+
+          <article class="member-card">
+            <div class="member-head">
+              <div class="member-avatar">M03</div>
+              <div>
+                <div class="member-name">Đậu Cao Dũng</div>
+                <div class="member-meta">MSSV: 25127301</div>
+              </div>
+            </div>
+            <span class="member-role">Backend, QA &amp; Action Engine</span>
+            <p class="member-tasks">Hồ sơ thể chất &amp; BMI, Thư viện 28 bài Calisthenics chuẩn hóa, bộ kiểm thử biên QA (SCRUM-24) và Capybara Action Engine điều chỉnh lịch an toàn.</p>
+            <div class="member-scrum">SCRUM-13 · SCRUM-17 · SCRUM-24 · SCRUM-30</div>
+          </article>
+
+          <article class="member-card">
+            <div class="member-head">
+              <div class="member-avatar">M04</div>
+              <div>
+                <div class="member-name">Nguyễn Diệp Vĩnh Khang</div>
+                <div class="member-meta">MSSV: 25127366</div>
+              </div>
+            </div>
+            <span class="member-role">AI Agent &amp; Voice Coach</span>
+            <p class="member-tasks">Sinh kế hoạch tuần AI, Voice Coach tiếng Việt, khẩu lệnh giọng nói HUD, bộ phân loại ý định Capybara AI Agent và hỗ trợ review <code>SCRUM-26/28</code>.</p>
+            <div class="member-scrum">SCRUM-12 · SCRUM-15 · SCRUM-23 · SCRUM-29</div>
+          </article>
+
+          <article class="member-card">
+            <div class="member-head">
+              <div class="member-avatar">M05</div>
+              <div>
+                <div class="member-name">Trương Cẩm Tú Nga</div>
+                <div class="member-meta">MSSV: 25127427</div>
+              </div>
+            </div>
+            <span class="member-role">Analytics, Heatmap &amp; Report</span>
+            <p class="member-tasks">Thống kê tiến độ Pandas/Plotly &amp; PRs, Action Card &amp; 4 SVG biểu cảm Capybara, Bản đồ nhiệt phục hồi 10 nhóm cơ, Báo cáo cuối kỳ &amp; Slide bảo vệ.</p>
+            <div class="member-scrum">SCRUM-21 · SCRUM-32 · SCRUM-26 · SCRUM-27</div>
+          </article>
+
+          <article class="member-card">
+            <div class="member-head">
+              <div class="member-avatar">M06</div>
+              <div>
+                <div class="member-name">Nguyễn Minh Huy</div>
+                <div class="member-meta">MSSV: 25127062</div>
+              </div>
+            </div>
+            <span class="member-role">FSM, STT/TTS &amp; Adaptive Engine</span>
+            <p class="member-tasks">FSM cử chỉ Giơ tay/Chữ X, pipeline Webcam thời gian thực, trợ lý giọng nói STT/TTS tiếng Việt, động cơ Adaptive Deload &amp; Streak công bằng; review <code>SCRUM-24</code>.</p>
+            <div class="member-scrum">SCRUM-16 · SCRUM-18 · SCRUM-33 · SCRUM-25</div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- SETUP -->
+    <section id="setup">
+      <div class="container">
+        <div class="section-head">
+          <div class="section-kicker">Bắt đầu trong 2 phút</div>
+          <h2>Hướng dẫn Cài đặt &amp; Khởi chạy Dự án</h2>
+          <p>Yêu cầu <strong>Python 3.10 – 3.12+</strong>. Toàn bộ model MediaPipe Pose và tài nguyên Voice Coach đã có sẵn trong repository.</p>
+        </div>
+
+        <div class="setup-grid">
+          <div class="setup-card">
+            <div class="setup-top">
+              <div class="setup-step"><span class="step-num">1</span> Clone mã nguồn &amp; tạo môi trường ảo</div>
+              <button class="copy-btn" type="button" data-copy="step1">Sao chép</button>
+            </div>
+            <pre id="code-step1">git clone https://github.com/nguyenphibaobinh11242927-art/CT---FitSense.git
+cd CT---FitSense
+python -m venv .venv
+# Windows PowerShell:
+.\.venv\Scripts\Activate.ps1
+# Linux / macOS:
+# source .venv/bin/activate
+pip install -r requirements.txt</pre>
+          </div>
+
+          <div class="setup-card">
+            <div class="setup-top">
+              <div class="setup-step"><span class="step-num">2</span> Cấu hình dịch vụ AI (<code>.env</code>)</div>
+              <button class="copy-btn" type="button" data-copy="step2">Sao chép</button>
+            </div>
+            <pre id="code-step2"># Tạo file .env từ mẫu .env.example rồi chọn 1 trong 2:
+# Cách A — Google AI Studio (khuyến nghị):
+AI_PROVIDER=gemini
+GEMINI_API_KEY=your_google_ai_studio_api_key_here
+GEMINI_MODEL=gemini-3.5-flash-lite
+
+# Cách B — AI cục bộ với Ollama:
+# ollama pull qwen3.5:4b &amp;&amp; ollama serve
+# AI_PROVIDER=ollama</pre>
+            <p class="setup-note">File <code>.env</code> nằm trong <code>.gitignore</code> để bảo mật API key của bạn.</p>
+          </div>
+
+          <div class="setup-card">
+            <div class="setup-top">
+              <div class="setup-step"><span class="step-num">3</span> Khởi chạy ứng dụng web FitSense</div>
+              <button class="copy-btn" type="button" data-copy="step3">Sao chép</button>
+            </div>
+            <pre id="code-step3">python run_server.py
+# Mở trình duyệt tại:
+# Web App:    http://localhost:8000
+# Swagger UI: http://localhost:8000/docs</pre>
+            <p class="setup-note">Truy cập đúng <code>localhost:8000</code> bằng Chrome/Edge để bật Webcam AI Pose và Microphone STT/TTS.</p>
+          </div>
+
+          <div class="setup-card">
+            <div class="setup-top">
+              <div class="setup-step"><span class="step-num">4</span> Chạy bộ kiểm thử tự động</div>
+              <button class="copy-btn" type="button" data-copy="step4">Sao chép</button>
+            </div>
+            <pre id="code-step4">python -m pytest -v
+python -m unittest discover -s tests -q
+# Kiểm thử JavaScript (yêu cầu Node.js):
+node --test tests/*.mjs</pre>
+            <p class="setup-note">Hiện có 56 tệp kiểm thử (35 Python: 513 pytest + 233 subtests / 313 unittest &amp; 21 Node.js <code>.mjs</code>).</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container footer-inner">
+      <div>
+        <strong>FitSense — Nhóm 3 (CSC10014)</strong><br />
+        <span style="font-size: 0.84rem; color: var(--text-muted);">Khoa Công nghệ Thông tin · Trường Đại học Khoa học Tự nhiên — ĐHQG-HCM</span>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/nguyenphibaobinh11242927-art/CT---FitSense" target="_blank" rel="noopener noreferrer">GitHub Repo</a>
+        <a href="./fitsense_presentation.html">Slide Bảo vệ</a>
+        <a href="https://github.com/nguyenphibaobinh11242927-art/CT---FitSense/blob/main/docs/Logbook_Nhom3_FitSense.md" target="_blank" rel="noopener noreferrer">Logbook Nhóm 3</a>
+        <a href="https://fitsense2026.atlassian.net/jira/software/projects/SCRUM/boards/1" target="_blank" rel="noopener noreferrer">Jira Board</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function () {
+      const root = document.documentElement;
+      const toggleBtn = document.getElementById("theme-toggle");
+      const savedTheme = (() => {
+        try { return localStorage.getItem("fitsense_landing_theme"); } catch { return null; }
+      })();
+      if (savedTheme === "light" || savedTheme === "dark") {
+        root.setAttribute("data-theme", savedTheme);
+      }
+      function syncThemeIcon() {
+        const isLight = root.getAttribute("data-theme") === "light";
+        toggleBtn.textContent = isLight ? "☀️" : "🌙";
+      }
+      syncThemeIcon();
+      toggleBtn.addEventListener("click", () => {
+        const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+        root.setAttribute("data-theme", next);
+        try { localStorage.setItem("fitsense_landing_theme", next); } catch {}
+        syncThemeIcon();
+      });
+
+      const DEMOS = {
+        knee: {
+          reply: "Capy đã kiểm tra buổi hôm nay và đề xuất đổi bài tác động khớp gối sang lựa chọn an toàn hơn. Bạn xem bản xem trước bên dưới rồi bấm Áp dụng nhé! 🦫✨",
+          title: "Xem trước thay đổi lịch (chưa ghi đè):",
+          items: [
+            "Squat Thể dục → Glute Bridge (an toàn khớp gối)",
+            "Giữ nguyên các bài thân trên & core không liên quan",
+          ],
+        },
+        rest: {
+          reply: "Tuần này sẽ chỉ tập Thứ 5 và nghỉ 6 ngày còn lại. Bạn xem các buổi thay đổi bên dưới rồi chọn Áp dụng hoặc Bỏ qua nhé! 🦫✨",
+          title: "Xem trước điều chỉnh ngày nghỉ (train_days: Thứ 5):",
+          items: [
+            "Thứ 2, Thứ 3, Thứ 6 → Chuyển sang Nghỉ ngơi",
+            "Thứ 5 → Giữ nguyên buổi tập trọng tâm",
+          ],
+        },
+        deload: {
+          reply: "Hiểu rồi! Hôm nay bạn hơi mệt nên Capy đề xuất giảm tải 25% số rep cho buổi hôm nay để bảo toàn kỹ thuật và hồi phục tốt hơn nhé! 🦫✨",
+          title: "Xem trước giảm tải 25% buổi hôm nay:",
+          items: [
+            "Standard Push-up: 12 → 9 rep (giữ nguyên số hiệp)",
+            "Bench Dips: 15 → 11 rep · Bảo toàn chuỗi Streak công bằng",
+          ],
+        },
+      };
+
+      const replyEl = document.getElementById("demo-reply");
+      const diffEl = document.getElementById("demo-diff");
+      document.querySelectorAll(".demo-chip").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const item = DEMOS[btn.dataset.demo];
+          if (!item) return;
+          document.querySelectorAll(".demo-chip").forEach((b) => b.classList.remove("active"));
+          btn.classList.add("active");
+          replyEl.textContent = item.reply;
+          diffEl.textContent = "";
+          const strong = document.createElement("strong");
+          strong.textContent = item.title;
+          const ul = document.createElement("ul");
+          item.items.forEach((txt) => {
+            const li = document.createElement("li");
+            li.textContent = txt;
+            ul.appendChild(li);
+          });
+          diffEl.appendChild(strong);
+          diffEl.appendChild(ul);
+        });
+      });
+
+      document.querySelectorAll(".copy-btn").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const pre = document.getElementById("code-" + btn.dataset.copy);
+          if (!pre) return;
+          try {
+            await navigator.clipboard.writeText(pre.textContent);
+            const old = btn.textContent;
+            btn.textContent = "Đã sao chép ✓";
+            setTimeout(() => { btn.textContent = old; }, 1600);
+          } catch {
+            btn.textContent = "Chọn & Ctrl+C";
+          }
+        });
+      });
+    })();
+  </script>
+</body>
+</html>

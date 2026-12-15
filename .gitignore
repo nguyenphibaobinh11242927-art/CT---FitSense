@@ -33,6 +33,8 @@ docs/*
 !docs/SCRUM-25-adaptive-deload.md
 !docs/SCRUM-33-voice-assistant.md
 !docs/fitsense_presentation.html
+!docs/index.html
+!docs/.nojekyll
 !docs/contracts/
 !docs/algorithms/
 !docs/diagrams/
