@@ -36,6 +36,10 @@ docs/*
 !docs/fitsense_presentation.html
 !docs/index.html
 !docs/.nojekyll
+!docs/Report.pdf
+!docs/Report.tex
+!docs/report_assets/
+!docs/report_assets/*
 !docs/contracts/
 !docs/algorithms/
 !docs/diagrams/

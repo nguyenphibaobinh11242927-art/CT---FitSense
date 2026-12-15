@@ -58,15 +58,15 @@
 
 *Thống kê commit trích xuất trực tiếp từ lịch sử Git trên `main` tại `d39745e` (`02/11/2026 – 15/12/2026`: **`169` commit kỹ thuật no-merge / `241` tổng commits** tính cả merge PR; cộng dồn các tài khoản Git của cùng thành viên), kết hợp công tác thiết kế báo cáo, slide, kiểm thử thủ công và điều phối Scrum (`16.0 SP Lead/người`, tổng `24 Tasks · 96.0 SP`).*
 
-| STT | MSSV | Họ và tên | Tài khoản Git | Commit no-merge (Tổng gồm merge) | Nhiệm vụ chính (`16.0 SP/người`) | Tỷ lệ đóng góp (đồng thuận 6/6) |
+| STT | MSSV | Họ và tên | Tài khoản Git | Commit no-merge (Tổng gồm merge) | Nhiệm vụ chính (`16.0 SP/người`) | Tỷ lệ đóng góp (Thang 100%) |
 |---:|---|---|---|---:|---|---:|
-| 1 | `25127020` | Nguyễn Phi Bảo Bình *(Trưởng nhóm)* | `NGUYEN PHI BAO BINH` / `nguyenphibaobinh11242927-art` | `31` (`44`) | `SCRUM-14`, `SCRUM-20`, `SCRUM-34`, `SCRUM-28`; review, Landing Page & tích hợp nhánh `main` | **16.67%** |
-| 2 | `25127373` | Nguyễn Nhật Thùy Khanh | `Yu` | `51` (`74`) | `SCRUM-11`, `SCRUM-19`, FastAPI SPA, `SCRUM-22`, `SCRUM-31`, `187e24c`, `d46e541`, `034dcfa` | **16.67%** |
-| 3 | `25127301` | Đậu Cao Dũng | `DauCaoDung132` / `Dau Cao Dung` | `19` (`22`) | `SCRUM-13`, `SCRUM-17`, `SCRUM-24`, `SCRUM-30`, Google AI Studio & Capybara multi-turn | **16.67%** |
-| 4 | `25127366` | Nguyễn Diệp Vĩnh Khang | `KhangNguyendotcpp` / `Khangnguyendotcpp` | `26` (`42`) | `SCRUM-12`, `SCRUM-15`, `SCRUM-23`, `SCRUM-29`; support review `SCRUM-26`, `SCRUM-28` | **16.67%** |
-| 5 | `25127427` | Trương Cẩm Tú Nga | `tunnnga2605-png` / `Tunaaa` | `14` (`20`) | `SCRUM-21`, `SCRUM-32`, `SCRUM-26`, `SCRUM-27`, đồng bộ `days_per_week` | **16.67%** |
-| 6 | `25127062` | Nguyễn Minh Huy | `Huy Minh` | `28` (`39`) | `SCRUM-16`, `SCRUM-18`, `SCRUM-33`, `SCRUM-25`; review `SCRUM-24` | **16.65%** |
-| **TỔNG** | — | **6 Thành viên — Nhóm 3** | — | **`169`** (`241`) | **24 Tasks · 96.0 Story Points — Hoàn thành 100%** | **100.00%** |
+| 1 | `25127020` | Nguyễn Phi Bảo Bình *(Trưởng nhóm)* | `NGUYEN PHI BAO BINH` / `nguyenphibaobinh11242927-art` | `31` (`44`) | `SCRUM-14`, `SCRUM-20`, `SCRUM-34`, `SCRUM-28`; review, Landing Page & tích hợp nhánh `main` | **100%** |
+| 2 | `25127373` | Nguyễn Nhật Thùy Khanh | `Yu` | `51` (`74`) | `SCRUM-11`, `SCRUM-19`, FastAPI SPA, `SCRUM-22`, `SCRUM-31`, `187e24c`, `d46e541`, `034dcfa` | **100%** |
+| 3 | `25127301` | Đậu Cao Dũng | `DauCaoDung132` / `Dau Cao Dung` | `19` (`22`) | `SCRUM-13`, `SCRUM-17`, `SCRUM-24`, `SCRUM-30`, Google AI Studio & Capybara multi-turn | **100%** |
+| 4 | `25127366` | Nguyễn Diệp Vĩnh Khang | `KhangNguyendotcpp` / `Khangnguyendotcpp` | `26` (`42`) | `SCRUM-12`, `SCRUM-15`, `SCRUM-23`, `SCRUM-29`; support review `SCRUM-26`, `SCRUM-28` | **100%** |
+| 5 | `25127427` | Trương Cẩm Tú Nga | `tunnnga2605-png` / `Tunaaa` | `14` (`20`) | `SCRUM-21`, `SCRUM-32`, `SCRUM-26`, `SCRUM-27`, đồng bộ `days_per_week` | **100%** |
+| 6 | `25127062` | Nguyễn Minh Huy | `Huy Minh` | `28` (`39`) | `SCRUM-16`, `SCRUM-18`, `SCRUM-33`, `SCRUM-25`; review `SCRUM-24` | **100%** |
+| **TỔNG** | — | **6 Thành viên — Nhóm 3** | — | **`169`** (`241`) | **24 Tasks · 96.0 Story Points — Hoàn thành 100%** | **100% / thành viên (Đóng góp đều)** |
 
 > **Phụ lục minh chứng chi tiết:** Danh sách đầy đủ từng commit (`hash`, ngày, nội dung, số dòng thêm/xóa và liên kết trực tiếp tới GitHub) của cả `169` commit kỹ thuật được biên soạn thành tài liệu PDF nộp kèm báo cáo tại [`docs/log.pdf`](log.pdf).
 
