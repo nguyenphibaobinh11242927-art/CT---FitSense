@@ -41,8 +41,8 @@ class TestCapybaraHistoryStorage(unittest.TestCase):
 
     def test_user_key_normalizes_case_and_whitespace(self):
         self.assertEqual(
-            user_history_key("  Binh.M01@FitSense.vn "),
-            user_history_key("binh.m01@fitsense.vn"),
+            user_history_key("  Binh.User@FitSense.vn "),
+            user_history_key("binh.user@fitsense.vn"),
         )
         self.assertEqual(user_history_key(""), "")
         self.assertEqual(user_history_key(None), "")

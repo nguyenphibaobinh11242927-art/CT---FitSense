@@ -1,6 +1,6 @@
 # SCRUM-24 — QA & Automated Testing
 
-- Lead: Đậu Cao Dũng (M03); Review & Merge: Nguyễn Minh Huy (M06)
+- Lead: Đậu Cao Dũng; Review & Merge: Nguyễn Minh Huy
 - Sprint 4; 4.5 SP; branch `25127301`
 - Baseline: ZIP `CT---FitSense-main(1).zip`, commit `5bbca4b018927985f893e8a780b3977b227899d5` (archive metadata).
 - Scope: camera occlusion (simulated missing tracking), squat depth, Python X FSM regression, browser X set-completion/Rest Timer behavior, and Streak qualification at completion >= 50% OR >= 10 minutes (`>= 600` active seconds) of a completed exercise; webcam manual validation.
