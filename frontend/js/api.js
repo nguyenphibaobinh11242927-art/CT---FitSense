@@ -118,7 +118,7 @@ async function request(endpoint, options = {}) {
   };
 
   try {
-    const response = await fetch(url, { ...fetchOptions, headers });
+    const response = await fetch(url, { cache: "no-store", ...fetchOptions, headers });
     const data = await response.json().catch(() => ({}));
 
     if (!response.ok) {

@@ -24,10 +24,10 @@ from src.capybara_actions import (
 )
 from src.adaptive_weekly_plan import generate_next_week_schedule
 from src.capybara_agent import (
-    Action, CapybaraReply, IntentParams, requested_schedule_day, requests_preview_confirmation, respond_to_message,
+    Action, CapybaraReply, IntentParams, Skill, requested_schedule_day, requests_preview_confirmation, respond_to_message,
 )
 from src.capybara_coaching import review_workout_exercises, schedule_rest_days, weekly_review, workout_brief
-from src.exercise_library import FALLBACK_PAIN_MUSCLES, INJURIES, PAIN_REGION_LABELS
+from src.exercise_library import FALLBACK_PAIN_MUSCLES, INJURIES, PAIN_REGION_LABELS, resolve_exercise
 from src.local_ai import LocalAIServiceError
 from src.capybara_history import (
     append_chat_exchange,
@@ -146,7 +146,11 @@ class CapybaraChatResponse(CapybaraReply):
     @computed_field
     @property
     def action_required(self) -> bool:
-        return self.action is not None or self.preview is not None
+        return (
+            self.action is not None
+            or self.preview is not None
+            or (self.skill == "rest_days" and self.applied is True and bool(self.action_result))
+        )
 
     @computed_field
     @property
@@ -205,6 +209,7 @@ class PlanDraft:
     changes: list[dict[str, Any]]
     action: Action | None
     params: IntentParams
+    skill: Skill | None = None
     profile_original: dict[str, Any] | None = None
     profile_updated: dict[str, Any] | None = None
     profile_change_label: str | None = None
@@ -339,12 +344,21 @@ def _preview_chat_action(email, token, reply, today):
                 specific_rest_days=params.specific_rest_days,
             )
             week_label = "Tuần sau" if next_week else "Tuần này"
+            actual_train_days = [d["day"] for d in updated if not d.get("is_rest")]
+            actual_rest_count = sum(bool(d.get("is_rest")) for d in updated)
             if params.train_days:
-                rest_total = sum(bool(d.get("is_rest")) for d in updated)
-                summary = (
-                    f"{week_label} ({monday:%d/%m}) sẽ chỉ tập {', '.join(params.train_days)} "
-                    f"và nghỉ {rest_total} ngày còn lại. Bạn xem các buổi thay đổi bên dưới nhé."
-                )
+                locked_past = [d for d in actual_train_days if d not in params.train_days]
+                if locked_past:
+                    summary = (
+                        f"{week_label} ({monday:%d/%m}) giữ nguyên ngày đã qua ({', '.join(locked_past)}), "
+                        f"các ngày còn lại tập {', '.join(params.train_days)} "
+                        f"(tổng {len(actual_train_days)} buổi tập, {actual_rest_count} ngày nghỉ). Bạn xem các buổi thay đổi bên dưới nhé."
+                    )
+                else:
+                    summary = (
+                        f"{week_label} ({monday:%d/%m}) sẽ chỉ tập {', '.join(actual_train_days)} "
+                        f"và nghỉ {actual_rest_count} ngày còn lại. Bạn xem các buổi thay đổi bên dưới nhé."
+                    )
             elif params.specific_rest_days:
                 summary = (
                     f"{week_label} ({monday:%d/%m}) sẽ nghỉ {', '.join(params.specific_rest_days)}. "
@@ -356,18 +370,34 @@ def _preview_chat_action(email, token, reply, today):
                     "Bạn xem các buổi thay đổi bên dưới nhé."
                 )
             else:
-                summary = f"{week_label} ({monday:%d/%m}) sẽ có {params.rest_days} ngày nghỉ. Bạn xem các buổi thay đổi bên dưới nhé."
+                summary = f"{week_label} ({monday:%d/%m}) sẽ có {actual_rest_count} ngày nghỉ. Bạn xem các buổi thay đổi bên dưới nhé."
+
+            raw_profile = load_profile(email)
+            has_real_profile = isinstance(raw_profile, dict) and any(
+                k in raw_profile for k in ("restrictions", "email", "fitness_level")
+            )
+            desired_workout_count = (
+                len(params.train_days) if params.train_days
+                else (7 - params.rest_days if params.rest_days is not None else len(actual_train_days))
+            )
+            if has_real_profile and 2 <= desired_workout_count <= 6 and desired_workout_count != raw_profile.get("days_per_week"):
+                profile_original = deepcopy(raw_profile)
+                profile_updated = {**deepcopy(raw_profile), "days_per_week": desired_workout_count}
+                profile_change_label = f"Cập nhật mục tiêu {desired_workout_count} ngày tập/tuần trong Hồ sơ"
         elif reply.action == "swap_exercise_for_injury":
             raw_profile = load_profile(email)
             equipment, limits = _safe_filters_for_capybara(raw_profile)
+            catalog = planner.get_catalog()
+            max_diff = raw_profile.get("fitness_level") if isinstance(raw_profile, dict) else None
             updated, changes = swap_exercise_for_injury(
                 schedule,
                 params.joint,
-                planner.get_catalog(),
+                catalog,
                 today.weekday(),
                 equipment,
                 limits,
                 affected_muscles=FALLBACK_PAIN_MUSCLES.get(params.joint),
+                max_difficulty=max_diff,
             )
             has_real_profile = isinstance(raw_profile, dict) and any(
                 k in raw_profile for k in ("restrictions", "email", "fitness_level")
@@ -380,10 +410,21 @@ def _preview_chat_action(email, token, reply, today):
                     profile_original = deepcopy(raw_profile)
                     profile_updated = cand_profile
                     profile_change_label = label
+            pain_muscles = FALLBACK_PAIN_MUSCLES.get(params.joint, frozenset())
+            past_conflicts = [
+                d["day"] for idx, d in enumerate(schedule[:today.weekday()])
+                if not d.get("is_rest") and any(
+                    (cat := resolve_exercise(ex.get("id") or ex.get("name", ""), catalog))
+                    and (params.joint in (cat.get("avoid_if") or []) or not pain_muscles.isdisjoint((cat.get("primary_muscles") or []) + (cat.get("secondary_muscles") or [])))
+                    for ex in d.get("exercises", [])
+                )
+            ]
             if changes and profile_updated is not None:
-                summary = "Capy đã chuẩn bị cập nhật hạn chế vào Hồ sơ và thay thế các bài ảnh hưởng trong tuần. Bạn xem trước rồi chọn Áp dụng nhé."
+                summary = "Capy đã chuẩn bị cập nhật hạn chế vào Hồ sơ và thay thế các bài ảnh hưởng từ hôm nay đến cuối tuần. Bạn xem trước rồi chọn Áp dụng nhé."
             elif not changes and profile_updated is not None:
-                summary = "Lịch tập sắp tới chưa có bài gây áp lực, nhưng Capy đề xuất lưu hạn chế này vào Hồ sơ để bảo vệ các tuần sau. Bạn bấm Áp dụng nhé."
+                summary = "Từ hôm nay đến cuối tuần lịch hiện tại đã an toàn, nhưng Capy đề xuất lưu hạn chế vào Hồ sơ để bảo vệ các tuần sau. Bạn bấm Áp dụng nhé."
+            if past_conflicts and (changes or profile_updated is not None):
+                summary += f" (Các ngày đã qua như {', '.join(past_conflicts)} giữ nguyên theo lịch sử.)"
         elif reply.action == "remove_injury_restriction":
             if params.joint not in INJURIES:
                 label = PAIN_REGION_LABELS.get(params.joint or "", params.joint or "vùng này").lower()
@@ -466,6 +507,7 @@ def _preview_chat_action(email, token, reply, today):
         draft = PlanDraft(
             token_urlsafe(24), monotonic() + _DRAFT_TTL, today, next_week,
             deepcopy(schedule), updated, changes, reply.action, params,
+            skill=reply.skill,
             profile_original=profile_original,
             profile_updated=profile_updated,
             profile_change_label=profile_change_label,
@@ -752,8 +794,19 @@ def confirm_chat_plan(
         _MOVE_CONTEXT.pop(token, None)
 
     visible = next((change for change in draft.changes if change.get("status") != "paused"), None)
+    paused_changes = [change for change in draft.changes if change.get("status") == "paused"]
     details = None
-    if visible:
+    if visible and draft.skill == "rest_days":
+        old_active = sum(not d.get("is_rest") for d in draft.original)
+        new_active = sum(not d.get("is_rest") for d in draft.updated)
+        active_names = [d["day"] for d in draft.updated if not d.get("is_rest")]
+        details = {
+            "target_day": ", ".join(active_names) or "Tuần nghỉ phục hồi",
+            "old_label": f"{old_active} buổi/tuần",
+            "new_label": f"{new_active} buổi/tuần",
+            "note": draft.profile_change_label or f"Đã cập nhật lịch ({new_active} buổi tập, {7 - new_active} ngày nghỉ).",
+        }
+    elif visible:
         details = {"target_day": draft.params.to_day or visible["target_day"]}
         if visible.get("status") in {"replaced", "restored"}:
             details.update(
@@ -762,27 +815,53 @@ def confirm_chat_plan(
             )
         if draft.profile_change_label:
             details["note"] = draft.profile_change_label
+    elif paused_changes:
+        first_old = paused_changes[0]["old_exercise"].get("name") or paused_changes[0]["old_exercise"].get("id") or "Bài tập"
+        extra = f" (+{len(paused_changes) - 1} bài khác)" if len(paused_changes) > 1 else ""
+        days_list = list(dict.fromkeys(c["target_day"] for c in paused_changes))
+        details = {
+            "status": "paused",
+            "target_day": ", ".join(days_list),
+            "old_exercise": f"{first_old}{extra}",
+            "new_exercise": "Tạm ngừng (chưa có bài thay thế an toàn)",
+            "note": draft.profile_change_label or f"Đã tạm ngừng {len(paused_changes)} bài để bảo vệ vùng đang đau.",
+        }
     elif draft.profile_change_label:
-        label = INJURIES.get(draft.params.joint or "", draft.params.joint or "chấn thương")
-        if draft.action == "remove_injury_restriction":
+        if draft.skill == "rest_days":
             details = {
                 "target_day": "Hồ sơ thể chất",
-                "old_exercise": f"Hạn chế: {label}",
-                "new_exercise": "Đã gỡ hạn chế (An toàn)",
+                "old_label": f"{(draft.profile_original or {}).get('days_per_week', '?')} buổi/tuần",
+                "new_label": f"{(draft.profile_updated or {}).get('days_per_week', '?')} buổi/tuần",
                 "note": draft.profile_change_label,
             }
         else:
-            details = {
-                "target_day": "Hồ sơ thể chất",
-                "old_exercise": "Chưa ghi nhận hạn chế",
-                "new_exercise": f"Hạn chế: {label}",
-                "note": draft.profile_change_label,
-            }
+            label = INJURIES.get(draft.params.joint or "", draft.params.joint or "chấn thương")
+            if draft.action == "remove_injury_restriction":
+                details = {
+                    "target_day": "Hồ sơ thể chất",
+                    "old_exercise": f"Hạn chế: {label}",
+                    "new_exercise": "Đã gỡ hạn chế (An toàn)",
+                    "note": draft.profile_change_label,
+                }
+            else:
+                details = {
+                    "target_day": "Hồ sơ thể chất",
+                    "old_exercise": "Chưa ghi nhận hạn chế",
+                    "new_exercise": f"Hạn chế: {label}",
+                    "note": draft.profile_change_label,
+                }
     if draft.action == "remove_injury_restriction":
         if draft.profile_updated is not None and has_schedule_changes:
             message = "Capy đã gỡ hạn chế khỏi Hồ sơ và khôi phục các bài tập phù hợp."
         else:
             message = "Capy đã gỡ hạn chế khỏi Hồ sơ thể chất của bạn."
+    elif draft.skill == "rest_days":
+        if draft.profile_updated is not None and has_schedule_changes:
+            message = "Capy đã cập nhật lịch tập và đồng bộ mục tiêu số ngày/tuần vào Hồ sơ."
+        elif draft.profile_updated is not None:
+            message = "Capy đã đồng bộ mục tiêu số ngày tập/tuần vào Hồ sơ."
+        else:
+            message = "Capy đã lưu lịch cho tuần sau." if draft.next_week else "Capy đã cập nhật lịch tập."
     elif draft.profile_updated is not None and has_schedule_changes:
         message = "Capy đã thêm hạn chế vào Hồ sơ và cập nhật bài tập an toàn."
     elif draft.profile_updated is not None:
@@ -795,7 +874,7 @@ def confirm_chat_plan(
     )
     return _save_chat_reply(email, "Áp dụng đề xuất", {
         "intent": resolved_intent, "applied": True, "diff": {"changes": draft.changes},
-        "action": draft.action, "params": draft.params, "action_result": details,
+        "action": draft.action, "skill": draft.skill, "params": draft.params, "action_result": details,
         "reply": f"{message} 🦫✨",
     })
 

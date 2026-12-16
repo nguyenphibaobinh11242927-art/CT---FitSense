@@ -2,7 +2,7 @@
  * FitSense Exercise Library View (28 Calisthenics Exercises)
  */
 
-import { API } from "../api.js?v=3.0.3";
+import { API } from "../api.js?v=3.0.4";
 import { Toast } from "../components/toast.js?v=3.0.2";
 
 function escapeHtml(value) {

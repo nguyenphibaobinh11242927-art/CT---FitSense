@@ -2,7 +2,7 @@
  * FitSense Profile & Biometrics View
  */
 
-import { API } from "../api.js?v=3.0.3";
+import { API } from "../api.js?v=3.0.4";
 import { Store } from "../state.js?v=3.0.0";
 import { Toast } from "../components/toast.js?v=3.0.2";
 
@@ -428,13 +428,21 @@ export const ProfileView = {
           const hasDaySync = res.schedule_changes.some(
             (c) => String(c).includes("Thêm buổi tập") || String(c).includes("Chuyển sang Ngày nghỉ")
           );
+          const hasInjurySwap = res.schedule_changes.some((c) => String(c).includes("hạn chế"));
+          const hasEquipOrReopen = res.schedule_changes.some(
+            (c) => String(c).includes("dụng cụ") || String(c).includes("Mở lại") || String(c).includes("Bổ sung")
+          );
           setTimeout(() => {
             if (hasExerciseSwap && hasDaySync) {
               Toast.success(`📅 Kế hoạch tuần đã được đồng bộ (${res.schedule_changes.length} cập nhật về bài tập và số ngày tập)!`);
             } else if (hasDaySync) {
               Toast.success(`📅 Đã tự động cập nhật các ngày sắp tới theo lịch ${days_per_week} ngày/tuần!`);
-            } else {
+            } else if (hasInjurySwap && hasEquipOrReopen) {
+              Toast.success(`🛡️ AI đã cập nhật ${res.schedule_changes.length} bài tập theo chấn thương và dụng cụ mới!`);
+            } else if (hasInjurySwap) {
               Toast.success(`🛡️ AI đã tự động thay thế ${res.schedule_changes.length} bài tập trong Kế hoạch tuần để bảo vệ bạn khỏi chấn thương!`);
+            } else {
+              Toast.success(`🔧 AI đã tự động điều chỉnh ${res.schedule_changes.length} bài tập theo dụng cụ trong Hồ sơ!`);
             }
           }, 800);
         }

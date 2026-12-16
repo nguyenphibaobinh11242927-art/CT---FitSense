@@ -122,9 +122,11 @@ def update_profile(payload: ProfileSchema, request: Request = None):
             if "Thêm buổi tập" in c or "Chuyển sang Ngày nghỉ" in c
         ]
         exercise_swaps = [c for c in schedule_changes if c not in day_adjustments]
+        has_injury_swap = any("hạn chế" in c for c in exercise_swaps)
+        has_equip_or_reopen = any(("dụng cụ" in c or "Mở lại" in c or "Bổ sung" in c) for c in exercise_swaps)
         if exercise_swaps and day_adjustments:
             message += (
-                f" AI đã tự động thay thế {len(exercise_swaps)} bài tập và cập nhật "
+                f" AI đã tự động điều chỉnh {len(exercise_swaps)} bài tập và cập nhật "
                 f"{len(day_adjustments)} ngày sắp tới theo mục tiêu {profile_data.get('days_per_week')} ngày/tuần."
             )
         elif day_adjustments:
@@ -132,8 +134,12 @@ def update_profile(payload: ProfileSchema, request: Request = None):
                 f" AI đã tự động đồng bộ {len(day_adjustments)} ngày sắp tới theo mục tiêu "
                 f"{profile_data.get('days_per_week')} ngày tập/tuần (giữ nguyên các ngày đã qua)."
             )
+        elif has_injury_swap and has_equip_or_reopen:
+            message += f" AI đã tự động cập nhật {len(exercise_swaps)} bài tập theo hạn chế chấn thương và dụng cụ trong hồ sơ."
+        elif has_injury_swap:
+            message += f" AI đã tự động cập nhật {len(exercise_swaps)} bài tập trong kế hoạch tuần để bảo vệ bạn khỏi chấn thương."
         else:
-            message += f" AI đã tự động cập nhật {len(schedule_changes)} bài tập trong kế hoạch tuần để bảo vệ bạn khỏi chấn thương."
+            message += f" AI đã tự động cập nhật {len(exercise_swaps)} bài tập phù hợp với trang thiết bị mới trong hồ sơ."
 
     return {
         "success": True,

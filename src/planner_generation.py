@@ -306,16 +306,7 @@ def _build_safe_workout_day(
         if 0 <= adj_idx < len(schedule):
             adjacent_muscles.update(_day_muscle_set(schedule[adj_idx], cat_by_id))
 
-    def _template_rank(tpl: dict[str, Any]) -> tuple[int, int]:
-        already_used = 1 if tpl["key"] in used_template_keys else 0
-        clash = len(tpl["muscle_groups"] & adjacent_muscles)
-        return (clash, already_used)
-
-    ranked_templates = sorted(_SPLIT_TEMPLATES, key=_template_rank)
-    chosen_tpl = ranked_templates[0]
-    used_template_keys.add(chosen_tpl["key"])
-
-    # Build profile-safe exercises from catalog
+    # Build profile-safe exercises from catalog before selecting split so injured regions get compatible focuses
     safe_catalog = [
         c for c in cat_list
         if isinstance(c, dict)
@@ -330,6 +321,17 @@ def _build_safe_workout_day(
             and c.get("id")
             and not (set(c.get("avoid_if") or []) & injury_limits)
         ]
+    safe_ids = {c["id"] for c in safe_catalog}
+
+    def _template_rank(tpl: dict[str, Any]) -> tuple[int, int, int, int]:
+        already_used = 1 if tpl["key"] in used_template_keys else 0
+        clash = len(tpl["muscle_groups"] & adjacent_muscles)
+        safe_hits = sum(1 for eid in tpl["exercise_ids"] if eid in safe_ids)
+        return (0 if safe_hits > 0 else 1, -safe_hits, clash, already_used)
+
+    ranked_templates = sorted(_SPLIT_TEMPLATES, key=_template_rank)
+    chosen_tpl = ranked_templates[0]
+    used_template_keys.add(chosen_tpl["key"])
 
     picked_ids: set[str] = set()
     exercises: list[dict[str, Any]] = []
@@ -390,9 +392,25 @@ def _build_safe_workout_day(
                 "difficulty": "Beginner",
             }]
 
+    day_focus = chosen_tpl["focus"]
+    actual_primary = {
+        m
+        for ex in exercises
+        for m in (cat_by_id.get(str(ex.get("id") or ""), {}).get("primary_muscles") or [])
+    }
+    if actual_primary and not (actual_primary & chosen_tpl["muscle_groups"]):
+        upper_set = {"chest", "back", "shoulders", "biceps", "triceps"}
+        lower_set = {"quads", "glutes", "hamstrings", "calves", "hip_flexors"}
+        if actual_primary <= lower_set:
+            day_focus = "Thân dưới an toàn (Bảo vệ khớp)"
+        elif actual_primary <= upper_set:
+            day_focus = "Thân trên an toàn (Bảo vệ khớp)"
+        else:
+            day_focus = "Core & Toàn thân an toàn (Bảo vệ khớp)"
+
     return {
         "day": day_name,
-        "focus": chosen_tpl["focus"],
+        "focus": day_focus,
         "is_rest": False,
         "is_completed": False,
         "workout_status": "planned",

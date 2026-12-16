@@ -3,7 +3,7 @@
  * Full MediaPipe Pose Tracking (Skeleton & Joints), Live Joint Angles, Real Webcam & Video Upload
  */
 
-import { API } from "../api.js?v=3.0.3";
+import { API } from "../api.js?v=3.0.4";
 import { Toast } from "../components/toast.js?v=3.0.2";
 import { createVoiceCoach } from "/assets/webcam/voice_coach.mjs?v=voice-feedback-3";
 import { createCameraPositionMonitor, POSITION_MESSAGES } from "../camera_position.mjs?v=3.0.1";

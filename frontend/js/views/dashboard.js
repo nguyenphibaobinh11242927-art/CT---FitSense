@@ -2,7 +2,7 @@
  * FitSense Dashboard View
  */
 
-import { API } from "../api.js?v=3.0.3";
+import { API } from "../api.js?v=3.0.4";
 import { Store } from "../state.js?v=3.0.0";
 import { resolveDisplayStreak } from "../streak_storage.js?v=1.0.0";
 

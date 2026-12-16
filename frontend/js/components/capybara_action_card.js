@@ -55,9 +55,17 @@ function cleanText(value, fallback = "") {
   return trimmed || fallback;
 }
 
+function extractExerciseLabel(value) {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "object") {
+    return cleanText(value.name ?? value.name_vi ?? value.title ?? value.id ?? "");
+  }
+  return cleanText(value);
+}
+
 function firstText(candidates, fallback = "") {
   for (const val of candidates) {
-    const cleaned = cleanText(val);
+    const cleaned = extractExerciseLabel(val);
     if (cleaned) return cleaned;
   }
   return fallback;
@@ -122,12 +130,12 @@ export function normalizeActionCard(source) {
   }
 
   // Case 2: Raw API response from /api/capybara/chat
-  if (source.action_required === false) return null;
-
-  const action = cleanText(
-    source.action ?? (typeof source.action_required === "string" ? source.action_required : "")
-  );
-  if (!action) return null;
+  if (
+    source.action_required === false
+    && !(cleanText(source.skill).toLowerCase() === "rest_days" && source.applied === true)
+  ) {
+    return null;
+  }
 
   const result = extractPrimaryResult(source);
   if (
@@ -145,6 +153,14 @@ export function normalizeActionCard(source) {
     result.applied === true ||
     result.success === true;
 
+  let action = cleanText(
+    source.action ?? (typeof source.action_required === "string" ? source.action_required : "")
+  );
+  if (!action && cleanText(source.skill).toLowerCase() === "rest_days" && isApplied) {
+    action = "update_rest_days";
+  }
+  if (!action) return null;
+
   const params = source.params && typeof source.params === "object" ? source.params : {};
 
   if (action === "swap_exercise_for_injury") {
@@ -153,32 +169,35 @@ export function normalizeActionCard(source) {
       ? JOINT_SWAP_FALLBACKS[joint]
       : null;
 
-    const oldEx = firstText(
-      [
-        result.old_exercise,
-        result.oldExercise,
-        result.from_exercise,
-        source.old_exercise,
-        source.oldExercise,
-        source.from_exercise,
-        params.old_exercise,
-      ],
-      fallback ? fallback.old : ""
-    );
-    const newEx = firstText(
-      [
-        result.new_exercise,
-        result.newExercise,
-        result.to_exercise,
-        source.new_exercise,
-        source.newExercise,
-        source.to_exercise,
-        params.new_exercise,
-      ],
-      fallback ? fallback.new : ""
-    );
+    const oldCandidates = [
+      result.old_exercise,
+      result.oldExercise,
+      result.from_exercise,
+      source.old_exercise,
+      source.oldExercise,
+      source.from_exercise,
+      params.old_exercise,
+    ];
+    const newCandidates = [
+      result.new_exercise,
+      result.newExercise,
+      result.to_exercise,
+      source.new_exercise,
+      source.newExercise,
+      source.to_exercise,
+      params.new_exercise,
+    ];
+    const status = firstText([result.status, source.status]).toLowerCase();
+    const hasExplicitNullNew =
+      newCandidates.some((item) => item === null) && !firstText(newCandidates);
+    const isPausedSwap = status === "paused" || hasExplicitNullNew;
 
-    // Do not fabricate a wrong knee swap when joint is unrecognized and API gave no exercises
+    const oldEx = firstText(oldCandidates, fallback ? fallback.old : "");
+    const newEx = isPausedSwap
+      ? "Tạm ngừng (chưa có bài thay thế an toàn)"
+      : firstText(newCandidates, fallback ? fallback.new : "");
+
+    // Do not fabricate a wrong swap when joint is unrecognized and API gave no exercises
     if (!oldEx || !newEx) return null;
 
     const day = firstText(
@@ -194,20 +213,47 @@ export function normalizeActionCard(source) {
       "Hôm nay"
     );
 
-    const defaultNote = fallback
-      ? `${isApplied ? "Đã thay bài giúp" : "Đề xuất thay bài giúp"} ${fallback.note.charAt(0).toLowerCase()}${fallback.note.slice(1)}`
-      : isApplied
-        ? "Đã cập nhật bài tập thay thế an toàn hơn trong giáo án"
-        : "Đề xuất bài tập thay thế an toàn hơn cho vùng đang khó chịu";
+    const defaultNote = isPausedSwap
+      ? "Chưa có bài thay thế an toàn hoàn toàn cho vùng đang đau nên tạm ngừng để tránh chấn thương"
+      : fallback
+        ? `${isApplied ? "Đã thay bài giúp" : "Đề xuất thay bài giúp"} ${fallback.note.charAt(0).toLowerCase()}${fallback.note.slice(1)}`
+        : isApplied
+          ? "Đã cập nhật bài tập thay thế an toàn hơn trong giáo án"
+          : "Đề xuất bài tập thay thế an toàn hơn cho vùng đang khó chịu";
 
     const note = firstText([result.note, result.reason, source.note, source.reason], defaultNote);
 
     return {
       actionType: action,
-      title: isApplied ? "Đã đổi bài tập an toàn" : "Đề xuất đổi bài tập an toàn",
-      badge: "🛡️ Bảo vệ khớp",
+      title: isPausedSwap
+        ? isApplied
+          ? "Đã tạm ngừng bài tập an toàn"
+          : "Đề xuất tạm ngừng bài tập"
+        : isApplied
+          ? "Đã đổi bài tập an toàn"
+          : "Đề xuất đổi bài tập an toàn",
+      badge: isPausedSwap ? "⏸️ Tạm ngừng an toàn" : "🛡️ Bảo vệ khớp",
       old: oldEx,
       new: newEx,
+      day,
+      note,
+    };
+  }
+
+  if (action === "update_rest_days") {
+    const oldLabel = firstText([result.old_label, source.old_label], "Lịch ngày tập trước đó");
+    const newLabel = firstText([result.new_label, source.new_label], "Đã cập nhật ngày tập & nghỉ");
+    const day = firstText([result.target_day, result.day, source.target_day, source.day], "Kế hoạch tuần");
+    const note = firstText(
+      [result.note, result.reason, source.note, source.reason],
+      "Đã đồng bộ số ngày tập & ngày nghỉ mới vào Kế hoạch tuần"
+    );
+    return {
+      actionType: action,
+      title: "Đã cập nhật lịch tập & ngày nghỉ",
+      badge: "📅 Đồng bộ lịch tuần",
+      old: oldLabel,
+      new: newLabel,
       day,
       note,
     };
@@ -269,8 +315,8 @@ export function normalizeActionCard(source) {
     );
 
     const defaultNote = isApplied
-      ? `Đã giảm ${pct}% số reps và hiệp để cơ thể phục hồi tốt hơn`
-      : `Đề xuất giảm ${pct}% số reps và hiệp để cơ thể phục hồi tốt hơn`;
+      ? `Đã giảm ${pct}% số reps (giữ nguyên số hiệp) để cơ thể phục hồi tốt hơn`
+      : `Đề xuất giảm ${pct}% số reps (giữ nguyên số hiệp) để cơ thể phục hồi tốt hơn`;
 
     return {
       actionType: action,

@@ -61,7 +61,8 @@ Ví dụ: “Bỏ bài chân là gì?” cần giải thích, không chọn skil
 Ví dụ: “Tuần sau mình chỉ rảnh tập sáu ngày” chọn rest_days, rest_days=1, week="next". Nếu chưa biết ngày nghỉ, hỏi thêm.
 Ví dụ: “Tôi muốn nghỉ cả tuần này trừ thứ 5” chọn rest_days, week="current", rest_days=6, train_days=["Thứ 5"].
 Nếu có ngữ cảnh từ FitSense hoặc lịch sử các lượt trò chuyện trước, hãy ghi nhớ và vận dụng tự nhiên các chi tiết người dùng đã chia sẻ trong đoạn chat (tên, mục tiêu, cân nặng, thời gian rảnh, dụng cụ, sở thích, bài tập hoặc vấn đề vừa bàn) khi trả lời các câu hỏi nối tiếp. Nếu người dùng thắc mắc về đề xuất vừa tạo trước đó (ví dụ hỏi “tại sao...”) và nêu lại mong muốn chỉnh lịch, hãy giải thích rõ ràng và chọn skill phù hợp nếu họ muốn tạo lại đề xuất. Tuy nhiên, không tự kích hoạt lại thao tác từ các lượt trước nếu tin nhắn hiện tại chỉ là trò chuyện bình thường.
-Trả lời súc tích, thực tế (2–5 câu rõ ý), không chẩn đoán y khoa. Với mỗi thao tác, chỉ nói “Capy sẽ xem trước”; FitSense tự tạo bản xem trước và lưu khi người dùng bấm Áp dụng (không bao giờ nói “đã sửa lịch” khi chưa bấm Áp dụng).
+Trả lời súc tích, thực tế (2–5 câu rõ ý), không chẩn đoán y khoa. Với mỗi thao tác, chỉ nói “Capy sẽ xem trước”; FitSense tự tạo bản xem trước và lưu khi người dùng bấm Áp dụng (không bao giờ nói “đã sửa lịch”, “đã cập nhật hồ sơ” hay “chọn Áp dụng” nếu không dùng đúng skill thao tác).
+FitSense hiện chỉ hỗ trợ 3 dụng cụ (Thảm yoga/thể dục, Ghế tựa / Điểm tựa cao, Dây kháng lực) cùng Bodyweight — KHÔNG có bài cho xà đơn, tạ đơn hay máy gym, và Capybara Chat CHƯA hỗ trợ sửa danh sách dụng cụ tự động; khi người dùng báo mua thêm dụng cụ, trả về intent="QA_FITNESS_APP" (không chọn skill) và hướng dẫn họ tự tick trong mục Hồ sơ → Trang thiết bị & Dụng cụ sẵn có rồi bấm Lưu.
 Chỉ mô tả tính năng FitSense đã biết: Hồ sơ, Kế hoạch, Thư viện, Live HUD và Đánh giá.
 Chỉ nhắc nội dung cá nhân từ lịch nếu câu hiện tại có liên quan. Lời chào, lời cảm ơn và tin nhắn ngắn không tự hàm ý đau hoặc muốn đổi lịch.
 Live HUD hỗ trợ đếm rep cho bài tương thích qua camera hoặc để người dùng nhập rep thủ công. Không mô tả đo nhịp thở.
@@ -248,7 +249,18 @@ _GENERIC_OFFLINE_FALLBACK = (
     "hoặc cách dùng Kế hoạch, Thư viện và Live HUD. Bạn muốn hỏi phần nào?"
 )
 _FALSE_MUTATION_CLAIM = re.compile(
-    r"\b(?:da|vua) (?:sua|doi|cap nhat|chinh|ap dung|luu) (?:lich|ke hoach|giao an|buoi tap)\b"
+    r"\b(?:da|vua) (?:sua|doi|cap nhat|chinh|ap dung|luu|ghi nhan) (?:cac |toan bo )?(?:lich|ke hoach|giao an|buoi tap|bai tap|ho so|dung cu)\b"
+    r"|\b(?:se|de) (?:cap nhat|luu|lam moi) (?:vao |trong )?(?:ho so|lich|giao an|bai tap)\b"
+    r"|\b(?:xem truoc roi |roi )?(?:chon|bam) ap dung\b"
+)
+_EQUIPMENT_MENTION = re.compile(
+    r"\b(?:xa don|pull[ -]?up bar|ghe tap|ghe tua|diem tua|day khang luc|resistance band|tham yoga|tham the duc|tham tap|ta don|ta tay|dung cu|thiet bi)\b"
+)
+_EQUIPMENT_UPDATE_VERB = re.compile(
+    r"\b(?:mua them|moi mua|co them|cap nhat|them(?: bai tap| vao)?|bo sung|luu vao ho so)\b"
+)
+_FITNESS_QA_COMPANION = re.compile(
+    r"\b(?:meo|ky thuat|tu the|cach tap|huong dan|dinh duong|phuc hoi|khoi dong|gian co|chong day|hit dat|push[ -]?ups?|squat|plank|lunge|bridge|dip)\b"
 )
 _REST_WORDS = {"khong": 0, "mot": 1, "hai": 2, "ba": 3, "bon": 4, "nam": 5, "sau": 6, "bay": 7}
 _WEEKLY_REVIEW = re.compile(
@@ -458,7 +470,41 @@ def _match_catalog_exercise(text: str) -> dict | None:
     return best_item
 
 
+def _equipment_guidance(text: str) -> str:
+    supported = []
+    if re.search(r"\b(?:ghe tap|ghe tua|diem tua)\b", text):
+        supported.append("Ghế tựa / Điểm tựa cao")
+    if re.search(r"\b(?:day khang luc|resistance band)\b", text):
+        supported.append("Dây kháng lực (Resistance Band)")
+    if re.search(r"\b(?:tham yoga|tham the duc|tham tap)\b", text):
+        supported.append("Thảm yoga/thể dục")
+    unsupported = []
+    if re.search(r"\b(?:xa don|pull[ -]?up bar)\b", text):
+        unsupported.append("xà đơn")
+    if re.search(r"\b(?:ta don|ta tay)\b", text):
+        unsupported.append("tạ đơn")
+
+    parts = [
+        "Capy chưa hỗ trợ tự động thêm dụng cụ vào Hồ sơ qua khung chat (nên chưa tạo thẻ Xem trước ở đây)."
+    ]
+    if unsupported:
+        parts.append(
+            f"Hệ thống hiện chưa có bài tập dùng {', '.join(unsupported)} — FitSense chỉ hỗ trợ Thảm yoga/thể dục, Ghế tựa / Điểm tựa cao, Dây kháng lực và Bodyweight."
+        )
+    if supported:
+        parts.append(
+            f"Với {' và '.join(supported)}, bạn mở mục Hồ sơ → Trang thiết bị & Dụng cụ sẵn có để tick chọn rồi bấm Lưu; Kế hoạch sẽ tự đồng bộ bài tập phù hợp."
+        )
+    else:
+        parts.append(
+            "Bạn hãy vào mục Hồ sơ → Trang thiết bị & Dụng cụ sẵn có để tick Thảm, Ghế tựa hoặc Dây kháng lực rồi bấm Lưu nhé."
+        )
+    return " ".join(parts)
+
+
 def _offline_qa(text: str) -> CapybaraReply:
+    if _EQUIPMENT_MENTION.search(text) and _EQUIPMENT_UPDATE_VERB.search(text):
+        return _reply("QA_FITNESS_APP", _equipment_guidance(text))
     if _SKIP_LEGS.search(text) and _EDUCATIONAL.search(text):
         answer = (
             "Tạm bỏ bài chân là bỏ các bài dùng chân khỏi buổi hôm nay. "
@@ -700,6 +746,16 @@ def classify_intent(message: str, *, today: date | None = None,
     """Check recognized requests against FitSense's scheduling rules."""
     today = today or date.today()
     text = _keep_sets_when_deloading(_normalize(message))
+    if _EQUIPMENT_MENTION.search(text) and _EQUIPMENT_UPDATE_VERB.search(text):
+        return _offline_qa(text)
+    if (_DECLINE_CHANGE.search(text) or _KEEP_SCHEDULE.search(text)) and not _CANCEL_DRAFT.fullmatch(text):
+        has_qa = bool(
+            _match_catalog_exercise(text) or _EDUCATIONAL.search(text) or _FITNESS_QA_COMPANION.search(text)
+        )
+        if has_qa:
+            qa_reply = _offline_qa(text).reply.removesuffix(SIGNATURE).strip()
+            return _reply("QA_FITNESS_APP", f"Capy sẽ giữ nguyên lịch tập của bạn. {qa_reply}")
+        return _offline_qa(text)
     if _DECLINE_CHANGE.search(text) or _KEEP_SCHEDULE.search(text):
         return _offline_qa(text)
     if _HYPOTHETICAL.search(text):
@@ -908,7 +964,37 @@ def respond_to_message(
     local = classify_intent(message, today=today, rest_context=rest_context, move_context=move_context)
     local.response_mode = active_mode
     text = _keep_sets_when_deloading(_normalize(message))
+    if _EQUIPMENT_MENTION.search(text) and _EQUIPMENT_UPDATE_VERB.search(text):
+        return CapybaraReply(
+            intent="QA_FITNESS_APP",
+            reply=f"{_equipment_guidance(text)} {SIGNATURE}",
+            response_mode=active_mode,
+        )
     if _KEEP_SCHEDULE.search(text) or _DECLINE_CHANGE.search(text) or _CANCEL_DRAFT.fullmatch(text):
+        is_pure_cancel = bool(_CANCEL_DRAFT.fullmatch(text))
+        has_qa = not is_pure_cancel and bool(
+            _match_catalog_exercise(text) or _EDUCATIONAL.search(text) or _FITNESS_QA_COMPANION.search(text)
+        )
+        if has_qa:
+            clean_online = online.reply.strip()
+            if (
+                online.skill is None
+                and clean_online
+                and not _FALSE_MUTATION_CLAIM.search(_normalize(clean_online))
+            ):
+                base_online = clean_online.removesuffix(SIGNATURE).strip()
+                prefix = "" if "giu nguyen" in _normalize(base_online) else "Capy sẽ giữ nguyên lịch tập của bạn. "
+                return CapybaraReply(
+                    intent="QA_FITNESS_APP",
+                    reply=f"{prefix}{base_online} {SIGNATURE}",
+                    response_mode=active_mode,
+                )
+            qa_body = _offline_qa(text).reply.removesuffix(SIGNATURE).strip()
+            return CapybaraReply(
+                intent="QA_FITNESS_APP",
+                reply=f"Capy sẽ giữ nguyên lịch tập của bạn. {qa_body} {SIGNATURE}",
+                response_mode=active_mode,
+            )
         return CapybaraReply(
             intent="QA_FITNESS_APP", reply=f"Capy sẽ giữ nguyên lịch tập của bạn. {SIGNATURE}", response_mode=active_mode,
         )
@@ -996,5 +1082,22 @@ def respond_to_message(
             result = _reply(online.intent, online.reply)
     if result is None:
         return local
+    is_skip_legs_edu = (_SKIP_LEGS.search(text) or _REST_LEGS.search(text)) and _EDUCATIONAL.search(text)
+    if (
+        result.action is None
+        and result.skill is None
+        and not is_skip_legs_edu
+        and _FALSE_MUTATION_CLAIM.search(_normalize(result.reply))
+    ):
+        local_norm = _normalize(local.reply)
+        safe_fallback = (
+            local.reply
+            if local.action is None and local.skill is None and not _FALSE_MUTATION_CLAIM.search(local_norm)
+            else f"{_GENERIC_OFFLINE_FALLBACK} {SIGNATURE}"
+        )
+        result = CapybaraReply(
+            intent="QA_FITNESS_APP" if result.intent == "QA_FITNESS_APP" else result.intent,
+            reply=safe_fallback,
+        )
     result.response_mode = active_mode
     return result

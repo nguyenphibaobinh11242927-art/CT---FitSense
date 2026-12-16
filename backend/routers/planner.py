@@ -900,6 +900,8 @@ def _is_timed_reps_value(reps_val: Any) -> bool:
 
 def _apply_replacement_fields(old_ex: dict, rep: dict, substitute_note: str) -> dict[str, Any]:
     new_ex = deepcopy(old_ex)
+    for stale_key in ("paused", "pause_reason", "injury_swap_origin"):
+        new_ex.pop(stale_key, None)
     rep_id = rep.get("id")
     rep_name = rep.get("name") or rep.get("name_vi") or rep_id
     new_ex["id"] = rep_id
@@ -909,11 +911,10 @@ def _apply_replacement_fields(old_ex: dict, rep: dict, substitute_note: str) -> 
         new_ex["primary_muscle"] = (
             ", ".join(MUSCLES.get(m, m) for m in pm) if isinstance(pm, list) else MUSCLES.get(pm, pm)
         )
-    if rep.get("secondary_muscles"):
-        sm = rep["secondary_muscles"]
-        new_ex["secondary_muscle"] = (
-            ", ".join(MUSCLES.get(m, m) for m in sm) if isinstance(sm, list) else MUSCLES.get(sm, sm)
-        )
+    sm = rep.get("secondary_muscles") or []
+    new_ex["secondary_muscle"] = (
+        ", ".join(MUSCLES.get(m, m) for m in sm) if isinstance(sm, list) else MUSCLES.get(sm, sm)
+    ) or "Không"
     eq = rep.get("equipment")
     if eq:
         new_ex["equipment"] = (
@@ -929,6 +930,11 @@ def _apply_replacement_fields(old_ex: dict, rep: dict, substitute_note: str) -> 
         new_ex.pop("hold_seconds", None)
     elif not was_timed and is_now_timed:
         new_ex["reps"] = "30s"
+    steps = rep.get("steps") or []
+    if steps and str(steps[0]).strip():
+        new_ex["form_tip"] = str(steps[0]).strip()
+    else:
+        new_ex.pop("form_tip", None)
     new_ex["substitute"] = substitute_note
     return new_ex
 
@@ -1059,7 +1065,7 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
                         exclude_ids=used_ids,
                         day_focus=day_focus,
                     )
-                if not reps and injury_conflicts:
+                if not reps and (injury_conflicts or missing_equip):
                     orig_id = str((cat_ex or ex).get("id") or "").strip().lower()
                     cross_candidates = [
                         c for c in catalog
@@ -1091,19 +1097,46 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
                     changes.append(f"{day['day']}: '{old_name}' ➔ '{rep_name}' ({reason_text})")
                 else:
                     remaining_kept = any(
-                        not rem_inj and not rem_eq
-                        for _, _, rem_inj, rem_eq in inspected[idx + 1 :]
+                        not rem_inj and not rem_eq and not rem_ex.get("paused")
+                        for rem_ex, _, rem_inj, rem_eq in inspected[idx + 1 :]
                     )
-                    if new_exercises or remaining_kept:
+                    if any(not e.get("paused") for e in new_exercises) or remaining_kept:
                         changes.append(f"{day['day']}: Bỏ '{old_name}' ({reason_text}, đã đủ bài thay thế)")
-                    elif injury_conflicts:
+                    elif injury_conflicts or missing_equip:
                         day["is_rest"] = True
-                        day["ai_reason"] = f"Chuyển sang ngày nghỉ vì hạn chế ({reason_text})."
+                        day["ai_reason"] = f"Chuyển sang ngày nghỉ vì ({reason_text})."
                         changes.append(f"{day['day']}: Bỏ '{old_name}' ({reason_text}, chuyển ngày nghỉ)")
                     else:
                         new_exercises.append(ex)
             else:
-                new_exercises.append(ex)
+                if ex.get("paused"):
+                    unpaused = deepcopy(ex)
+                    for stale_key in ("paused", "pause_reason", "injury_swap_origin"):
+                        unpaused.pop(stale_key, None)
+                    new_exercises.append(unpaused)
+                    old_name = ex.get("name", ex.get("id"))
+                    changes.append(f"{day['day']}: Mở lại '{old_name}' (đã phù hợp hồ sơ mới)")
+                else:
+                    new_exercises.append(ex)
+        if not day.get("is_rest") and not any(not e.get("paused") for e in new_exercises):
+            fallback_cand = next(
+                (
+                    c for c in catalog
+                    if isinstance(c, dict) and c.get("id")
+                    and str(c["id"]).strip().lower() not in used_ids
+                    and limits.isdisjoint(c.get("avoid_if") or [])
+                    and (available is None or set(c.get("equipment") or []).issubset(available))
+                ),
+                None,
+            )
+            if fallback_cand:
+                new_exercises = [_apply_replacement_fields({"sets": 3, "reps": "12", "rest_sec": 45}, fallback_cand, "Bài tập an toàn phù hợp hồ sơ")]
+                used_ids.add(str(fallback_cand["id"]).strip().lower())
+                changes.append(f"{day['day']}: Bổ sung '{fallback_cand['name']}' (thay buổi trống an toàn)")
+            else:
+                new_exercises = []
+                day["is_rest"] = True
+                day["ai_reason"] = "Chuyển sang ngày nghỉ vì chưa còn bài phù hợp với hồ sơ."
         day["exercises"] = new_exercises
 
     if target_days is not None:

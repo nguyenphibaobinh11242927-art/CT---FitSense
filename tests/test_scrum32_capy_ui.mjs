@@ -231,10 +231,59 @@ test("normalizeActionCard reads top-level fields, array diffs, success flags, an
   assert.equal(
     normalizeActionCard({
       action: "swap_exercise_for_injury",
-      params: { joint: "ankle" },
+      params: { joint: "finger" },
     }),
     null
   );
+
+  // 3b. Paused swap with object old_exercise and null new_exercise never renders [object Object] or fake exercise
+  const pausedObjSwap = normalizeActionCard({
+    action: "swap_exercise_for_injury",
+    applied: true,
+    params: { joint: "elbow" },
+    diff: {
+      changes: [
+        {
+          target_day: "Thứ 5",
+          old_exercise: { id: "bench_dip", name: "Dips trên ghế" },
+          new_exercise: null,
+          status: "paused",
+        },
+      ],
+    },
+  });
+  assert.equal(pausedObjSwap.old, "Dips trên ghế");
+  assert.ok(!pausedObjSwap.old.includes("[object Object]"));
+  assert.ok(pausedObjSwap.new.startsWith("Tạm ngừng"));
+  assert.ok(pausedObjSwap.title.includes("tạm ngừng"));
+
+  // 3c. Confirmed rest_days skill renders an Action Card
+  const restCard = normalizeActionCard({
+    skill: "rest_days",
+    applied: true,
+    action_required: true,
+    action_result: {
+      old_label: "4 buổi/tuần",
+      new_label: "2 buổi/tuần",
+      target_day: "Thứ 5, Thứ 7",
+      note: "Đã đồng bộ 2 ngày tập/tuần",
+    },
+  });
+  assert.equal(restCard.title, "Đã cập nhật lịch tập & ngày nghỉ");
+  assert.equal(restCard.old, "4 buổi/tuần");
+  assert.equal(restCard.new, "2 buổi/tuần");
+
+  const restCardFallbackFlag = normalizeActionCard({
+    skill: "rest_days",
+    applied: true,
+    action_required: false,
+    action_result: {
+      old_label: "4 buổi/tuần",
+      new_label: "2 buổi/tuần",
+      target_day: "Thứ 5, Thứ 7",
+    },
+  });
+  assert.equal(restCardFallbackFlag.title, "Đã cập nhật lịch tập & ngày nghỉ");
 
   // 4. Unknown joint WITH explicit exercises renders them cleanly
   const ankleExplicit = normalizeActionCard({
@@ -277,6 +326,8 @@ test("normalizeActionCard reads top-level fields, array diffs, success flags, an
   assert.equal(deloadCard.day, "Thứ 5");
   assert.equal(deloadCard.new, "75% (Giảm 25%)");
   assert.ok(deloadCard.note.startsWith("Đề xuất giảm"));
+  assert.ok(deloadCard.note.includes("số reps"));
+  assert.ok(!deloadCard.note.includes("và hiệp"));
 
   // 7. Non-action & unapplied guards
   assert.equal(normalizeActionCard({ intent: "QA_FITNESS_APP", action: null }), null);

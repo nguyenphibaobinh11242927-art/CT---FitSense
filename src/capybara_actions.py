@@ -1,4 +1,5 @@
 """Các thao tác lịch tập độc lập với AI và giao diện."""
+import re
 from copy import deepcopy
 from src.exercise_library import (
     EQUIPMENT,
@@ -7,6 +8,7 @@ from src.exercise_library import (
     LEVELS,
     MUSCLES,
     PAIN_REGION_LABELS,
+    TIMED_EXERCISE_IDS,
     resolve_exercise,
 )
 from src.adaptive_weekly_plan import DAYS as DEFAULT_DAYS
@@ -38,12 +40,21 @@ def _day(schedule, name):
 _CROSS_REGION_PREFERRED_MUSCLES = frozenset({'core', 'glutes', 'calves', 'biceps', 'quads'})
 
 
-def _select_safe_replacement(original, catalog, limits, equipment, exclude_ids=(), pain_muscles=()):
+def _parse_level_index(level_or_diff):
+    if not isinstance(level_or_diff, str):
+        return None
+    head = level_or_diff.strip().partition(' ')[0]
+    return LEVELS.index(head) if head in LEVELS else None
+
+
+def _select_safe_replacement(original, catalog, limits, equipment, exclude_ids=(), pain_muscles=(), max_difficulty=None):
     primary, secondary = set(original['primary_muscles']), set(original['secondary_muscles'])
     excluded = set(exclude_ids)
     pain_set = set(pain_muscles)
     orig_level = LEVELS.index(original['difficulty'])
-    tier1, tier2, tier3 = [], [], []
+    max_level = _parse_level_index(max_difficulty)
+    cap_level = min(orig_level, max_level) if max_level is not None else orig_level
+    tier1, tier2_cap, tier3_cap, tier2_over, tier3_over = [], [], [], [], []
     for candidate in catalog:
         if (candidate['id'] == original['id'] or candidate['id'] in excluded
                 or limits.intersection(candidate['avoid_if'])
@@ -53,25 +64,31 @@ def _select_safe_replacement(original, catalog, limits, equipment, exclude_ids=(
         cp, cs = set(candidate['primary_muscles']), set(candidate['secondary_muscles'])
         cand_level = LEVELS.index(candidate['difficulty'])
         score = 4 * len(primary & cp) + 2 * len(primary & cs) + len(secondary & cp) + len(secondary & cs)
-        if primary & cp and cand_level <= orig_level:
+        if primary & cp and cand_level <= cap_level:
             tier1.append((candidate['id'] not in original['alternatives'], -score, candidate['id'], candidate))
         elif (primary | secondary) & (cp | cs):
-            tier2.append((cand_level > orig_level, bool(pain_set & cs), -score, candidate['id'], candidate))
+            row = (cand_level, bool(pain_set & cs), -score, candidate['id'], candidate)
+            (tier2_cap if cand_level <= cap_level else tier2_over).append(row)
         else:
-            tier3.append((
+            row = (
                 bool(pain_set & cs),
-                0 if candidate['difficulty'] == 'Beginner' else 1,
+                cand_level,
                 0 if cp & _CROSS_REGION_PREFERRED_MUSCLES else 1,
                 len(candidate['equipment']),
                 candidate['id'],
                 candidate,
-            ))
+            )
+            (tier3_cap if (max_level is None or cand_level <= max_level) else tier3_over).append(row)
     if tier1:
         return min(tier1, key=lambda row: row[:3])[-1], 'same_muscle'
-    if tier2:
-        return min(tier2, key=lambda row: row[:4])[-1], 'secondary_muscle'
-    if tier3:
-        return min(tier3, key=lambda row: row[:5])[-1], 'cross_region'
+    if tier2_cap:
+        return min(tier2_cap, key=lambda row: row[:4])[-1], 'secondary_muscle'
+    if tier3_cap:
+        return min(tier3_cap, key=lambda row: row[:5])[-1], 'cross_region'
+    if tier2_over:
+        return min(tier2_over, key=lambda row: row[:4])[-1], 'secondary_muscle'
+    if tier3_over:
+        return min(tier3_over, key=lambda row: row[:5])[-1], 'cross_region'
     return None, None
 
 
@@ -80,18 +97,44 @@ def _replacement(original, catalog, limits, equipment, exclude_ids=()):
     return candidate
 
 
-def _prescription(old, candidate):
+def _scaled_reps_for_replacement(old_reps, candidate_id, max_difficulty=None):
+    level_idx = _parse_level_index(max_difficulty)
+    if level_idx is None:
+        level_idx = 0
+    default_strength = (12, 14, 16)[level_idx]
+    default_timed = ('35s', '45s', '60s')[level_idx]
+
+    old_str = str(old_reps).strip() if old_reps is not None else ''
+    old_timed = bool(re.search(r'^\d+\s*(s|sec|giây)\b', old_str, re.I))
+    old_int = None
+    if isinstance(old_reps, int) and not isinstance(old_reps, bool):
+        old_int = old_reps
+    elif isinstance(old_reps, str) and old_reps.strip().isdigit():
+        old_int = int(old_reps.strip())
+    cand_timed = candidate_id in TIMED_EXERCISE_IDS
+
+    if cand_timed and not old_timed:
+        return default_timed
+    if not cand_timed and (old_timed or (old_int is not None and old_int > 20)):
+        return str(default_strength) if isinstance(old_reps, str) and not old_timed else default_strength
+    return old_reps if old_reps is not None else default_strength
+
+
+def _prescription(old, candidate, max_difficulty=None):
     # Không giữ metadata kỹ thuật hoặc phương án thay thế của bài gây đau
+    reps = _scaled_reps_for_replacement(old.get('reps'), candidate['id'], max_difficulty=max_difficulty)
     return {'id': candidate['id'], 'name': f"{candidate['name']} ({candidate['name_en']})",
-            'sets': old.get('sets', 3), 'reps': old.get('reps', 12),
+            'sets': old.get('sets', 3), 'reps': reps,
             'rest_sec': old.get('rest_sec', 60),
             'primary_muscle': ', '.join(MUSCLES[m] for m in candidate['primary_muscles']),
-            'secondary_muscle': ', '.join(MUSCLES[m] for m in candidate['secondary_muscles']),
+            'secondary_muscle': ', '.join(MUSCLES[m] for m in candidate['secondary_muscles']) or 'Không',
             'equipment': ', '.join(EQUIPMENT[e] for e in candidate['equipment']) or 'Bodyweight',
             'difficulty': candidate['difficulty'], 'form_tip': candidate['steps'][0]}
 
 
-def swap_exercise_for_injury(schedule, injury, catalog, today_index, equipment, existing_limits=(), *, affected_muscles=None):
+def swap_exercise_for_injury(
+    schedule, injury, catalog, today_index, equipment, existing_limits=(), *, affected_muscles=None, max_difficulty=None,
+):
     validate_schedule(schedule)
     pain_muscles = set(affected_muscles or FALLBACK_PAIN_MUSCLES.get(injury, ()))
     if (injury not in INJURIES and not pain_muscles) or not 0 <= today_index < 7:
@@ -117,11 +160,14 @@ def swap_exercise_for_injury(schedule, injury, catalog, today_index, equipment, 
                 continue
             exclude_ids = {eid for idx, eid in enumerate(day_ids) if idx != i and eid}
             candidate, swap_tier = (
-                _select_safe_replacement(original, catalog, limits, equipment, exclude_ids=exclude_ids, pain_muscles=pain_muscles)
+                _select_safe_replacement(
+                    original, catalog, limits, equipment,
+                    exclude_ids=exclude_ids, pain_muscles=pain_muscles, max_difficulty=max_difficulty,
+                )
                 if original else (None, None)
             )
             if candidate:
-                new = _prescription(old, candidate)
+                new = _prescription(old, candidate, max_difficulty=max_difficulty)
                 new['injury_swap_origin'] = {'injury': injury, 'original_exercise': deepcopy(old)}
                 if swap_tier == 'cross_region':
                     new['substitute'] = f'Chuyển sang bài bổ trợ an toàn ngoài vùng đau ({region_label})'
