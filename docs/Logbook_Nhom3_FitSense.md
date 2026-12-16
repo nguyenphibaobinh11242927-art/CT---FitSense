@@ -4,7 +4,7 @@
 * **Repository:** https://github.com/nguyenphibaobinh11242927-art/CT---FitSense
 * **Jira Board:** https://fitsense2026.atlassian.net/jira/software/projects/SCRUM/boards/1 (Project Key: `SCRUM`)
 * **Phụ trách tổng hợp (`SCRUM-28`):** Nguyễn Phi Bảo Bình (`25127020`) | **Support Review:** Nguyễn Diệp Vĩnh Khang (`25127366`)
-* **Minh chứng Commit chi tiết (PDF nộp kèm báo cáo):** [`docs/log.pdf`](log.pdf) (`169` commits kỹ thuật / `241` tổng commits trên `main` đến `d39745e`)
+* **Minh chứng Commit chi tiết (PDF nộp kèm báo cáo):** [`docs/log.pdf`](log.pdf) (`174` commits kỹ thuật / `246` tổng commits trên `main` đến `8fdac32`)
 * **Trạng thái tài liệu:** **BẢN CHỐT CUỐI KỲ (Cập nhật hậu kiểm `14/12/2026`)** — Hoàn tất **24/24 Tasks** across **5 Sprints (`96.0 Story Points`)**, đối chiếu đầy đủ trên `main` (`034dcfa` + đợt sửa lỗi `[P1-01..05]`, `[P2-01..08]`, `[DOC-01]` và tích hợp mới nhất từ đồng đội).
 
 ---
@@ -45,6 +45,7 @@
 | `d5dbb36`, `794dbb7`, `636a2af`, `bb40632`, `de480d0` → `5e186af` | Nguyễn Diệp Vĩnh Khang, Nguyễn Nhật Thùy Khanh, Trương Cẩm Tú Nga, Nguyễn Phi Bảo Bình | Hậu kiểm & Vá lỗi (`[P1-01..05]`, `[P2-01..08]`, `[DOC-01]`) | Đồng bộ & tái kiểm định các bản sửa từ đồng đội (ngày/intent Capybara `d5dbb36`, HUD Voice Card + real Google Sign-In + GIF `standing_w_raise` `794dbb7`, FSM rep/depth `636a2af`, đồng bộ `days_per_week` `bb40632`) cùng 14 hạng mục vá lỗi: mock `planner._today`, chống trùng bài khi realign/swap (`422` + UI), trạng thái `⏸️ CHƯA XONG` ở Up Next, bubble lỗi Capybara `503` kèm thử lại không lưu `F5`, modal opacity & toast top-right, rest timer `+15s` & clip, bỏ `reps` sau bài timed ở Dashboard, Việt hóa nhãn Library/Swap, bảng editor khớp `850x800`, fallback Google local chooser + scroll, layout navbar/KPI/PR `850x800`, khoảng trống Capybara, `#modal-swap` header, double-click guard `#btn-start-day-workout`, `QUOTES_PARTIAL` cho buổi tập `<50%` và đồng bộ số liệu tài liệu. |
 | `d1d20a8` → `034dcfa` | Nguyễn Nhật Thùy Khanh, Đậu Cao Dũng, Nguyễn Minh Huy | Hậu kiểm mở rộng (`14/12/2026`) | Tích hợp các bản vá tiếp nối từ đồng đội (Yu, Đậu Cao Dũng, Nguyễn Minh Huy): sửa lỗi audit logic/UI/UX (`d1d20a8`), hỗ trợ kép **Google AI Studio (`AI_PROVIDER=gemini`)** cùng Ollama & guard profile (`89d0abb`), hoàn thiện active time streak + `frontend/js/streak_storage.js` + đồng bộ báo cáo/slide (`c553039`, `8b5f968`, `4fc4682`), trí nhớ hội thoại Capybara nhiều lượt & chọn ngày tập/nghỉ (`5213e90`, `6c2a396`), sửa trùng import frontend (`118ce1b`), siết schema giáo án + sửa di chuyển/intent Capybara & đánh bóng navbar/nhãn Planner (`034dcfa`). |
 | `26b4256`, `d39745e` | Nguyễn Phi Bảo Bình | Hoàn thiện Tài liệu & Landing Page (`14–15/12/2026`) | Đồng bộ `README.md` và Logbook với bản `034dcfa` (số ca kiểm thử & 2 nhà cung cấp AI), bổ sung Landing Page GitHub Pages ([`docs/index.html`](index.html), `docs/.nojekyll`) và giới thiệu thành viên dự án. |
+| `0c79e2f` → `8fdac32` | Nguyễn Phi Bảo Bình & Nguyễn Nhật Thùy Khanh | Đồng bộ Tài liệu & Slide (`15–16/12/2026`) | Gỡ bỏ mã thành viên nội bộ, xuất [`docs/log.pdf`](log.pdf), bổ sung `docs/Report.pdf` / `docs/Report.tex`, thiết kế lại 15 slide Light-Mode & đồng bộ thang đóng góp `100%` từng thành viên. |
 
 ### Mô tả hành vi đã đối chiếu mã nguồn — SCRUM-16/18/25
 
@@ -56,19 +57,19 @@
 
 ## 3. Minh chứng Đóng góp theo Thành viên (Chốt Đợt cuối — 6/6 Thành viên)
 
-*Thống kê commit trích xuất trực tiếp từ lịch sử Git trên `main` tại `d39745e` (`02/11/2026 – 15/12/2026`: **`169` commit kỹ thuật no-merge / `241` tổng commits** tính cả merge PR; cộng dồn các tài khoản Git của cùng thành viên), kết hợp công tác thiết kế báo cáo, slide, kiểm thử thủ công và điều phối Scrum (`16.0 SP Lead/người`, tổng `24 Tasks · 96.0 SP`).*
+*Thống kê commit trích xuất trực tiếp từ lịch sử Git trên `main` tại `8fdac32` (`02/11/2026 – 16/12/2026`: **`174` commit kỹ thuật no-merge / `246` tổng commits** tính cả merge PR; cộng dồn các tài khoản Git của cùng thành viên), kết hợp công tác thiết kế báo cáo, slide, kiểm thử thủ công và điều phối Scrum (`16.0 SP Lead/người`, tổng `24 Tasks · 96.0 SP`).*
 
 | STT | MSSV | Họ và tên | Tài khoản Git | Commit no-merge (Tổng gồm merge) | Nhiệm vụ chính (`16.0 SP/người`) | Tỷ lệ đóng góp (Thang 100%) |
 |---:|---|---|---|---:|---|---:|
-| 1 | `25127020` | Nguyễn Phi Bảo Bình *(Trưởng nhóm)* | `NGUYEN PHI BAO BINH` / `nguyenphibaobinh11242927-art` | `31` (`44`) | `SCRUM-14`, `SCRUM-20`, `SCRUM-34`, `SCRUM-28`; review, Landing Page & tích hợp nhánh `main` | **100%** |
-| 2 | `25127373` | Nguyễn Nhật Thùy Khanh | `Yu` | `51` (`74`) | `SCRUM-11`, `SCRUM-19`, FastAPI SPA, `SCRUM-22`, `SCRUM-31`, `187e24c`, `d46e541`, `034dcfa` | **100%** |
+| 1 | `25127020` | Nguyễn Phi Bảo Bình *(Trưởng nhóm)* | `NGUYEN PHI BAO BINH` / `nguyenphibaobinh11242927-art` | `33` (`46`) | `SCRUM-14`, `SCRUM-20`, `SCRUM-34`, `SCRUM-28`; review, Landing Page & tích hợp nhánh `main` | **100%** |
+| 2 | `25127373` | Nguyễn Nhật Thùy Khanh | `Yu` | `54` (`77`) | `SCRUM-11`, `SCRUM-19`, FastAPI SPA, `SCRUM-22`, `SCRUM-31`, `187e24c`, `d46e541`, `034dcfa` | **100%** |
 | 3 | `25127301` | Đậu Cao Dũng | `DauCaoDung132` / `Dau Cao Dung` | `19` (`22`) | `SCRUM-13`, `SCRUM-17`, `SCRUM-24`, `SCRUM-30`, Google AI Studio & Capybara multi-turn | **100%** |
 | 4 | `25127366` | Nguyễn Diệp Vĩnh Khang | `KhangNguyendotcpp` / `Khangnguyendotcpp` | `26` (`42`) | `SCRUM-12`, `SCRUM-15`, `SCRUM-23`, `SCRUM-29`; support review `SCRUM-26`, `SCRUM-28` | **100%** |
 | 5 | `25127427` | Trương Cẩm Tú Nga | `tunnnga2605-png` / `Tunaaa` | `14` (`20`) | `SCRUM-21`, `SCRUM-32`, `SCRUM-26`, `SCRUM-27`, đồng bộ `days_per_week` | **100%** |
 | 6 | `25127062` | Nguyễn Minh Huy | `Huy Minh` | `28` (`39`) | `SCRUM-16`, `SCRUM-18`, `SCRUM-33`, `SCRUM-25`; review `SCRUM-24` | **100%** |
-| **TỔNG** | — | **6 Thành viên — Nhóm 3** | — | **`169`** (`241`) | **24 Tasks · 96.0 Story Points — Hoàn thành 100%** | **100% / thành viên (Đóng góp đều)** |
+| **TỔNG** | — | **6 Thành viên — Nhóm 3** | — | **`174`** (`246`) | **24 Tasks · 96.0 Story Points — Hoàn thành 100%** | **100% / thành viên (Đóng góp đều)** |
 
-> **Phụ lục minh chứng chi tiết:** Danh sách đầy đủ từng commit (`hash`, ngày, nội dung, số dòng thêm/xóa và liên kết trực tiếp tới GitHub) của cả `169` commit kỹ thuật được biên soạn thành tài liệu PDF nộp kèm báo cáo tại [`docs/log.pdf`](log.pdf).
+> **Phụ lục minh chứng chi tiết:** Danh sách đầy đủ từng commit (`hash`, ngày, nội dung, số dòng thêm/xóa và liên kết trực tiếp tới GitHub) của cả `174` commit kỹ thuật được biên soạn thành tài liệu PDF nộp kèm báo cáo tại [`docs/log.pdf`](log.pdf).
 
 ---
 
@@ -82,5 +83,5 @@
 - [x] Hoàn thiện & merge **`SCRUM-27`** (`74440de` — Slide HTML & Báo cáo cuối kỳ `.docx`).
 - [x] Xác minh toàn bộ mã nguồn Python biên dịch sạch (`compileall`), FastAPI App & các API cốt lõi phản hồi `200 OK`, bộ kiểm thử **`unittest` đạt 313/313 OK** và **`pytest` đạt 513/513 PASS (+233 subtests)** trên `main` (`034dcfa`).
 - [x] Kiểm thử E2E trực tiếp trên trình duyệt Chrome (`http://localhost:8000`, `14/12/2026`) toàn bộ tính năng không cần thao tác người thật và tái kiểm định sau toàn bộ 14 hạng mục vá lỗi `[P1-01..05]`, `[P2-01..08]` (bao gồm expected `[GSI_LOGGER]` notice với Google Client ID trên `localhost` + fallback local chooser, và UI thử lại khi Ollama offline `503`).
-- [x] Đồng bộ chéo `README.md` (bổ sung bảng thành viên nhóm, Landing Page [`docs/index.html`](index.html) cho GitHub Pages & hướng dẫn cài đặt đầy đủ), cập nhật `docs/Logbook_Nhom3_FitSense.md` theo `d39745e`, gỡ bỏ toàn bộ mã thành viên nội bộ khỏi tất cả tài liệu và xuất [`docs/log.pdf`](log.pdf) minh chứng đầy đủ `169` commit kỹ thuật từ GitHub.
+- [x] Đồng bộ chéo `README.md` (bổ sung bảng thành viên nhóm, Landing Page [`docs/index.html`](index.html) cho GitHub Pages & hướng dẫn cài đặt đầy đủ), cập nhật `docs/Logbook_Nhom3_FitSense.md` theo `8fdac32`, gỡ bỏ toàn bộ mã thành viên nội bộ khỏi tất cả tài liệu và xuất [`docs/log.pdf`](log.pdf) minh chứng đầy đủ `174` commit kỹ thuật từ GitHub.
 - [ ] **Bước kiểm tra thủ công cuối cùng có người thật (trước khi nộp/bảo vệ):** Kiểm tra thực địa **Webcam AI Pose + Cử chỉ Giơ tay / Chữ X**, **Microphone Voice Coach + STT/TTS Chat Capybara**, trình duyệt **Safari/iOS thiết bị thật**, kiểm thử chat/sinh giáo án với AI sống (**Google AI Studio Gemini** hoặc **`ollama serve`**), và chạy `node --test tests/*.mjs` (`21` tệp) trên máy có Node.js.
