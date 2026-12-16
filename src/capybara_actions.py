@@ -168,7 +168,11 @@ def swap_exercise_for_injury(
             )
             if candidate:
                 new = _prescription(old, candidate, max_difficulty=max_difficulty)
-                new['injury_swap_origin'] = {'injury': injury, 'original_exercise': deepcopy(old)}
+                new['injury_swap_origin'] = {
+                    'injury': injury,
+                    'equipment_snapshot': sorted(equipment),
+                    'original_exercise': deepcopy(old),
+                }
                 if swap_tier == 'cross_region':
                     new['substitute'] = f'Chuyển sang bài bổ trợ an toàn ngoài vùng đau ({region_label})'
             else:
@@ -176,7 +180,11 @@ def swap_exercise_for_injury(
                     **old,
                     'paused': True,
                     'pause_reason': f'Chưa xác định bài thay thế an toàn cho vùng {region_label}; không thực hiện khi đang đau.',
-                    'injury_swap_origin': {'injury': injury, 'original_exercise': deepcopy(old)},
+                    'injury_swap_origin': {
+                        'injury': injury,
+                        'equipment_snapshot': sorted(equipment),
+                        'original_exercise': deepcopy(old),
+                    },
                 }
             day['exercises'][i] = new
             if candidate:
@@ -215,7 +223,11 @@ def restore_exercises_for_recovered_injury(schedule, injury, catalog, today_inde
                 continue
             orig_cat = resolve_exercise(orig_ex.get('id') or orig_ex.get('name', ''), catalog)
             if orig_cat:
-                if limits.intersection(orig_cat.get('avoid_if', [])) or not set(orig_cat.get('equipment', [])).issubset(equipment):
+                req_eq = set(orig_cat.get('equipment', []))
+                snap = origin.get('equipment_snapshot')
+                # Keep pre-existing default exercises restorable unless the user dropped equipment since the swap.
+                eq_ok = req_eq.issubset(equipment) or (isinstance(snap, list) and set(snap).issubset(equipment))
+                if limits.intersection(orig_cat.get('avoid_if', [])) or not eq_ok:
                     continue
                 target_id = orig_cat['id']
             else:
@@ -283,3 +295,195 @@ def apply_instant_deload(schedule, today_index, percentage=0.30):
     if diff:
         day['instant_deload_applied'] = True
     return plan, diff
+
+
+def adjust_schedule_exercises(
+    schedule,
+    mode,
+    catalog,
+    today_index,
+    equipment,
+    limits=(),
+    *,
+    target_day=None,
+    exercise_id=None,
+    muscle_groups=None,
+    target_reps=None,
+    overload_pct=None,
+    max_difficulty=None,
+):
+    """Apply safe, preview-gated single-exercise, muscle-group, rep, or overload edits."""
+    validate_schedule(schedule)
+    if not 0 <= today_index < 7:
+        raise ActionError('Ngày tập không hợp lệ.')
+    if target_day is not None:
+        if target_day not in DEFAULT_DAYS:
+            raise ActionError('Ngày tập không hợp lệ.')
+        target_idx = DEFAULT_DAYS.index(target_day)
+        if target_idx < today_index:
+            raise ActionError(f'{target_day} là ngày đã qua nên Capy giữ nguyên theo lịch sử.')
+
+    limits_set = set(limits)
+    equip_set = set(equipment)
+    plan, diff = deepcopy(schedule), []
+    target_ex_norm = str(exercise_id or '').strip().lower()
+    pain_muscles = set(muscle_groups or ())
+
+    def _matches_exercise(ex_dict, cat_dict):
+        if not target_ex_norm:
+            return False
+        ex_id = str((cat_dict or ex_dict).get('id') or '').strip().lower()
+        return ex_id == target_ex_norm
+
+    def _editable_days():
+        days = []
+        for day in plan:
+            idx = DEFAULT_DAYS.index(day['day'])
+            if idx < today_index or _completed(day) or day.get('is_rest'):
+                continue
+            if target_day is not None and day['day'] != target_day:
+                continue
+            days.append(day)
+        return days
+
+    if mode == 'set_reps':
+        for day in _editable_days():
+            if target_reps is None and target_day is None and DEFAULT_DAYS.index(day['day']) != today_index:
+                continue
+            for i, old in enumerate(day['exercises']):
+                if old.get('paused'):
+                    continue
+                cat = resolve_exercise(old.get('id') or old.get('name', ''), catalog)
+                if target_ex_norm and not _matches_exercise(old, cat):
+                    continue
+                reps = old.get('reps')
+                if isinstance(reps, bool) or not (
+                    isinstance(reps, int) or (isinstance(reps, str) and reps.isascii() and reps.isdigit())
+                ):
+                    continue
+                old_int = int(reps)
+                if target_reps is not None:
+                    new_int = max(1, min(100, int(target_reps)))
+                elif overload_pct is not None and 0.05 <= overload_pct <= 0.50:
+                    new_int = max(old_int + 1, round(old_int * (1.0 + overload_pct)))
+                else:
+                    continue
+                if new_int != old_int:
+                    old_copy = deepcopy(old)
+                    old['reps'] = str(new_int) if isinstance(reps, str) else new_int
+                    diff.append({
+                        'target_day': day['day'],
+                        'exercise_index': i,
+                        'old_exercise': old_copy,
+                        'new_exercise': deepcopy(old),
+                        'status': 'adjusted',
+                    })
+            if target_ex_norm and diff:
+                break
+        return plan, diff
+
+    if mode in {'swap_exercise', 'remove_exercise'}:
+        if not target_ex_norm:
+            return plan, diff
+        for day in _editable_days():
+            day_ids = [
+                (resolve_exercise(ex.get('id') or ex.get('name', ''), catalog) or {}).get('id') or ex.get('id')
+                for ex in day['exercises']
+            ]
+            new_list = []
+            removed_any = False
+            for i, old in enumerate(day['exercises']):
+                cat = resolve_exercise(old.get('id') or old.get('name', ''), catalog)
+                if not _matches_exercise(old, cat) or removed_any:
+                    new_list.append(old)
+                    continue
+                if mode == 'remove_exercise':
+                    removed_any = True
+                    diff.append({
+                        'target_day': day['day'],
+                        'exercise_index': i,
+                        'old_exercise': deepcopy(old),
+                        'new_exercise': None,
+                        'status': 'removed',
+                    })
+                    continue
+                exclude_ids = {eid for idx, eid in enumerate(day_ids) if idx != i and eid}
+                if cat is None:
+                    raise ActionError('Chưa nhận diện được bài tập để đổi từ thư viện.')
+                candidate, _tier = _select_safe_replacement(
+                    cat, catalog, limits_set, equip_set, exclude_ids=exclude_ids, max_difficulty=max_difficulty,
+                )
+                if not candidate:
+                    raise ActionError('Chưa tìm thấy bài tập thay thế phù hợp với hồ sơ và dụng cụ hiện có.')
+                new_ex = _prescription(old, candidate, max_difficulty=max_difficulty)
+                new_ex['substitute'] = f"Đổi thay cho {old.get('name') or old.get('id')}"
+                new_list.append(new_ex)
+                diff.append({
+                    'target_day': day['day'],
+                    'exercise_index': i,
+                    'old_exercise': deepcopy(old),
+                    'new_exercise': new_ex,
+                    'status': 'replaced',
+                })
+                break
+            if mode == 'remove_exercise' and removed_any:
+                day['exercises'] = new_list
+                if not new_list:
+                    day['is_rest'] = True
+                    day['focus'] = 'Nghỉ ngơi phục hồi'
+                break
+            if mode == 'swap_exercise' and diff:
+                day['exercises'] = new_list
+                break
+        return plan, diff
+
+    if mode == 'skip_muscle_week':
+        if not pain_muscles:
+            return plan, diff
+        for day in _editable_days():
+            day_ids = [
+                (resolve_exercise(ex.get('id') or ex.get('name', ''), catalog) or {}).get('id') or ex.get('id')
+                for ex in day['exercises']
+            ]
+            kept = []
+            for i, old in enumerate(day['exercises']):
+                cat = resolve_exercise(old.get('id') or old.get('name', ''), catalog)
+                if not cat:
+                    kept.append(old)
+                    continue
+                hit_muscles = set(cat.get('primary_muscles', []))
+                if not hit_muscles & pain_muscles:
+                    kept.append(old)
+                    continue
+                exclude_ids = {eid for idx, eid in enumerate(day_ids) if idx != i and eid}
+                candidate, _tier = _select_safe_replacement(
+                    cat, catalog, limits_set, equip_set,
+                    exclude_ids=exclude_ids, pain_muscles=pain_muscles, max_difficulty=max_difficulty,
+                )
+                if candidate:
+                    new_ex = _prescription(old, candidate, max_difficulty=max_difficulty)
+                    new_ex['substitute'] = f"Đổi sang bài tránh nhóm cơ theo yêu cầu ({old.get('name') or old.get('id')})"
+                    kept.append(new_ex)
+                    day_ids[i] = candidate['id']
+                    diff.append({
+                        'target_day': day['day'],
+                        'exercise_index': i,
+                        'old_exercise': deepcopy(old),
+                        'new_exercise': new_ex,
+                        'status': 'replaced',
+                    })
+                else:
+                    diff.append({
+                        'target_day': day['day'],
+                        'exercise_index': i,
+                        'old_exercise': deepcopy(old),
+                        'new_exercise': None,
+                        'status': 'removed',
+                    })
+            day['exercises'] = kept
+            if not kept:
+                day['is_rest'] = True
+                day['focus'] = 'Nghỉ ngơi phục hồi'
+        return plan, diff
+
+    raise ActionError('Thao tác chỉnh bài tập chưa được hỗ trợ.')

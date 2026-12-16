@@ -850,4 +850,16 @@ def finish_session(payload: SessionFinishRequest, request: Request = None):
             "message": "Đã lưu buổi tập bỏ dở." if payload.outcome == "abandoned" else f"Đã ghi nhận {reps} reps!",
         }
         _persist_session_snapshot(session)
+        if payload.outcome == "abandoned" and resolved_email:
+            day_name = session.get("day") or payload.day
+            if day_name:
+                from backend import weekly_action_storage as action_storage
+                from backend.routers import planner
+
+                with action_storage.PLAN_LOCK:
+                    schedule = planner.get_user_schedule(resolved_email)
+                    day_entry = next((d for d in schedule if d.get("day") == day_name), None)
+                    if day_entry and not day_entry.get("is_completed") and day_entry.get("workout_status") == "in_progress":
+                        day_entry["workout_status"] = "planned"
+                        planner._sync_action_plan(resolved_email, schedule)
         return session["result"]

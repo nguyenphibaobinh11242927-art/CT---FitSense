@@ -304,6 +304,24 @@ test("normalizeActionCard reads top-level fields, array diffs, success flags, an
   assert.equal(profileCard.old, "Cân nặng: 65 kg");
   assert.equal(profileCard.new, "Cân nặng: 72 kg");
 
+  // 3e. Confirmed adjust_exercise renders an Action Card cleanly
+  const adjustCard = normalizeActionCard({
+    action: "adjust_exercise",
+    applied: true,
+    action_required: true,
+    action_result: {
+      target_day: "Thứ 6",
+      old_exercise: "Plank chạm vai",
+      new_exercise: "Đã bỏ khỏi buổi tập",
+      note: "Đã bỏ Plank chạm vai ở Thứ 6 theo yêu cầu.",
+    },
+  });
+  assert.equal(adjustCard.title, "Đã điều chỉnh bài tập");
+  assert.equal(adjustCard.badge, "✨ Điều chỉnh bài tập");
+  assert.equal(adjustCard.old, "Plank chạm vai");
+  assert.equal(adjustCard.new, "Đã bỏ khỏi buổi tập");
+  assert.equal(adjustCard.day, "Thứ 6");
+
   // 4. Unknown joint WITH explicit exercises renders them cleanly
   const ankleExplicit = normalizeActionCard({
     action: "swap_exercise_for_injury",

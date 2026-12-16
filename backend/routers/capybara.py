@@ -4,7 +4,7 @@ import logging
 import random
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from secrets import token_urlsafe
 from time import monotonic
 from typing import Annotated, Any, Literal
@@ -17,11 +17,13 @@ from backend.routers import planner, progress
 from backend.routers.auth import load_users, resolve_authenticated_session, sync_user_display_name
 from src.capybara_actions import (
     ActionError,
+    adjust_schedule_exercises,
     apply_instant_deload,
     move_workout_day,
     restore_exercises_for_recovered_injury,
     swap_exercise_for_injury,
 )
+from src.muscle_recovery import compute_muscle_recovery
 from src.adaptive_weekly_plan import generate_next_week_schedule
 from src.capybara_agent import (
     Action,
@@ -34,7 +36,7 @@ from src.capybara_agent import (
     respond_to_message,
 )
 from src.capybara_coaching import review_workout_exercises, schedule_rest_days, weekly_review, workout_brief
-from src.exercise_library import FALLBACK_PAIN_MUSCLES, INJURIES, PAIN_REGION_LABELS, resolve_exercise
+from src.exercise_library import FALLBACK_PAIN_MUSCLES, INJURIES, MUSCLES, PAIN_REGION_LABELS, resolve_exercise
 from src.local_ai import LocalAIServiceError
 from src.capybara_history import (
     append_chat_exchange,
@@ -276,7 +278,13 @@ def _describe_change(change):
     new = change.get("new_exercise")
     original = old.get("name") or old.get("id") or "Bài tập"
     if not new:
-        label = "Bỏ khỏi buổi hôm nay" if change.get("status") == "skip_today" else "Tạm ngừng"
+        status = change.get("status")
+        if status == "skip_today":
+            label = "Bỏ khỏi buổi hôm nay"
+        elif status == "removed":
+            label = "Bỏ khỏi buổi tập"
+        else:
+            label = "Tạm ngừng"
         return f"{name}: {original} → {label}"
     replacement = new.get("name") or new.get("id") or original
     status = change.get("status")
@@ -427,10 +435,22 @@ def _preview_chat_action(email, token, reply, today, raw_message: str = ""):
                 len(params.train_days) if params.train_days
                 else (7 - params.rest_days if params.rest_days is not None else len(actual_train_days))
             )
-            if has_real_profile and 2 <= desired_workout_count <= 6 and desired_workout_count != raw_profile.get("days_per_week"):
+            will_sync_profile = (
+                has_real_profile
+                and 2 <= desired_workout_count <= 6
+                and desired_workout_count != raw_profile.get("days_per_week")
+            )
+            if will_sync_profile:
                 profile_original = deepcopy(raw_profile)
                 profile_updated = {**deepcopy(raw_profile), "days_per_week": desired_workout_count}
                 profile_change_label = f"Cập nhật mục tiêu {desired_workout_count} ngày tập/tuần trong Hồ sơ"
+                if params.train_days and locked_past:
+                    summary = (
+                        f"{week_label} ({monday:%d/%m}) giữ nguyên ngày đã qua ({', '.join(locked_past)}), "
+                        f"các ngày còn lại tập {', '.join(params.train_days)} "
+                        f"(tuần này tổng {len(actual_train_days)} buổi tập, {actual_rest_count} ngày nghỉ; "
+                        f"Hồ sơ đồng bộ mục tiêu {desired_workout_count} buổi/tuần). Bạn xem các buổi thay đổi bên dưới nhé."
+                    )
         elif reply.action == "swap_exercise_for_injury":
             raw_profile = load_profile(email)
             equipment, limits = _safe_filters_for_capybara(raw_profile)
@@ -513,6 +533,42 @@ def _preview_chat_action(email, token, reply, today, raw_message: str = ""):
             updated, changes = move_workout_day(schedule, params.from_day, params.to_day)
         elif reply.action == "apply_instant_deload":
             updated, changes = apply_instant_deload(schedule, today.weekday(), params.percentage)
+        elif reply.action == "adjust_exercise":
+            edit_params = params.exercise_edit
+            if edit_params is None:
+                return {"applied": False, "action": None, "reply": "Capy chưa rõ bài tập hoặc mức chỉnh bạn muốn. Bạn nói cụ thể hơn giúp Capy nhé. 🦫✨"}
+            raw_profile = load_profile(email)
+            equipment, limits = _safe_filters_for_capybara(raw_profile)
+            max_diff = raw_profile.get("fitness_level") if isinstance(raw_profile, dict) else None
+            muscle_map = {
+                "legs": {"quads", "hamstrings", "calves", "glutes", "hip_flexors"},
+                "chest": {"chest"},
+                "back": {"back"},
+                "shoulders": {"shoulders"},
+                "arms": {"biceps", "triceps"},
+                "core": {"core"},
+            }
+            updated, changes = adjust_schedule_exercises(
+                schedule,
+                edit_params.mode,
+                planner.get_catalog(),
+                today.weekday(),
+                equipment,
+                limits,
+                target_day=edit_params.target_day,
+                exercise_id=edit_params.exercise_id,
+                muscle_groups=muscle_map.get(edit_params.muscle_group or ""),
+                target_reps=edit_params.target_reps,
+                overload_pct=edit_params.overload_pct,
+                max_difficulty=max_diff,
+            )
+            if not changes:
+                return {
+                    "applied": False,
+                    "action": None,
+                    "reply": "Từ hôm nay đến cuối tuần chưa tìm thấy bài tập phù hợp để chỉnh theo yêu cầu này. Bạn có thể kiểm tra lại ở mục Kế hoạch nhé. 🦫✨",
+                }
+            summary = "Capy đã chuẩn bị bản xem trước chỉnh bài tập theo yêu cầu. Bạn kiểm tra rồi bấm Áp dụng nhé."
         elif reply.action == "update_profile":
             raw_profile = load_profile(email)
             if not isinstance(raw_profile, dict) or not any(
@@ -697,8 +753,15 @@ def _build_chat_user_context(
         level = profile.get("fitness_level") or "Chưa đặt"
         limits = ", ".join(profile.get("restrictions") or []) or "Không"
         equip = ", ".join(profile.get("equipment") or []) or "Chỉ Bodyweight"
+        bmi_label = "Chưa tính"
+        try:
+            if float(weight or 0) > 0 and float(height or 0) > 0:
+                bmi_val = float(weight) / ((float(height) / 100.0) ** 2)
+                bmi_label = f"{bmi_val:.1f}"
+        except (TypeError, ValueError, ZeroDivisionError):
+            bmi_label = "Chưa tính"
         parts.append(
-            f"Hồ sơ: Tên={name}; Cân nặng={weight}kg; Chiều cao={height}cm; Tuổi={age}; "
+            f"Hồ sơ: Tên={name}; Cân nặng={weight}kg; Chiều cao={height}cm; BMI={bmi_label}; Tuổi={age}; "
             f"Mục tiêu={goal}; Trình độ={level}; {days_pw} buổi/tuần ({dur} phút/buổi); "
             f"Hạn chế={limits}; Dụng cụ={equip}."
         )
@@ -708,12 +771,47 @@ def _build_chat_user_context(
         for index, day in enumerate(schedule):
             label = f"{day['day']} (hôm nay)" if index == today.weekday() else day["day"]
             status = " (đã hoàn thành)" if day.get("is_completed") or day.get("workout_status") == "completed" else ""
-            exercises = ", ".join(ex.get("name") or ex.get("id") or "Bài tập" for ex in day.get("exercises", []))
+            ex_parts = []
+            for ex in day.get("exercises", []):
+                ex_name = ex.get("name") or ex.get("id") or "Bài tập"
+                sets_v = ex.get("sets")
+                reps_v = ex.get("reps")
+                vol = f" ({sets_v}x{reps_v})" if sets_v and reps_v else ""
+                paused_tag = " [tạm ngừng]" if ex.get("paused") else ""
+                ex_parts.append(f"{ex_name}{vol}{paused_tag}")
+            exercises = ", ".join(ex_parts)
             agenda = "Nghỉ" if day.get("is_rest") else (exercises or "Chưa có bài")
             week.append(f"{label}{status}: {agenda}")
         parts.append("Lịch tuần này: " + " | ".join(week))
     except Exception:
         pass
+    try:
+        workouts, evaluations = progress.read_progress_snapshot(email)
+        streak_info = compute_streak(workouts or [], reference_date=today)
+        recent_w = [
+            f"{w.get('actual_date') or str(w.get('completed_at') or '')[:10]} ({w.get('day') or ''}): "
+            f"{w.get('exercise_name') or w.get('exercise_id') or 'Buổi tập'} ({w.get('reps', 0)} reps, {w.get('status', 'completed')})"
+            for w in (workouts or [])[-5:]
+            if isinstance(w, dict)
+        ]
+        recovery_rows = compute_muscle_recovery(
+            workouts or [],
+            evaluations or [],
+            catalog=planner.get_catalog(),
+            now=datetime.combine(today, datetime.now().time()),
+        )
+        fatigued = [
+            f"{row.get('short_name') or row.get('muscle_key')} ({str(row.get('countdown_text') or '').lower()})"
+            for row in (recovery_rows or [])
+            if isinstance(row, dict) and (row.get("remaining_seconds") or 0) > 0
+        ]
+        parts.append(
+            f"Tiến độ & Phục hồi: Chuỗi {streak_info.get('current_streak_days', 0)} ngày; "
+            f"Lịch sử gần nhất: {('; '.join(recent_w) if recent_w else 'Chưa có buổi tập nào được ghi nhận')}; "
+            f"Cơ đang hồi phục: {(', '.join(fatigued) if fatigued else 'Các nhóm cơ đều sẵn sàng')}."
+        )
+    except Exception:
+        logger.debug("Could not append progress/recovery context", exc_info=True)
     if include_recent_summary:
         try:
             recent = load_chat_history(email)[-6:]
@@ -942,10 +1040,25 @@ def confirm_chat_plan(
         }
     elif visible:
         details = {"target_day": draft.params.to_day or visible["target_day"]}
+        old_ex_obj = visible.get("old_exercise") if isinstance(visible.get("old_exercise"), dict) else {}
+        new_ex_obj = visible.get("new_exercise") if isinstance(visible.get("new_exercise"), dict) else {}
+        old_name = old_ex_obj.get("name") or old_ex_obj.get("id") or "Bài tập"
         if visible.get("status") in {"replaced", "restored"}:
             details.update(
-                old_exercise=visible["old_exercise"].get("name") or visible["old_exercise"].get("id") or "Bài tập",
-                new_exercise=visible["new_exercise"].get("name") or visible["new_exercise"].get("id") or "Bài tập",
+                old_exercise=old_name,
+                new_exercise=new_ex_obj.get("name") or new_ex_obj.get("id") or "Bài tập",
+            )
+        elif visible.get("status") == "removed":
+            details.update(
+                old_exercise=old_name,
+                new_exercise="Đã bỏ khỏi buổi tập",
+                note=f"Đã bỏ {old_name} ở {visible['target_day']} theo yêu cầu.",
+            )
+        elif visible.get("status") == "adjusted":
+            details.update(
+                old_exercise=f"{old_name} ({old_ex_obj.get('reps')} reps)",
+                new_exercise=f"{old_name} ({new_ex_obj.get('reps')} reps)",
+                note=f"Đã điều chỉnh số rep của {old_name} trên {visible['target_day']}.",
             )
         if draft.profile_change_label:
             details["note"] = draft.profile_change_label

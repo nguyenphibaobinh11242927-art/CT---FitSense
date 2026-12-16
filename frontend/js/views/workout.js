@@ -4866,10 +4866,27 @@ export const WorkoutView = {
       const res = await API.capybara.chat(contextMsg);
       const raw = String(res?.reply || res?.message || "").trim();
       const concise = trimCoachReply(raw, 220);
-      const reply = concise || "Mình đã ghi nhận câu hỏi, hãy giữ đúng tư thế và nhịp thở đều nhé!";
+      const hasPreview = Boolean(res?.preview?.id && Array.isArray(res.preview.changes));
+      const chatUi = typeof globalThis !== "undefined" ? globalThis.CapybaraChat : null;
+      if (hasPreview && chatUi && Array.isArray(chatUi.messages)) {
+        chatUi.pendingPlan = res.preview;
+        chatUi.messages.push(
+          { role: "user", content: text, time: chatUi.getCurrentTime?.() || "" },
+          { role: "assistant", content: raw, time: chatUi.getCurrentTime?.() || "" },
+        );
+        chatUi.saveMessages?.(false);
+        chatUi.renderMessages?.();
+      }
+      const reply = hasPreview
+        ? `${concise || "Capy đã tạo đề xuất đổi lịch."} Mở trợ lý Capybara để bấm Áp dụng nhé!`
+        : (concise || "Mình đã ghi nhận câu hỏi, hãy giữ đúng tư thế và nhịp thở đều nhé!");
       this.voiceCommandFeedback = reply;
       this.updateVoiceCommandUI();
-      Toast.info(`🤖 ${reply}`);
+      if (hasPreview) {
+        Toast.warning(`🦫 ${reply}`);
+      } else {
+        Toast.info(`🤖 ${reply}`);
+      }
       this.speak(reply, { allowWithVoiceCommands: true, force: true });
       return reply;
     } catch {

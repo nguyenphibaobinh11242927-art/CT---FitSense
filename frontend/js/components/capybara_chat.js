@@ -1043,9 +1043,13 @@ export const CapybaraChat = {
       this.updateHeaderAvatar(mood);
       this.scrollToBottom();
     } catch (err) {
-      if (err?.name === "AbortError") return;
-      console.error("Capybara chat error:", err);
       this.removeTypingIndicator();
+      delete userMsg.pending;
+      if (err?.name === "AbortError") {
+        this.renderMessages();
+        return;
+      }
+      console.error("Capybara chat error:", err);
       if (this._syncVersion !== versionSnapshot
         || (userKeySnapshot && !this._isSessionStillBound(userKeySnapshot, tokenSnapshot, versionSnapshot))) {
         return;
@@ -1101,3 +1105,7 @@ export const CapybaraChat = {
       .replace(/'/g, "&#039;");
   },
 };
+
+if (typeof window !== "undefined") {
+  window.CapybaraChat = CapybaraChat;
+}

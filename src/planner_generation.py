@@ -783,15 +783,60 @@ def adjust_schedule_workout_days(
     return updated, changes
 
 
+def _allowed_difficulty_set(experience_level: str) -> set[str]:
+    low = str(experience_level or "").strip().lower()
+    if low.startswith("beginner"):
+        return {"Beginner"}
+    if low.startswith("intermediate"):
+        return {"Beginner", "Intermediate"}
+    return {"Beginner", "Intermediate", "Advanced"}
+
+
+def _derive_day_focus_and_reason(
+    exercises: list[dict],
+    by_id: dict[str, dict],
+    goal_key: str,
+    profile_goal_label: str,
+) -> tuple[str, str]:
+    if not exercises:
+        return "Nghỉ ngơi phục hồi", "Ngày nghỉ phục hồi giúp cơ bắp tái tạo năng lượng và giảm quá tải."
+    primary_muscles: list[str] = []
+    for ex in exercises:
+        cat = by_id.get(str(ex.get("id") or ""))
+        for m in (cat.get("primary_muscles") or []) if cat else []:
+            if m not in primary_muscles:
+                primary_muscles.append(m)
+    upper = {"chest", "back", "shoulders", "biceps", "triceps"}
+    lower = {"quads", "glutes", "hamstrings", "calves", "hip_flexors"}
+    pset = set(primary_muscles)
+    muscle_names = [MUSCLES[m] for m in primary_muscles[:3] if m in MUSCLES]
+    if pset and pset <= lower:
+        focus = f"Thân dưới: {' & '.join(muscle_names[:2]) or 'Chân & Mông'}"
+    elif pset and pset <= upper:
+        focus = f"Thân trên: {' & '.join(muscle_names[:2]) or 'Ngực, Lưng & Vai'}"
+    elif pset == {"core"}:
+        focus = "Core & Ổn định cốt lõi"
+    elif muscle_names:
+        focus = f"Toàn thân: {', '.join(muscle_names[:2])}"
+    else:
+        focus = GOALS.get(goal_key, "Calisthenics")
+    target_label = profile_goal_label or GOALS.get(goal_key, "Sức bền")
+    muscle_summary = ", ".join(muscle_names) if muscle_names else "toàn thân"
+    reason = f"Phát triển {muscle_summary} theo mục tiêu {target_label}, phù hợp thể trạng và dụng cụ trong hồ sơ."
+    return focus, reason
+
+
 def generate_ai_schedule(
     profile: dict, goal: str, library: list[dict], complete: Callable[[str], str],
 ) -> list[dict]:
     equipment, injuries = planner_profile_filters(profile)
     days_per_week = extract_days_per_week(profile)
+    exp_level = profile.get("fitness_level", "").partition(" ")[0].lower()
+    allowed_diffs = _allowed_difficulty_set(exp_level)
     by_id = {item["id"]: item for item in library}
     plan = generate_workout_plan(
         goal=goal,
-        experience_level=profile.get("fitness_level", "").partition(" ")[0].lower(),
+        experience_level=exp_level,
         injury_regions=injuries,
         available_equipment=equipment,
         catalog={
@@ -802,19 +847,48 @@ def generate_ai_schedule(
         days_per_week=days_per_week,
     )
 
+    profile_goal_label = str(profile.get("goal") or GOALS.get(goal) or "").strip()
+    level_safe_catalog = [
+        item for item in library
+        if item.get("difficulty") in allowed_diffs
+        and injuries.isdisjoint(item.get("avoid_if") or [])
+        and set(item.get("equipment") or []).issubset(equipment)
+    ]
+
     schedule = []
     for day in plan["days"]:
         exercises = []
+        used_day_ids: set[str] = set()
         for prescription in day["exercises"]:
-            exercise = _schedule_exercise(prescription, by_id)
-            alternative = prescription["alternative"]
+            chosen_presc = dict(prescription)
+            orig_item = by_id.get(chosen_presc["exercise_id"])
+            if (
+                orig_item
+                and orig_item.get("difficulty") not in allowed_diffs
+                and level_safe_catalog
+            ):
+                reps = compatible_replacements(
+                    orig_item,
+                    level_safe_catalog,
+                    available_equipment=equipment,
+                    limitations=injuries,
+                    exclude_ids=used_day_ids,
+                )
+                pool = reps or [c for c in level_safe_catalog if c["id"] not in used_day_ids] or level_safe_catalog
+                chosen_presc["exercise_id"] = pool[0]["id"]
+                if chosen_presc.get("alternative") and chosen_presc["alternative"]["exercise_id"] == chosen_presc["exercise_id"]:
+                    chosen_presc["alternative"] = None
+            used_day_ids.add(chosen_presc["exercise_id"])
+            exercise = _schedule_exercise(chosen_presc, by_id)
+            alternative = chosen_presc["alternative"]
             exercise["ai_alternative"] = _schedule_exercise(alternative, by_id) if alternative else None
             exercises.append(exercise)
+        focus, ai_reason = _derive_day_focus_and_reason(exercises, by_id, goal, profile_goal_label)
         schedule.append({
             "day": DEFAULT_DAYS[day["day"] - 1],
-            "focus": GOALS[goal] if exercises else "Nghỉ ngơi phục hồi",
+            "focus": focus,
             "is_rest": not exercises,
-            "ai_reason": "Giáo án AI dựa trên mục tiêu và các giới hạn tập luyện trong hồ sơ.",
+            "ai_reason": ai_reason,
             "exercises": exercises,
         })
 

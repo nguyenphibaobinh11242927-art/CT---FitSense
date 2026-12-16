@@ -1,6 +1,7 @@
 """Server-side JSON chat client supporting Google AI Studio (Gemini) and local Ollama."""
 
 import os
+import time
 
 import requests
 
@@ -107,18 +108,29 @@ def complete_with_gemini(
     if system_prompt is not None:
         body["systemInstruction"] = {"parts": [{"text": system_prompt}]}
 
-    try:
-        response = requests.post(
-            f"{base_url}/models/{model}:generateContent",
-            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-            json=body,
-            timeout=timeout,
-            allow_redirects=False,
-        )
-    except requests.Timeout as exc:
-        raise LocalAIServiceError("Google AI Studio phản hồi quá chậm. Bạn thử gửi lại nhé.") from exc
-    except requests.RequestException as exc:
-        raise LocalAIServiceError("Chưa kết nối được Google AI Studio từ máy chủ FitSense.") from exc
+    retry_delays = (1.0, 2.5)
+    response = None
+    for attempt in range(len(retry_delays) + 1):
+        try:
+            response = requests.post(
+                f"{base_url}/models/{model}:generateContent",
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json=body,
+                timeout=timeout,
+                allow_redirects=False,
+            )
+        except requests.Timeout as exc:
+            if attempt < len(retry_delays):
+                time.sleep(retry_delays[attempt])
+                continue
+            raise LocalAIServiceError("Google AI Studio phản hồi quá chậm. Bạn thử gửi lại nhé.") from exc
+        except requests.RequestException as exc:
+            raise LocalAIServiceError("Chưa kết nối được Google AI Studio từ máy chủ FitSense.") from exc
+
+        if response.status_code in {429, 503} and attempt < len(retry_delays):
+            time.sleep(retry_delays[attempt])
+            continue
+        break
 
     if response.status_code in {401, 403}:
         raise LocalAIServiceError("API key Google AI Studio không hợp lệ hoặc không có quyền truy cập.")

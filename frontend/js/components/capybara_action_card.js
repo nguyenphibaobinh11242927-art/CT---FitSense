@@ -353,6 +353,25 @@ export function normalizeActionCard(source) {
     };
   }
 
+  if (action === "adjust_exercise") {
+    const oldEx = firstText([result.old_exercise, source.old_exercise], "Bài tập trước đó");
+    const newEx = firstText([result.new_exercise, source.new_exercise], "Đã điều chỉnh theo yêu cầu");
+    const day = firstText([result.target_day, result.day, source.target_day, source.day], "Lịch tuần hiện tại");
+    const note = firstText(
+      [result.note, result.reason, source.note, source.reason],
+      "Đã cập nhật bài tập trong kế hoạch theo yêu cầu"
+    );
+    return {
+      actionType: action,
+      title: isApplied ? "Đã điều chỉnh bài tập" : "Đề xuất điều chỉnh bài tập",
+      badge: "✨ Điều chỉnh bài tập",
+      old: oldEx,
+      new: newEx,
+      day,
+      note,
+    };
+  }
+
   return null;
 }
 
