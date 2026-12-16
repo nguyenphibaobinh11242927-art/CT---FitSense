@@ -126,6 +126,10 @@ export function normalizeActionCard(source) {
       new: newVal,
       day: cleanText(source.day, "Lịch tuần hiện tại"),
       note: cleanText(source.note, ""),
+      navigateTarget: cleanText(
+        source.navigateTarget,
+        cleanText(source.actionType) === "update_profile" ? "profile" : "planner"
+      ),
     };
   }
 
@@ -329,14 +333,35 @@ export function normalizeActionCard(source) {
     };
   }
 
+  if (action === "update_profile") {
+    const oldLabel = firstText([result.old_label, source.old_label], "Hồ sơ trước đó");
+    const newLabel = firstText([result.new_label, source.new_label], "Đã cập nhật Hồ sơ");
+    const day = firstText([result.target_day, result.day, source.target_day, source.day], "Hồ sơ thể chất");
+    const note = firstText(
+      [result.note, result.reason, source.note, source.reason],
+      "Đã lưu thay đổi vào Hồ sơ thể chất sau khi bạn xác nhận"
+    );
+    return {
+      actionType: action,
+      title: isApplied ? "Đã cập nhật Hồ sơ thể chất" : "Đề xuất cập nhật Hồ sơ",
+      badge: "👤 Đồng bộ Hồ sơ",
+      old: oldLabel,
+      new: newLabel,
+      day,
+      note,
+      navigateTarget: firstText([result.navigate_target, source.navigate_target], "profile"),
+    };
+  }
+
   return null;
 }
 
 /**
- * Trigger instant SPA navigation to the Planner view without reloading the page.
- * Prefers App.navigate("planner"), with safe fallbacks.
+ * Trigger instant SPA navigation to a target view without reloading the page.
+ * Prefers App.navigate(viewName), with safe fallbacks.
  */
-export function navigateToPlanner(options = {}) {
+export function navigateToView(viewName, options = {}) {
+  const target = cleanText(viewName, "planner");
   if (typeof options.onBeforeNavigate === "function") {
     options.onBeforeNavigate();
   }
@@ -345,21 +370,29 @@ export function navigateToPlanner(options = {}) {
   if (!root) return null;
 
   if (typeof root.App?.navigate === "function") {
-    root.App.navigate("planner");
+    root.App.navigate(target);
     return "App.navigate";
   }
 
   if (typeof root.navigateTo === "function") {
-    root.navigateTo("planner", true);
+    root.navigateTo(target, true);
     return "navigateTo";
   }
 
   if (root.location) {
-    root.location.hash = "#planner";
+    root.location.hash = `#${target}`;
     return "hash";
   }
 
   return null;
+}
+
+/**
+ * Trigger instant SPA navigation to the Planner view without reloading the page.
+ * Prefers App.navigate("planner"), with safe fallbacks.
+ */
+export function navigateToPlanner(options = {}) {
+  return navigateToView("planner", options);
 }
 
 /**
@@ -403,9 +436,11 @@ export function createActionCardElement(cardInput, options = {}) {
   const swapRow = doc.createElement("div");
   swapRow.className = "action-swap-row";
 
+  const isProfileTarget = card.navigateTarget === "profile" || card.actionType === "update_profile";
+
   const oldEl = doc.createElement("del");
   oldEl.className = "action-old";
-  oldEl.setAttribute("aria-label", `Bài cũ: ${card.old}`);
+  oldEl.setAttribute("aria-label", `${isProfileTarget ? "Giá trị cũ" : "Bài cũ"}: ${card.old}`);
   oldEl.textContent = card.old;
 
   const arrowEl = doc.createElement("span");
@@ -415,7 +450,7 @@ export function createActionCardElement(cardInput, options = {}) {
 
   const newEl = doc.createElement("ins");
   newEl.className = "action-new";
-  newEl.setAttribute("aria-label", `Bài mới: ${card.new}`);
+  newEl.setAttribute("aria-label", `${isProfileTarget ? "Giá trị mới" : "Bài mới"}: ${card.new}`);
   newEl.textContent = card.new;
 
   swapRow.appendChild(oldEl);
@@ -435,11 +470,15 @@ export function createActionCardElement(cardInput, options = {}) {
   const navBtn = doc.createElement("button");
   navBtn.type = "button";
   navBtn.className = "action-card-btn";
-  navBtn.textContent = "Xem Lịch tuần 📅";
+  navBtn.textContent = isProfileTarget ? "Xem Hồ sơ 👤" : "Xem Lịch tuần 📅";
   navBtn.addEventListener("click", (e) => {
     if (e && typeof e.preventDefault === "function") e.preventDefault();
     if (e && typeof e.stopPropagation === "function") e.stopPropagation();
-    navigateToPlanner(options);
+    if (isProfileTarget) {
+      navigateToView("profile", options);
+    } else {
+      navigateToPlanner(options);
+    }
   });
   container.appendChild(navBtn);
 

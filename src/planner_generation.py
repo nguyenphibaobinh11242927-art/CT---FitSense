@@ -3,10 +3,11 @@
 import re
 from collections.abc import Callable
 from copy import deepcopy
+import math
 from typing import Any, Literal
 
 from src.exercise_library import EQUIPMENT, INJURIES, MUSCLES, compatible_replacements, normalize, resolve_exercise
-from src.profile import NO_RESTRICTIONS
+from src.profile import NO_EQUIPMENT, NO_RESTRICTIONS, validate_profile
 from src.workout_planner import GOALS, Exercise, WorkoutPlanError, generate_workout_plan
 
 
@@ -43,6 +44,22 @@ _PROFILE_EQUIPMENT = {
     "Thảm yoga/thể dục": "mat",
     "Dây kháng lực (Resistance Band)": "band",
     "Ghế tựa / Điểm tựa cao": "chair",
+}
+PROFILE_LEVEL_LABELS: dict[str, str] = {
+    "Beginner": "Beginner (Người mới bắt đầu)",
+    "Intermediate": "Intermediate (Đã có nền tảng)",
+    "Advanced": "Advanced (Thuần thục)",
+}
+PROFILE_GOAL_LABELS: dict[str, str] = {
+    "muscle": "Tăng cơ & Sức mạnh",
+    "fat_loss": "Đốt mỡ & Săn chắc toàn thân",
+    "endurance": "Sức bền & Tim mạch",
+    "flexibility": "Dẻo dai & Sức mạnh cốt lõi",
+}
+PROFILE_EQUIPMENT_LABELS: dict[str, str] = {
+    "mat": "Thảm yoga/thể dục",
+    "chair": "Ghế tựa / Điểm tựa cao",
+    "band": "Dây kháng lực (Resistance Band)",
 }
 
 # Preferred workout-day indices (0 = Thứ 2 .. 6 = Chủ Nhật) for balanced recovery spacing
@@ -158,6 +175,243 @@ def restriction_label_to_injury(raw: Any) -> str | None:
     return None
 
 
+def _equipment_code_from_label(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    if raw in _PROFILE_EQUIPMENT:
+        return _PROFILE_EQUIPMENT[raw]
+    label = raw.casefold()
+    if "thảm" in label or "mat" in label:
+        return "mat"
+    if "ghế" in label or "điểm tựa" in label or "chair" in label:
+        return "chair"
+    if "dây kháng lực" in label or "resistance band" in label or label.strip() == "band":
+        return "band"
+    return None
+
+
+def _canonical_level_label(raw: Any) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    first = raw.strip().split()[0].casefold()
+    for key, canonical in PROFILE_LEVEL_LABELS.items():
+        if first == key.casefold():
+            return canonical
+    folded = normalize(raw)
+    if "co ban" in folded or "moi bat dau" in folded or "beginner" in folded:
+        return PROFILE_LEVEL_LABELS["Beginner"]
+    if "trung cap" in folded or "intermediate" in folded or "co nen tang" in folded:
+        return PROFILE_LEVEL_LABELS["Intermediate"]
+    if "nang cao" in folded or "thuan thuc" in folded or "advanced" in folded:
+        return PROFILE_LEVEL_LABELS["Advanced"]
+    return None
+
+
+def _canonical_goal_label(raw: Any) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    cleaned = raw.strip()
+    if cleaned in PROFILE_GOAL_LABELS:
+        return PROFILE_GOAL_LABELS[cleaned]
+    for canonical in PROFILE_GOAL_LABELS.values():
+        if cleaned.casefold() == canonical.casefold():
+            return canonical
+    folded = normalize(cleaned)
+    if "tang co" in folded or "suc manh" in folded or "muscle" in folded:
+        return PROFILE_GOAL_LABELS["muscle"]
+    if "dot mo" in folded or "giam mo" in folded or "san chac" in folded or "fat" in folded:
+        return PROFILE_GOAL_LABELS["fat_loss"]
+    if "suc ben" in folded or "tim mach" in folded or "endurance" in folded or "cardio" in folded:
+        return PROFILE_GOAL_LABELS["endurance"]
+    if "deo dai" in folded or "cot loi" in folded or "flex" in folded or "core" in folded:
+        return PROFILE_GOAL_LABELS["flexibility"]
+    return None
+
+
+def _canonical_gender_label(raw: Any) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    folded = normalize(raw)
+    if folded in {"nam", "male", "trai"}:
+        return "Nam"
+    if folded in {"nu", "female", "gai"}:
+        return "Nữ"
+    if folded in {"khac", "other"}:
+        return "Khác"
+    return None
+
+
+def _fmt_metric(value: float | int) -> str:
+    rounded = round(float(value), 1)
+    return str(int(rounded)) if rounded.is_integer() else f"{rounded:.1f}"
+
+
+def apply_profile_patch(
+    raw_profile: dict[str, Any] | None,
+    patch: dict[str, Any],
+) -> tuple[dict[str, Any], list[str], list[str]]:
+    """Validate and apply partial profile updates without mutating input or email."""
+    baseline = deepcopy(raw_profile) if isinstance(raw_profile, dict) else {}
+    if not isinstance(patch, dict) or not patch:
+        return baseline, [], []
+
+    updated = deepcopy(baseline)
+    change_lines: list[str] = []
+    errors: list[str] = []
+
+    if patch.get("name") is not None:
+        raw_name = patch["name"]
+        name = raw_name.strip() if isinstance(raw_name, str) else ""
+        if not name or len(name) > 80:
+            errors.append("Họ tên hiển thị phải từ 1–80 ký tự.")
+        elif name != updated.get("name"):
+            old_name = str(updated.get("name") or "Chưa đặt")
+            updated["name"] = name
+            change_lines.append(f"Họ tên: {old_name} → {name}")
+
+    for field, low, high, label, unit in (
+        ("weight_kg", 30, 200, "Cân nặng", " kg"),
+        ("height_cm", 100, 230, "Chiều cao", " cm"),
+    ):
+        if patch.get(field) is not None:
+            val = patch[field]
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or not low <= float(val) <= high:
+                errors.append(f"{label} phải nằm trong khoảng {low}–{high}{unit}.")
+            else:
+                norm_val: int | float = round(float(val), 1)
+                if float(norm_val).is_integer():
+                    norm_val = int(norm_val)
+                old_val = updated.get(field)
+                if old_val is None or abs(float(old_val) - float(norm_val)) > 1e-6:
+                    old_text = f"{_fmt_metric(old_val)}{unit}" if isinstance(old_val, (int, float)) and not isinstance(old_val, bool) else "Chưa đặt"
+                    updated[field] = norm_val
+                    change_lines.append(f"{label}: {old_text} → {_fmt_metric(norm_val)}{unit}")
+
+    for field, low, high, label, suffix in (
+        ("age", 12, 90, "Tuổi", ""),
+        ("days_per_week", 2, 6, "Số ngày tập/tuần", " ngày"),
+        ("session_duration_minutes", 15, 90, "Thời lượng buổi tập", " phút"),
+    ):
+        if patch.get(field) is not None:
+            val = patch[field]
+            is_valid_int = (
+                not isinstance(val, bool)
+                and isinstance(val, (int, float))
+                and math.isfinite(val)
+                and float(val).is_integer()
+                and low <= int(val) <= high
+            )
+            if not is_valid_int:
+                errors.append(f"{label} phải là số nguyên trong khoảng {low}–{high}{suffix}.")
+            else:
+                int_val = int(val)
+                old_val = updated.get(field)
+                if old_val != int_val:
+                    old_text = f"{old_val}{suffix}" if isinstance(old_val, int) and not isinstance(old_val, bool) else "Chưa đặt"
+                    updated[field] = int_val
+                    change_lines.append(f"{label}: {old_text} → {int_val}{suffix}")
+
+    if patch.get("gender") is not None:
+        gender = _canonical_gender_label(patch["gender"])
+        if gender is None:
+            errors.append("Giới tính chỉ hỗ trợ Nam, Nữ hoặc Khác.")
+        elif gender != updated.get("gender"):
+            old_gender = str(updated.get("gender") or "Chưa đặt")
+            updated["gender"] = gender
+            change_lines.append(f"Giới tính: {old_gender} → {gender}")
+
+    if patch.get("fitness_level") is not None:
+        level = _canonical_level_label(patch["fitness_level"])
+        if level is None:
+            errors.append("Trình độ chỉ hỗ trợ Beginner, Intermediate hoặc Advanced.")
+        elif level != updated.get("fitness_level"):
+            old_level = str(updated.get("fitness_level") or "Chưa đặt")
+            updated["fitness_level"] = level
+            change_lines.append(f"Trình độ: {old_level} → {level}")
+
+    if patch.get("goal") is not None:
+        goal = _canonical_goal_label(patch["goal"])
+        if goal is None:
+            errors.append("Mục tiêu rèn luyện chưa khớp các lựa chọn của FitSense.")
+        elif goal != updated.get("goal"):
+            old_goal = str(updated.get("goal") or "Chưa đặt")
+            updated["goal"] = goal
+            change_lines.append(f"Mục tiêu: {old_goal} → {goal}")
+
+    if patch.get("environment") is not None:
+        raw_env = patch["environment"]
+        env = raw_env.strip() if isinstance(raw_env, str) else ""
+        if not env or len(env) > 80:
+            errors.append("Môi trường tập luyện phải từ 1–80 ký tự.")
+        elif env != updated.get("environment"):
+            old_env = str(updated.get("environment") or "Chưa đặt")
+            updated["environment"] = env
+            change_lines.append(f"Môi trường: {old_env} → {env}")
+
+    cur_eq = [str(item).strip() for item in (updated.get("equipment") or []) if isinstance(item, str) and item.strip()]
+    old_eq_codes = [c for item in cur_eq if (c := _equipment_code_from_label(item))]
+    if patch.get("equipment_bodyweight_only") is True:
+        if cur_eq != [NO_EQUIPMENT] or old_eq_codes:
+            updated["equipment"] = [NO_EQUIPMENT]
+            change_lines.append("Dụng cụ: Chuyển sang Chỉ tập Bodyweight (bỏ hết dụng cụ)")
+    elif patch.get("equipment_add") or patch.get("equipment_remove"):
+        add_codes = [c for raw in (patch.get("equipment_add") or []) if (c := _equipment_code_from_label(raw) or (raw if raw in PROFILE_EQUIPMENT_LABELS else None))]
+        rem_codes = {c for raw in (patch.get("equipment_remove") or []) if (c := _equipment_code_from_label(raw) or (raw if raw in PROFILE_EQUIPMENT_LABELS else None))}
+        unknown_eq = [
+            raw for raw in ((patch.get("equipment_add") or []) + (patch.get("equipment_remove") or []))
+            if not (_equipment_code_from_label(raw) or raw in PROFILE_EQUIPMENT_LABELS)
+        ]
+        if unknown_eq:
+            errors.append("Hệ thống chỉ hỗ trợ Thảm yoga/thể dục, Ghế tựa / Điểm tựa cao, Dây kháng lực hoặc Bodyweight.")
+        else:
+            new_codes: list[str] = [c for c in old_eq_codes if c not in rem_codes]
+            for c in add_codes:
+                if c not in new_codes:
+                    new_codes.append(c)
+            added_codes = [c for c in new_codes if c not in old_eq_codes]
+            removed_codes = [c for c in old_eq_codes if c not in new_codes]
+            if added_codes or removed_codes:
+                other_items = [item for item in cur_eq if item != NO_EQUIPMENT and _equipment_code_from_label(item) is None]
+                canonical_items = [PROFILE_EQUIPMENT_LABELS[c] for c in PROFILE_EQUIPMENT_LABELS if c in new_codes]
+                final_eq = [*canonical_items, *other_items] or [NO_EQUIPMENT]
+                updated["equipment"] = final_eq
+                if added_codes:
+                    change_lines.append(f"Dụng cụ: Thêm {', '.join(PROFILE_EQUIPMENT_LABELS[c] for c in added_codes)}")
+                if removed_codes:
+                    change_lines.append(f"Dụng cụ: Bỏ {', '.join(PROFILE_EQUIPMENT_LABELS[c] for c in removed_codes)}")
+
+    if patch.get("restrictions_clear_all") is True:
+        cur_rest = [str(r).strip() for r in (updated.get("restrictions") or []) if isinstance(r, str) and r.strip()]
+        if any(item != NO_RESTRICTIONS for item in cur_rest) or not cur_rest:
+            updated["restrictions"] = [NO_RESTRICTIONS]
+            change_lines.append("Hạn chế: Xóa hết hạn chế chấn thương (Thể trạng khỏe mạnh)")
+    elif patch.get("restrictions_add") or patch.get("restrictions_remove"):
+        for rem_inj in patch.get("restrictions_remove") or []:
+            key = restriction_label_to_injury(rem_inj)
+            if key not in INJURY_RESTRICTION_LABELS:
+                errors.append(f"Chưa hỗ trợ gỡ hạn chế '{rem_inj}' khỏi Hồ sơ.")
+                continue
+            updated, changed, label = apply_profile_injury_change(updated, key, mode="remove")
+            if changed and label:
+                change_lines.append(label)
+        for add_inj in patch.get("restrictions_add") or []:
+            key = restriction_label_to_injury(add_inj)
+            if key not in INJURY_RESTRICTION_LABELS:
+                errors.append(f"Hạn chế '{add_inj}' chưa thuộc 6 vùng lưu Hồ sơ chính thức.")
+                continue
+            updated, changed, label = apply_profile_injury_change(updated, key, mode="add")
+            if changed and label:
+                change_lines.append(label)
+
+    if errors:
+        return baseline, [], errors
+
+    validation_errors = validate_profile(updated)
+    if validation_errors:
+        return baseline, [], validation_errors
+    return updated, change_lines, []
+
+
 def apply_profile_injury_change(
     profile: dict[str, Any] | None,
     injury: str,
@@ -197,16 +451,9 @@ def extract_supported_profile_filters(profile: dict | None) -> tuple[set[str] | 
     if isinstance(raw_equip, list):
         available = set()
         for item in raw_equip:
-            if item in _PROFILE_EQUIPMENT:
-                available.add(_PROFILE_EQUIPMENT[item])
-                continue
-            label = str(item).lower()
-            if "thảm" in label:
-                available.add("mat")
-            if "ghế" in label or "điểm tựa" in label:
-                available.add("chair")
-            if "dây kháng lực" in label:
-                available.add("band")
+            code = _equipment_code_from_label(item)
+            if code is not None:
+                available.add(code)
 
     limitations: set[str] = set()
     for raw in profile.get("restrictions", []) or []:

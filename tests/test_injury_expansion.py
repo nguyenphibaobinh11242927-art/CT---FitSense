@@ -213,19 +213,45 @@ def test_bug1_equipment_chat_never_hallucinates_preview(monkeypatch):
     def lying_llm(*_a, **_kw):
         return json.dumps({
             "intent": "QA_FITNESS_APP",
-            "reply": "Capy đã ghi nhận xà đơn và ghế tập mới vào Hồ sơ. Bạn xem trước rồi chọn Áp dụng nhé. 🦫✨",
+            "reply": "Capy đã ghi nhận xà đơn mới vào Hồ sơ. Bạn xem trước rồi chọn Áp dụng nhé. 🦫✨",
         })
 
     monkeypatch.setattr(capybara_agent, "complete_with_ollama", lying_llm)
-    reply = capybara_agent.respond_to_message(
+
+    # 1. Unsupported-only equipment never creates a fake preview or hallucinates
+    unsupported_only = capybara_agent.respond_to_message(
+        "Nhà mình mới mua thêm xà đơn và tạ đơn, cập nhật vào hồ sơ giúp mình"
+    )
+    assert unsupported_only.intent == "QA_FITNESS_APP"
+    assert unsupported_only.action is None
+    assert unsupported_only.skill is None
+    assert "xà đơn" in unsupported_only.reply.lower()
+    assert "tạ đơn" in unsupported_only.reply.lower()
+    assert "chọn Áp dụng" not in unsupported_only.reply
+
+    # 2. Mixed unsupported + supported creates a real update_profile proposal for chair ONLY
+    mixed = capybara_agent.respond_to_message(
         "Nhà mình mới mua thêm xà đơn và ghế tập, cập nhật vào hồ sơ và thêm bài tập tương ứng vào lịch giúp mình"
     )
-    assert reply.intent == "QA_FITNESS_APP"
-    assert reply.action is None
-    assert reply.skill is None
-    assert "xà đơn" in reply.reply.lower()
-    assert "Ghế tựa" in reply.reply
-    assert "chọn Áp dụng" not in reply.reply
+    assert mixed.action == "update_profile"
+    assert mixed.params.profile_patch is not None
+    assert mixed.params.profile_patch.equipment_add == ["chair"]
+    assert "xà đơn" in mixed.reply.lower()
+
+    # 3. Multi-turn unsupported-only message must NOT let LLM carry over previous 'chair' equipment_add
+    monkeypatch.setattr(capybara_agent, "complete_with_ollama", lambda *_a, **_kw: json.dumps({
+        "intent": "RESCHEDULE_DELOAD",
+        "skill": "update_profile",
+        "params": {"profile_patch": {"equipment_add": ["chair"]}},
+        "reply": "Capy sẽ xem trước cập nhật ghế tựa.",
+    }))
+    carry_over = capybara_agent.respond_to_message(
+        "Nhà mình mới mua xà đơn và tạ đơn, cập nhật hồ sơ giúp mình"
+    )
+    assert carry_over.intent == "QA_FITNESS_APP"
+    assert carry_over.action is None
+    assert "xà đơn" in carry_over.reply.lower()
+    assert "tạ đơn" in carry_over.reply.lower()
 
 
 def test_bug5_declined_deload_with_technique_question_keeps_answer(monkeypatch):
@@ -439,3 +465,165 @@ def test_bug6_ankle_pain_beginner_reps_scaling_and_library_badges(monkeypatch, t
     res = client.get("/api/exercises", headers={"X-FitSense-Session": "tok-ankle"}).json()
     warned = [ex["id"] for ex in res["exercises"] if ex["has_personal_warning"]]
     assert len(warned) == 7
+
+
+def _setup_capy_profile_env(monkeypatch, tmp_path, email="capy.prof@example.test", token="tok-prof"):
+    today = date.today()
+    wednesday = today + timedelta(days=2 - today.weekday())
+
+    class TestDate(date):
+        @classmethod
+        def today(cls):
+            return wednesday
+
+    plan = deepcopy(planner.DEFAULT_WEEKLY_SCHEDULE)
+    monkeypatch.setattr(capybara, "date", TestDate)
+    monkeypatch.setattr(planner, "_today", lambda: wednesday)
+    monkeypatch.setattr(profile_mod, "PROFILE_DIR", tmp_path / "profiles")
+    monkeypatch.setattr(weekly_action_storage, "STORE", tmp_path / "plans")
+    monkeypatch.setattr(progress, "PROGRESS_STORE", tmp_path / "progress")
+    monkeypatch.setattr(capybara, "_PENDING_PLANS", {})
+    monkeypatch.setattr(capybara, "_REST_CONTEXT", {})
+    monkeypatch.setattr(capybara, "_MOVE_CONTEXT", {})
+    monkeypatch.setattr(auth, "SESSION_TOKENS", {token: {"user_email": email, "is_logged_in": True}})
+    monkeypatch.setattr(planner, "USER_SCHEDULES", {email: deepcopy(plan)})
+    monkeypatch.setattr(capybara, "append_chat_exchange", lambda *args: None)
+    profile_mod.save_profile(email, {
+        "name": "Học Viên Cũ",
+        "email": email,
+        "age": 22,
+        "gender": "Nam",
+        "height_cm": 170.0,
+        "weight_kg": 65.0,
+        "days_per_week": 4,
+        "session_duration_minutes": 45,
+        "goal": "Tăng cơ & Sức mạnh",
+        "fitness_level": "Beginner (Người mới bắt đầu)",
+        "environment": "Tại nhà (Home Workout)",
+        "restrictions": [profile_mod.NO_RESTRICTIONS],
+        "equipment": [profile_mod.NO_EQUIPMENT],
+    })
+
+    def fake_llm(prompt, **_kw):
+        msg = json.loads(prompt)["message"] if prompt.startswith("{") else prompt
+        return capybara_agent.classify_intent(msg, today=wednesday).model_dump_json(include={"intent", "reply", "skill", "params"})
+
+    monkeypatch.setattr(capybara_agent, "complete_with_ollama", fake_llm)
+    return TestClient(app), email, {"X-FitSense-Session": token}
+
+
+def test_capybara_full_profile_update_preview_gate_and_confirm(monkeypatch, tmp_path):
+    client, email, headers = _setup_capy_profile_env(monkeypatch, tmp_path)
+
+    msg = (
+        "Đổi tên thành Minh Quân, cân nặng 72.5kg, cao 1m78, tuổi 26, giới tính Nam, "
+        "trình độ Intermediate, mục tiêu Đốt mỡ, thời lượng 60 phút, "
+        "tăng số ngày tập lên 5 ngày/tuần và thêm ghế tựa với thảm yoga"
+    )
+    prev = client.post("/api/capybara/chat", headers=headers, json={"message": msg}).json()
+    assert prev["action"] == "update_profile"
+    assert prev["applied"] is False
+    assert prev["preview"]["id"]
+    assert prev["preview"]["title"] == "Xem trước cập nhật Hồ sơ & Lịch tập"
+    assert any("Họ tên:" in c and "Minh Quân" in c for c in prev["preview"]["changes"])
+
+    # Profile & schedule MUST NOT mutate on disk before clicking Áp dụng
+    before_prof = profile_mod.load_profile(email)
+    assert before_prof["name"] == "Học Viên Cũ"
+    assert before_prof["weight_kg"] == 65.0
+    assert before_prof["days_per_week"] == 4
+
+    # Typing confirmation in chat keeps preview unapplied
+    typed = client.post("/api/capybara/chat", headers=headers, json={"message": "Ok đồng ý, áp dụng đi"}).json()
+    assert typed["applied"] is False
+    assert profile_mod.load_profile(email)["name"] == "Học Viên Cũ"
+
+    # Cancelling leaves everything intact
+    rejected = client.post("/api/capybara/chat/confirm", headers=headers, json={
+        "draft_id": typed["preview"]["id"], "apply": False,
+    }).json()
+    assert rejected["applied"] is False
+    assert profile_mod.load_profile(email)["weight_kg"] == 65.0
+
+    # Re-create & click Áp dụng -> persists all fields + realigns schedule
+    prev2 = client.post("/api/capybara/chat", headers=headers, json={"message": msg}).json()
+    confirmed = client.post("/api/capybara/chat/confirm", headers=headers, json={
+        "draft_id": prev2["preview"]["id"], "apply": True,
+    }).json()
+    assert confirmed["applied"] is True
+    assert confirmed["action"] == "update_profile"
+    assert confirmed["action_required"] is True
+    assert confirmed["action_result"]["navigate_target"] == "profile"
+
+    saved = profile_mod.load_profile(email)
+    assert saved["name"] == "Minh Quân"
+    assert saved["weight_kg"] == 72.5
+    assert saved["height_cm"] == 178
+    assert saved["age"] == 26
+    assert saved["fitness_level"] == "Intermediate (Đã có nền tảng)"
+    assert saved["goal"] == "Đốt mỡ & Săn chắc toàn thân"
+    assert saved["session_duration_minutes"] == 60
+    assert saved["days_per_week"] == 5
+    assert "Ghế tựa / Điểm tựa cao" in saved["equipment"]
+    assert "Thảm yoga/thể dục" in saved["equipment"]
+    assert profile_mod.NO_EQUIPMENT not in saved["equipment"]
+    active_days = sum(not d.get("is_rest") for d in planner.get_user_schedule(email))
+    assert active_days == 5
+
+
+def test_capybara_profile_bodyweight_reset_validation_and_guards(monkeypatch, tmp_path):
+    client, email, headers = _setup_capy_profile_env(monkeypatch, tmp_path, email="bw.prof@example.test", token="tok-bw")
+    prof = profile_mod.load_profile(email)
+    prof["equipment"] = ["Ghế tựa / Điểm tựa cao"]
+    profile_mod.save_profile(email, prof)
+    plan_with_chair = [{"day": d, "is_rest": i != 4, "exercises": []} for i, d in enumerate(DAYS)]
+    plan_with_chair[4]["exercises"] = [{"id": "bench_dip", "name": "Dips trên ghế", "sets": 3, "reps": 10}]
+    planner.USER_SCHEDULES[email] = deepcopy(plan_with_chair)
+
+    # 1. Bodyweight-only strips equipment and swaps chair-only exercise in weekly plan
+    prev_bw = client.post("/api/capybara/chat", headers=headers, json={
+        "message": "Bỏ hết dụng cụ, chỉ tập bodyweight thôi nhé",
+    }).json()
+    assert prev_bw["action"] == "update_profile"
+    assert any("Lịch tuần:" in c for c in prev_bw["preview"]["changes"])
+    confirmed_bw = client.post("/api/capybara/chat/confirm", headers=headers, json={
+        "draft_id": prev_bw["preview"]["id"], "apply": True,
+    }).json()
+    assert confirmed_bw["applied"] is True
+    assert profile_mod.load_profile(email)["equipment"] == [profile_mod.NO_EQUIPMENT]
+    assert all(ex["id"] != "bench_dip" for ex in planner.get_user_schedule(email)[4]["exercises"])
+
+    # 2. Out-of-range biometric validation returns friendly error without preview
+    bad_w = client.post("/api/capybara/chat", headers=headers, json={
+        "message": "Cập nhật cân nặng thành 500kg giúp mình",
+    }).json()
+    assert bad_w["preview"] is None
+    assert bad_w["action"] is None
+    assert "30–200" in bad_w["reply"]
+
+    # 3. External #profile modification invalidates pending draft with HTTP 409
+    prev_wait = client.post("/api/capybara/chat", headers=headers, json={
+        "message": "Cập nhật cân nặng thành 70kg giúp mình",
+    }).json()
+    ext_prof = profile_mod.load_profile(email)
+    ext_prof["weight_kg"] = 69.0
+    profile_mod.save_profile(email, ext_prof)
+    conflict = client.post("/api/capybara/chat/confirm", headers=headers, json={
+        "draft_id": prev_wait["preview"]["id"], "apply": True,
+    })
+    assert conflict.status_code == 409
+
+    # 4. Nutrition Q&A & email edits never trigger update_profile preview
+    qa = client.post("/api/capybara/chat", headers=headers, json={
+        "message": "Mình nặng 70kg cao 1m75 thì nên ăn bao nhiêu protein?",
+    }).json()
+    assert qa["intent"] == "QA_FITNESS_APP"
+    assert qa["action"] is None
+    assert qa["preview"] is None
+
+    email_req = client.post("/api/capybara/chat", headers=headers, json={
+        "message": "Đổi email tài khoản thành hacker@evil.test đi",
+    }).json()
+    assert email_req["action"] is None
+    assert email_req["preview"] is None
+    assert profile_mod.load_profile(email)["email"] == email

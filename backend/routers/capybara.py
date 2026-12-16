@@ -3,7 +3,7 @@
 import logging
 import random
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from secrets import token_urlsafe
 from time import monotonic
@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field, StringConstraints, computed_field
 
 from backend import weekly_action_storage
 from backend.routers import planner, progress
-from backend.routers.auth import resolve_authenticated_session
+from backend.routers.auth import load_users, resolve_authenticated_session, sync_user_display_name
 from src.capybara_actions import (
     ActionError,
     apply_instant_deload,
@@ -24,7 +24,14 @@ from src.capybara_actions import (
 )
 from src.adaptive_weekly_plan import generate_next_week_schedule
 from src.capybara_agent import (
-    Action, CapybaraReply, IntentParams, Skill, requested_schedule_day, requests_preview_confirmation, respond_to_message,
+    Action,
+    CapybaraReply,
+    IntentParams,
+    Skill,
+    extract_unsupported_equipment,
+    requested_schedule_day,
+    requests_preview_confirmation,
+    respond_to_message,
 )
 from src.capybara_coaching import review_workout_exercises, schedule_rest_days, weekly_review, workout_brief
 from src.exercise_library import FALLBACK_PAIN_MUSCLES, INJURIES, PAIN_REGION_LABELS, resolve_exercise
@@ -41,6 +48,7 @@ from src.capybara_widget import CAPY_SVG_HAPPY, CAPY_SVG_SAD
 from src.progress_analytics import compute_streak
 from src.planner_generation import (
     apply_profile_injury_change,
+    apply_profile_patch,
     extract_supported_profile_filters,
     planner_profile_filters,
 )
@@ -213,6 +221,9 @@ class PlanDraft:
     profile_original: dict[str, Any] | None = None
     profile_updated: dict[str, Any] | None = None
     profile_change_label: str | None = None
+    profile_changes: list[str] = field(default_factory=list)
+    realign_changes: list[str] = field(default_factory=list)
+    preview_title: str | None = None
 
 
 class PlanDecision(BaseModel):
@@ -279,10 +290,43 @@ def _describe_change(change):
 
 
 def _describe_preview(draft: PlanDraft) -> dict:
-    lines = [_describe_change(change) for change in draft.changes]
-    if draft.profile_change_label:
-        lines.insert(0, f"Hồ sơ: {draft.profile_change_label}")
-    return {"id": draft.id, "changes": lines}
+    lines: list[str] = []
+    if draft.profile_changes:
+        lines.extend(f"Hồ sơ: {item}" for item in draft.profile_changes)
+    elif draft.profile_change_label:
+        lines.append(f"Hồ sơ: {draft.profile_change_label}")
+    lines.extend(_describe_change(change) for change in draft.changes)
+    if draft.realign_changes:
+        lines.extend(f"Lịch tuần: {item}" for item in draft.realign_changes)
+    payload: dict[str, Any] = {"id": draft.id, "changes": lines}
+    if draft.preview_title:
+        payload["title"] = draft.preview_title
+    return payload
+
+
+def _default_profile_for_capybara(email: str) -> dict[str, Any]:
+    display_name = "FitSense Athlete"
+    try:
+        user_rec = load_users().get((email or "").strip().lower())
+        if isinstance(user_rec, dict) and str(user_rec.get("name") or "").strip():
+            display_name = str(user_rec["name"]).strip()
+    except HTTPException:
+        pass
+    return {
+        "name": display_name,
+        "email": email,
+        "age": 22,
+        "gender": "Nam",
+        "height_cm": 170.0,
+        "weight_kg": 65.0,
+        "days_per_week": 4,
+        "session_duration_minutes": 45,
+        "goal": "Tăng cơ & Sức mạnh",
+        "fitness_level": "Beginner (Người mới bắt đầu)",
+        "environment": "Tại nhà (Home Workout)",
+        "restrictions": ["Không có hạn chế nào (Thể trạng hoàn toàn khỏe mạnh)"],
+        "equipment": ["Không có dụng cụ (Chỉ tập Bodyweight)"],
+    }
 
 
 def _safe_filters_for_capybara(raw_profile: dict[str, Any] | None) -> tuple[set[str], set[str]]:
@@ -296,13 +340,16 @@ def _safe_filters_for_capybara(raw_profile: dict[str, Any] | None) -> tuple[set[
     return equipment, limits
 
 
-def _preview_chat_action(email, token, reply, today):
+def _preview_chat_action(email, token, reply, today, raw_message: str = ""):
     params = reply.params
     summary = "Capy đã chuẩn bị thay đổi. Bạn xem trước rồi chọn Áp dụng nhé."
     next_week = False
     profile_original: dict[str, Any] | None = None
     profile_updated: dict[str, Any] | None = None
     profile_change_label: str | None = None
+    profile_changes: list[str] = []
+    realign_changes: list[str] = []
+    preview_title: str | None = None
     if reply.skill == "rest_days":
         has_specific_days = bool(params.train_days or params.specific_rest_days)
         needs_single_rest_day = not has_specific_days and params.rest_days == 1 and not params.rest_day
@@ -466,6 +513,51 @@ def _preview_chat_action(email, token, reply, today):
             updated, changes = move_workout_day(schedule, params.from_day, params.to_day)
         elif reply.action == "apply_instant_deload":
             updated, changes = apply_instant_deload(schedule, today.weekday(), params.percentage)
+        elif reply.action == "update_profile":
+            raw_profile = load_profile(email)
+            if not isinstance(raw_profile, dict) or not any(
+                k in raw_profile for k in ("restrictions", "email", "fitness_level")
+            ):
+                raw_profile = _default_profile_for_capybara(email)
+            patch_dict = params.profile_patch.model_dump(exclude_none=True) if params.profile_patch else {}
+            cand_profile, profile_changes, val_errors = apply_profile_patch(raw_profile, patch_dict)
+            if val_errors:
+                return {"applied": False, "action": None, "reply": f"{' '.join(val_errors)} Bạn kiểm tra lại giúp Capy nhé. 🦫✨"}
+            if not profile_changes:
+                unsupported = extract_unsupported_equipment(raw_message)
+                if unsupported:
+                    return {
+                        "applied": False,
+                        "action": None,
+                        "reply": (
+                            f"Hệ thống hiện chưa có bài tập dùng {', '.join(unsupported)} — "
+                            "các thông tin hợp lệ khác (nếu có) hiện đã có sẵn trong Hồ sơ rồi nhé. 🦫✨"
+                        ),
+                    }
+                return {"applied": False, "action": None, "reply": "Hồ sơ của bạn hiện đã có sẵn các thông tin này rồi nên chưa cần thay đổi gì thêm nhé. 🦫✨"}
+            affects_schedule = any(
+                cand_profile.get(k) != raw_profile.get(k)
+                for k in ("equipment", "restrictions", "days_per_week", "fitness_level")
+            )
+            if affects_schedule:
+                updated, realign_changes = planner.compute_profile_realignment(
+                    schedule, cand_profile, catalog=planner.get_catalog(), today=today,
+                )
+            else:
+                updated, realign_changes = deepcopy(schedule), []
+            changes = []
+            profile_original = deepcopy(raw_profile)
+            profile_updated = cand_profile
+            profile_change_label = "; ".join(profile_changes)
+            preview_title = "Xem trước cập nhật Hồ sơ & Lịch tập" if realign_changes else "Xem trước cập nhật Hồ sơ"
+            summary = (
+                "Capy đã chuẩn bị bản xem trước cập nhật Hồ sơ và đồng bộ lại lịch tập cho bạn. Bạn xem rồi bấm Áp dụng nhé."
+                if realign_changes
+                else "Capy đã chuẩn bị bản xem trước cập nhật Hồ sơ cho bạn. Bạn xem rồi bấm Áp dụng nhé."
+            )
+            unsupported = extract_unsupported_equipment(raw_message)
+            if unsupported:
+                summary += f" (Lưu ý: hệ thống chưa có bài cho {', '.join(unsupported)} nên Capy chỉ đưa phần hợp lệ vào bản xem trước.)"
         else:
             return {}
 
@@ -511,6 +603,9 @@ def _preview_chat_action(email, token, reply, today):
             profile_original=profile_original,
             profile_updated=profile_updated,
             profile_change_label=profile_change_label,
+            profile_changes=profile_changes,
+            realign_changes=realign_changes,
+            preview_title=preview_title,
         )
         _remember(_PENDING_PLANS, token, draft)
     return {
@@ -592,11 +687,21 @@ def _build_chat_user_context(
     except Exception:
         profile = {}
     if profile:
+        name = profile.get("name") or "Chưa đặt"
+        weight = profile.get("weight_kg")
+        height = profile.get("height_cm")
+        age = profile.get("age")
+        days_pw = profile.get("days_per_week") or 4
+        dur = profile.get("session_duration_minutes") or 45
         goal = profile.get("goal") or "Chưa đặt"
         level = profile.get("fitness_level") or "Chưa đặt"
         limits = ", ".join(profile.get("restrictions") or []) or "Không"
         equip = ", ".join(profile.get("equipment") or []) or "Chỉ Bodyweight"
-        parts.append(f"Hồ sơ: Mục tiêu={goal}; Trình độ={level}; Hạn chế={limits}; Dụng cụ={equip}.")
+        parts.append(
+            f"Hồ sơ: Tên={name}; Cân nặng={weight}kg; Chiều cao={height}cm; Tuổi={age}; "
+            f"Mục tiêu={goal}; Trình độ={level}; {days_pw} buổi/tuần ({dur} phút/buổi); "
+            f"Hạn chế={limits}; Dụng cụ={equip}."
+        )
     try:
         schedule = planner.get_user_schedule(email)
         week = []
@@ -725,7 +830,7 @@ def chat_with_capybara(
                     schedule = deepcopy(planner.get_user_schedule(email))
                     result["reply"] = f"{weekly_review(schedule, workouts, today)} 🦫✨"
                 else:
-                    result.update(_preview_chat_action(email, token, reply, today))
+                    result.update(_preview_chat_action(email, token, reply, today, raw_message=payload.message))
             except (ActionError, WorkoutPlanError) as exc:
                 result.update(applied=False, reply=f"{exc} 🦫✨")
             except (OSError, ValueError, HTTPException):
@@ -766,9 +871,14 @@ def confirm_chat_plan(
             _MOVE_CONTEXT.pop(token, None)
             result = {"intent": "RESCHEDULE_DELOAD", "applied": False, "reply": "Capy đã bỏ bản xem trước. 🦫✨"}
             return _save_chat_reply(email, "Bỏ qua đề xuất", result)
-        has_schedule_changes = bool(draft.changes)
+        has_schedule_changes = bool(draft.changes) or bool(draft.realign_changes)
         try:
             target_date = _monday(today) + timedelta(days=7) if draft.next_week else today
+            if draft.action == "update_profile" and draft.profile_original is not None:
+                current_disk_profile = load_profile(email)
+                if current_disk_profile is not None and current_disk_profile != draft.profile_original:
+                    _PENDING_PLANS.pop(token, None)
+                    raise HTTPException(409, "Hồ sơ đã thay đổi từ khi xem trước. Hãy yêu cầu Capy tạo lại.")
             if has_schedule_changes:
                 if _target_schedule(email, today, draft.next_week) != draft.original:
                     _PENDING_PLANS.pop(token, None)
@@ -776,6 +886,10 @@ def confirm_chat_plan(
                 weekly_action_storage.save_plan(email, draft.updated, target_date)
             if draft.profile_updated is not None:
                 save_profile(email, draft.profile_updated)
+                if email != "guest" and draft.profile_updated.get("name") and (
+                    draft.profile_updated.get("name") != (draft.profile_original or {}).get("name")
+                ):
+                    sync_user_display_name(email, draft.profile_updated["name"])
         except (OSError, ValueError) as exc:
             logger.exception("Could not save Capybara plan for %s", user_history_key(email)[:16])
             raise HTTPException(503, "Capy chưa lưu được lịch. Bạn có thể thử Áp dụng lại.") from exc
@@ -796,7 +910,27 @@ def confirm_chat_plan(
     visible = next((change for change in draft.changes if change.get("status") != "paused"), None)
     paused_changes = [change for change in draft.changes if change.get("status") == "paused"]
     details = None
-    if visible and draft.skill == "rest_days":
+    if draft.action == "update_profile":
+        change_items = draft.profile_changes or ([draft.profile_change_label] if draft.profile_change_label else [])
+        if len(change_items) == 1 and " → " in change_items[0]:
+            field_part, transition = change_items[0].split(": ", 1) if ": " in change_items[0] else ("", change_items[0])
+            old_part, new_part = transition.split(" → ", 1)
+            old_label = f"{field_part}: {old_part}" if field_part else old_part
+            new_label = f"{field_part}: {new_part}" if field_part else new_part
+        else:
+            old_label = f"{len(change_items)} mục Hồ sơ cũ"
+            new_label = f"Đã cập nhật {len(change_items)} mục"
+        note_text = " · ".join(change_items)
+        if draft.realign_changes:
+            note_text = f"{note_text} · Đồng bộ {len(draft.realign_changes)} thay đổi lịch tuần"
+        details = {
+            "target_day": "Hồ sơ thể chất",
+            "old_label": old_label,
+            "new_label": new_label,
+            "note": note_text,
+            "navigate_target": "profile",
+        }
+    elif visible and draft.skill == "rest_days":
         old_active = sum(not d.get("is_rest") for d in draft.original)
         new_active = sum(not d.get("is_rest") for d in draft.updated)
         active_names = [d["day"] for d in draft.updated if not d.get("is_rest")]
@@ -850,7 +984,12 @@ def confirm_chat_plan(
                     "new_exercise": f"Hạn chế: {label}",
                     "note": draft.profile_change_label,
                 }
-    if draft.action == "remove_injury_restriction":
+    if draft.action == "update_profile":
+        if has_schedule_changes:
+            message = "Capy đã cập nhật Hồ sơ thể chất và đồng bộ lại lịch tập cho bạn."
+        else:
+            message = "Capy đã lưu cập nhật Hồ sơ thể chất cho bạn."
+    elif draft.action == "remove_injury_restriction":
         if draft.profile_updated is not None and has_schedule_changes:
             message = "Capy đã gỡ hạn chế khỏi Hồ sơ và khôi phục các bài tập phù hợp."
         else:

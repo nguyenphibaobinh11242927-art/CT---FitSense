@@ -999,20 +999,25 @@ def _repair_auto_duplicate_exercises(
     return repaired
 
 
-@action_storage.synchronized_plan
-def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
-    """Realigns user's active weekly plan with injury limits, equipment, and upcoming days_per_week."""
+def compute_profile_realignment(
+    schedule: list[dict[str, Any]],
+    profile_data: dict[str, Any],
+    *,
+    catalog: list[dict[str, Any]] | None = None,
+    today: date | None = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Compute weekly plan realignment against profile filters without mutating inputs or disk."""
     available, limits = extract_supported_profile_filters(profile_data)
     target_days = extract_days_per_week(profile_data)
+    updated_schedule = deepcopy(schedule)
     if not limits and available is None and target_days is None:
-        return []
+        return updated_schedule, []
 
-    ref_today = _today()
-    schedule = deepcopy(get_user_schedule(email, today=ref_today))
-    catalog = get_catalog()
+    ref_today = today or _today()
+    active_catalog = catalog if catalog is not None else get_catalog()
     changes: list[str] = []
 
-    for day in schedule:
+    for day in updated_schedule:
         if (
             day.get("is_rest")
             or not day.get("exercises")
@@ -1024,7 +1029,7 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
         inspected: list[tuple[dict[str, Any], dict[str, Any] | None, set[str], set[str]]] = []
         used_ids: set[str] = set()
         for ex in day_exercises:
-            cat_ex = resolve_exercise(ex.get("id") or ex.get("name", ""), catalog)
+            cat_ex = resolve_exercise(ex.get("id") or ex.get("name", ""), active_catalog)
             avoid_tags = set(cat_ex.get("avoid_if", [])) if cat_ex else set()
             req_equip = set(cat_ex.get("equipment", [])) if cat_ex else set()
             injury_conflicts = avoid_tags & limits
@@ -1051,7 +1056,7 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
                 day_focus = day.get("focus", "")
                 reps = compatible_replacements(
                     cat_ex or ex,
-                    catalog,
+                    active_catalog,
                     available_equipment=available,
                     limitations=limits,
                     exclude_ids=used_ids,
@@ -1060,7 +1065,7 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
                 if not reps and available and injury_conflicts:
                     reps = compatible_replacements(
                         cat_ex or ex,
-                        catalog,
+                        active_catalog,
                         limitations=limits,
                         exclude_ids=used_ids,
                         day_focus=day_focus,
@@ -1068,7 +1073,7 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
                 if not reps and (injury_conflicts or missing_equip):
                     orig_id = str((cat_ex or ex).get("id") or "").strip().lower()
                     cross_candidates = [
-                        c for c in catalog
+                        c for c in active_catalog
                         if isinstance(c, dict) and c.get("id")
                         and str(c["id"]).strip().lower() != orig_id
                         and str(c["id"]).strip().lower() not in used_ids
@@ -1121,7 +1126,7 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
         if not day.get("is_rest") and not any(not e.get("paused") for e in new_exercises):
             fallback_cand = next(
                 (
-                    c for c in catalog
+                    c for c in active_catalog
                     if isinstance(c, dict) and c.get("id")
                     and str(c["id"]).strip().lower() not in used_ids
                     and limits.isdisjoint(c.get("avoid_if") or [])
@@ -1140,15 +1145,30 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
         day["exercises"] = new_exercises
 
     if target_days is not None:
-        schedule, day_changes = adjust_schedule_workout_days(
-            schedule,
+        updated_schedule, day_changes = adjust_schedule_workout_days(
+            updated_schedule,
             target_days,
             profile=profile_data,
-            catalog=catalog,
+            catalog=active_catalog,
             min_editable_index=ref_today.weekday(),
         )
         changes.extend(day_changes)
 
+    return updated_schedule, changes
+
+
+@action_storage.synchronized_plan
+def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
+    """Realigns user's active weekly plan with injury limits, equipment, and upcoming days_per_week."""
+    ref_today = _today()
+    current_schedule = get_user_schedule(email, today=ref_today)
+    catalog = get_catalog()
+    schedule, changes = compute_profile_realignment(
+        current_schedule,
+        profile_data,
+        catalog=catalog,
+        today=ref_today,
+    )
     if changes:
         _sync_action_plan(email, schedule, today=ref_today)
         USER_SCHEDULES[email] = schedule

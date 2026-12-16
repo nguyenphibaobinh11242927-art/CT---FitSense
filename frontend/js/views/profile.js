@@ -288,6 +288,9 @@ export const ProfileView = {
                 <option value="30" ${p.session_duration_minutes === 30 ? 'selected' : ''}>30 phút (Nhanh gọn)</option>
                 <option value="45" ${p.session_duration_minutes === 45 || !p.session_duration_minutes ? 'selected' : ''}>45 phút (Chuẩn khoa học)</option>
                 <option value="60" ${p.session_duration_minutes === 60 ? 'selected' : ''}>60 phút (Chuyên sâu)</option>
+                ${(typeof p.session_duration_minutes === 'number' && ![30, 45, 60].includes(p.session_duration_minutes) && p.session_duration_minutes >= 15 && p.session_duration_minutes <= 90)
+                  ? `<option value="${p.session_duration_minutes}" selected>${p.session_duration_minutes} phút (Tùy chỉnh)</option>`
+                  : ''}
               </select>
             </div>
           </div>

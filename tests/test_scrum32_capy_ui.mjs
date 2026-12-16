@@ -285,6 +285,25 @@ test("normalizeActionCard reads top-level fields, array diffs, success flags, an
   });
   assert.equal(restCardFallbackFlag.title, "Đã cập nhật lịch tập & ngày nghỉ");
 
+  // 3d. Confirmed update_profile renders an Action Card pointing to Profile view
+  const profileCard = normalizeActionCard({
+    action: "update_profile",
+    applied: true,
+    action_required: true,
+    action_result: {
+      target_day: "Hồ sơ thể chất",
+      old_label: "Cân nặng: 65 kg",
+      new_label: "Cân nặng: 72 kg",
+      note: "Cân nặng: 65 kg → 72 kg",
+      navigate_target: "profile",
+    },
+  });
+  assert.equal(profileCard.title, "Đã cập nhật Hồ sơ thể chất");
+  assert.equal(profileCard.badge, "👤 Đồng bộ Hồ sơ");
+  assert.equal(profileCard.navigateTarget, "profile");
+  assert.equal(profileCard.old, "Cân nặng: 65 kg");
+  assert.equal(profileCard.new, "Cân nặng: 72 kg");
+
   // 4. Unknown joint WITH explicit exercises renders them cleanly
   const ankleExplicit = normalizeActionCard({
     action: "swap_exercise_for_injury",

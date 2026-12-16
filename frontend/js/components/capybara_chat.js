@@ -12,7 +12,7 @@ import { API } from "../api.js?v=3.0.4";
 import { Store } from "../state.js?v=3.0.0";
 import { Toast } from "./toast.js?v=3.0.2";
 import { createCapyAvatarElement, resolveCapyMood } from "./capybara_expressions.js?v=3.0.0";
-import { createActionCardElement, normalizeActionCard } from "./capybara_action_card.js?v=3.0.2";
+import { createActionCardElement, normalizeActionCard } from "./capybara_action_card.js?v=3.0.3";
 import { CapybaraStorage } from "./capybara_storage.js?v=3.0.1";
 import { VoiceAssistant } from "./voice_assistant.js?v=3.0.2";
 
@@ -477,7 +477,7 @@ export const CapybaraChat = {
     this.modal.classList.add("active");
 
     // Lock companion wandering & speech bubble while chat is open
-    import("./capybara.js?v=3.0.13").then((m) => {
+    import("./capybara.js?v=3.0.14").then((m) => {
       m.Capybara?.setChatOpen?.(true);
     });
 
@@ -496,7 +496,7 @@ export const CapybaraChat = {
     this.stopVoice();
 
     // Unlock companion & restore speech bubble cycle cleanly
-    import("./capybara.js?v=3.0.13").then((m) => {
+    import("./capybara.js?v=3.0.14").then((m) => {
       m.Capybara?.setChatOpen?.(false);
     });
   },
@@ -830,11 +830,12 @@ export const CapybaraChat = {
   },
 
   renderPlanPreview() {
+    const previewTitle = this.pendingPlan.title || "Xem trước thay đổi lịch";
     const section = document.createElement("section");
     section.className = "capy-msg-bubble";
-    section.setAttribute("aria-label", "Xem trước thay đổi lịch");
+    section.setAttribute("aria-label", previewTitle);
     const heading = document.createElement("strong");
-    heading.textContent = "Xem trước thay đổi lịch";
+    heading.textContent = previewTitle;
     section.appendChild(heading);
     const list = document.createElement("ul");
     for (const change of this.pendingPlan.changes) {

@@ -5,13 +5,20 @@ from functools import lru_cache
 import json
 import re
 import unicodedata
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
 from src.adaptive_weekly_plan import DAYS
 from src.exercise_library import EQUIPMENT, FALLBACK_PAIN_MUSCLES, INJURIES, MUSCLES, PAIN_REGION_LABELS, load_catalog
 from src.local_ai import LocalAIServiceError, active_ai_provider, complete_with_ollama
+from src.planner_generation import (
+    _canonical_gender_label,
+    _canonical_goal_label,
+    _canonical_level_label,
+    _equipment_code_from_label,
+    restriction_label_to_injury,
+)
 
 
 Intent = Literal["QA_FITNESS_APP", "INJURY_REPORT", "RESCHEDULE_DELOAD"]
@@ -19,11 +26,30 @@ Joint = Literal[
     "knee", "wrist", "shoulder", "lower_back", "neck", "ankle",
     "elbow", "hip", "chest", "upper_back", "core", "glutes", "thigh", "calf", "arm",
 ]
-Action = Literal["swap_exercise_for_injury", "remove_injury_restriction", "move_workout_day", "apply_instant_deload"]
+Action = Literal[
+    "swap_exercise_for_injury",
+    "remove_injury_restriction",
+    "move_workout_day",
+    "apply_instant_deload",
+    "update_profile",
+]
 
 Skill = Literal["legs_today", "rest_days", "workout_brief", "weekly_review"]
-OnlineSkill = Literal[Skill, "shoulder_today", "report_injury", "clear_injury", "move_workout", "deload_today"]
+OnlineSkill = Literal[
+    Skill,
+    "shoulder_today",
+    "report_injury",
+    "clear_injury",
+    "move_workout",
+    "deload_today",
+    "update_profile",
+]
 ResponseMode = Literal["offline", "ollama", "gemini", "fit_ai", "fit_ai_fallback"]
+ProfileGoalKey = Literal["muscle", "fat_loss", "endurance", "flexibility"]
+ProfileLevelKey = Literal["Beginner", "Intermediate", "Advanced"]
+ProfileGenderKey = Literal["Nam", "Nữ", "Khác"]
+ProfileEquipmentKey = Literal["mat", "chair", "band"]
+OfficialInjuryKey = Literal["knee", "wrist", "shoulder", "lower_back", "neck", "ankle"]
 
 
 def _active_response_mode() -> ResponseMode:
@@ -36,6 +62,7 @@ Bạn là Capybara của FitSense, trợ lý calisthenics nói tiếng Việt. T
 Trả về duy nhất JSON hợp lệ có trường intent, reply và hai trường tùy chọn skill, params (không trả field thừa).
 - report_injury: người dùng báo ĐANG đau, nhức, mỏi hoặc chấn thương ở bất kỳ vùng nào (khớp gối, cổ tay, khớp vai, lưng/thắt lưng, cổ/vai gáy, cổ chân, khuỷu tay, hông, cơ ngực, đùi, bắp chân...). Đặt params.joint là một trong: knee, wrist, shoulder, lower_back, neck, ankle, elbow, hip, chest, upper_back, core, glutes, thigh, calf, arm. FitSense sẽ xem trước cả việc thêm hạn chế vào Hồ sơ (với 6 vùng chuẩn) và đổi bài tập an toàn tương ứng.
 - clear_injury: người dùng báo ĐÃ HẾT đau / khỏi đau hoặc yêu cầu gỡ/xóa hạn chế chấn thương ở một vùng cụ thể khỏi Hồ sơ. Đặt params.joint tương ứng.
+- update_profile: người dùng yêu cầu CẬP NHẬT hoặc SỬA thông tin Hồ sơ cá nhân (tên hiển thị, cân nặng, chiều cao, tuổi, giới tính, trình độ Beginner/Intermediate/Advanced, mục tiêu tập luyện, số ngày tập/tuần, thời lượng buổi tập, môi trường tập, dụng cụ được hỗ trợ mat/chair/band/bodyweight, hoặc thêm/gỡ/xóa hết hạn chế chấn thương chính thức). Đặt intent="RESCHEDULE_DELOAD", skill="update_profile" và điền params.profile_patch (chỉ điền các trường người dùng thực sự muốn sửa).
 - shoulder_today: bí danh cũ khi báo đau vai, vẫn xử lý tương đương report_injury (params.joint="shoulder").
 - legs_today: người dùng chủ động xin bỏ hoặc cho chân nghỉ trong buổi hôm nay. Nếu chỉ báo đau chân chung chung, hỏi họ đau ở đâu và khi nào. Nếu họ nói ngày khác, giải thích giới hạn hôm nay.
 - rest_days: đổi số ngày nghỉ hoặc chọn các ngày tập/ngày nghỉ cụ thể trong tuần. params gồm:
@@ -62,12 +89,38 @@ Ví dụ: “Tuần sau mình chỉ rảnh tập sáu ngày” chọn rest_days,
 Ví dụ: “Tôi muốn nghỉ cả tuần này trừ thứ 5” chọn rest_days, week="current", rest_days=6, train_days=["Thứ 5"].
 Nếu có ngữ cảnh từ FitSense hoặc lịch sử các lượt trò chuyện trước, hãy ghi nhớ và vận dụng tự nhiên các chi tiết người dùng đã chia sẻ trong đoạn chat (tên, mục tiêu, cân nặng, thời gian rảnh, dụng cụ, sở thích, bài tập hoặc vấn đề vừa bàn) khi trả lời các câu hỏi nối tiếp. Nếu người dùng thắc mắc về đề xuất vừa tạo trước đó (ví dụ hỏi “tại sao...”) và nêu lại mong muốn chỉnh lịch, hãy giải thích rõ ràng và chọn skill phù hợp nếu họ muốn tạo lại đề xuất. Tuy nhiên, không tự kích hoạt lại thao tác từ các lượt trước nếu tin nhắn hiện tại chỉ là trò chuyện bình thường.
 Trả lời súc tích, thực tế (2–5 câu rõ ý), không chẩn đoán y khoa. Với mỗi thao tác, chỉ nói “Capy sẽ xem trước”; FitSense tự tạo bản xem trước và lưu khi người dùng bấm Áp dụng (không bao giờ nói “đã sửa lịch”, “đã cập nhật hồ sơ” hay “chọn Áp dụng” nếu không dùng đúng skill thao tác).
-FitSense hiện chỉ hỗ trợ 3 dụng cụ (Thảm yoga/thể dục, Ghế tựa / Điểm tựa cao, Dây kháng lực) cùng Bodyweight — KHÔNG có bài cho xà đơn, tạ đơn hay máy gym, và Capybara Chat CHƯA hỗ trợ sửa danh sách dụng cụ tự động; khi người dùng báo mua thêm dụng cụ, trả về intent="QA_FITNESS_APP" (không chọn skill) và hướng dẫn họ tự tick trong mục Hồ sơ → Trang thiết bị & Dụng cụ sẵn có rồi bấm Lưu.
+FitSense hiện hỗ trợ 3 dụng cụ (mat = Thảm yoga/thể dục, chair = Ghế tựa / Điểm tựa cao, band = Dây kháng lực) cùng Bodyweight — KHÔNG có bài cho xà đơn, tạ đơn, tạ đòn hay máy gym.
+- Nếu người dùng CHỈ muốn thêm dụng cụ chưa hỗ trợ (ví dụ xà đơn, tạ đơn), trả về intent="QA_FITNESS_APP" (không chọn skill) và giải thích rõ hệ thống chưa có bài cho dụng cụ đó.
+- Nếu người dùng vừa yêu cầu sửa các trường hợp lệ/dụng cụ hỗ trợ (ghế tựa, thảm, dây kháng lực, cân nặng, trình độ...) vừa nhắc tới dụng cụ chưa hỗ trợ, dùng skill="update_profile" CHỈ với các trường/dụng cụ hợp lệ trong params.profile_patch và nêu rõ phần chưa hỗ trợ trong reply.
+- Email đăng nhập KHÔNG thể thay đổi qua chat. Mọi chỉnh sửa hồ sơ đều phải qua bản Xem trước và người dùng bấm Áp dụng (không bao giờ nói “đã lưu” khi chưa bấm Áp dụng).
 Chỉ mô tả tính năng FitSense đã biết: Hồ sơ, Kế hoạch, Thư viện, Live HUD và Đánh giá.
 Chỉ nhắc nội dung cá nhân từ lịch nếu câu hiện tại có liên quan. Lời chào, lời cảm ơn và tin nhắn ngắn không tự hàm ý đau hoặc muốn đổi lịch.
 Live HUD hỗ trợ đếm rep cho bài tương thích qua camera hoặc để người dùng nhập rep thủ công. Không mô tả đo nhịp thở.
 Kết thúc câu trả lời bằng 🦫✨.
 """.strip()
+
+
+class ProfilePatch(BaseModel):
+    """Supported editable #profile fields proposed via Capybara Chat (always preview-gated)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = None
+    weight_kg: float | None = None
+    height_cm: float | None = None
+    age: int | None = None
+    gender: ProfileGenderKey | None = None
+    fitness_level: ProfileLevelKey | None = None
+    goal: ProfileGoalKey | None = None
+    days_per_week: int | None = None
+    session_duration_minutes: int | None = None
+    environment: str | None = None
+    equipment_add: list[ProfileEquipmentKey] | None = None
+    equipment_remove: list[ProfileEquipmentKey] | None = None
+    equipment_bodyweight_only: bool | None = None
+    restrictions_add: list[OfficialInjuryKey] | None = None
+    restrictions_remove: list[OfficialInjuryKey] | None = None
+    restrictions_clear_all: bool | None = None
 
 
 class IntentParams(BaseModel):
@@ -82,12 +135,13 @@ class IntentParams(BaseModel):
     rest_day: str | None = Field(None, max_length=12)
     train_days: list[str] | None = None
     specific_rest_days: list[str] | None = None
+    profile_patch: ProfilePatch | None = None
 
     @model_serializer(mode="wrap")
     def _serialize_compact_optional_lists(self, handler):
         data = handler(self)
         if isinstance(data, dict):
-            for key in ("train_days", "specific_rest_days"):
+            for key in ("train_days", "specific_rest_days", "profile_patch"):
                 if key in data and data[key] is None:
                     data.pop(key, None)
         return data
@@ -113,6 +167,54 @@ class _OnlineReply(BaseModel):
     params: IntentParams | None = None
 
 
+_GOAL_KEY_MAP = {
+    "Tăng cơ & Sức mạnh": "muscle",
+    "Đốt mỡ & Săn chắc toàn thân": "fat_loss",
+    "Sức bền & Tim mạch": "endurance",
+    "Dẻo dai & Sức mạnh cốt lõi": "flexibility",
+}
+
+
+def _coerce_online_profile_patch(raw_patch: Any) -> dict | None:
+    if not isinstance(raw_patch, dict):
+        return None
+    cleaned: dict = {}
+    for k, v in raw_patch.items():
+        if v is None:
+            continue
+        if k == "fitness_level" and isinstance(v, str):
+            lbl = _canonical_level_label(v)
+            if lbl:
+                cleaned[k] = lbl.split()[0]
+        elif k == "goal" and isinstance(v, str):
+            lbl = _canonical_goal_label(v)
+            if lbl and lbl in _GOAL_KEY_MAP:
+                cleaned[k] = _GOAL_KEY_MAP[lbl]
+        elif k == "gender" and isinstance(v, str):
+            g = _canonical_gender_label(v)
+            if g:
+                cleaned[k] = g
+        elif k in {"equipment_add", "equipment_remove"} and isinstance(v, list):
+            codes = []
+            for item in v:
+                code = _equipment_code_from_label(item) if isinstance(item, str) else None
+                if code and code not in codes:
+                    codes.append(code)
+            if codes:
+                cleaned[k] = codes
+        elif k in {"restrictions_add", "restrictions_remove"} and isinstance(v, list):
+            keys = []
+            for item in v:
+                inj = restriction_label_to_injury(item) if isinstance(item, str) else None
+                if inj and inj not in keys:
+                    keys.append(inj)
+            if keys:
+                cleaned[k] = keys
+        elif k in ProfilePatch.model_fields:
+            cleaned[k] = v
+    return cleaned or None
+
+
 def _parse_online_reply(raw: str) -> _OnlineReply:
     cleaned = raw.strip()
     if cleaned.startswith("```"):
@@ -123,6 +225,14 @@ def _parse_online_reply(raw: str) -> _OnlineReply:
             data = {k: v for k, v in data.items() if k != "action"}
         if "skill" in data and data["skill"] not in get_args(OnlineSkill):
             data = {k: v for k, v in data.items() if k != "skill"}
+        if isinstance(data.get("params"), dict) and "profile_patch" in data["params"]:
+            coerced = _coerce_online_profile_patch(data["params"].get("profile_patch"))
+            params_copy = dict(data["params"])
+            if coerced is None:
+                params_copy.pop("profile_patch", None)
+            else:
+                params_copy["profile_patch"] = coerced
+            data = {**data, "params": params_copy}
     return _OnlineReply.model_validate(data)
 
 
@@ -212,7 +322,7 @@ _PERCENT_RANGE = re.compile(r"\d(?:[.,]\d+)?\s*%?\s*(?:[-–—]|\bden\b|\btoi\b
 _SPOKEN_PERCENT = re.compile(r"\b(?:mot nua|mot phan (?:hai|ba|tu|nam)|(?:muoi|tram) phan tram|phan tram)\b")
 _ALTERNATIVE = re.compile(r"\b(?:hay|hoac)\b")
 _CANCEL_DRAFT = re.compile(r"(?:(?:thoi|khong) *,? *)?(?:huy(?: bo)?|bo qua|thoi)(?: (?:nhe|nha|di|thoi|de xuat|ban xem truoc))*[.,]*")
-_CONFIRM_DRAFT = re.compile(r"(?:(?:ok(?:ay)?|duoc) *,? *)?(?:ap dung|xac nhan|luu lich)(?: (?:luon|di|nhe|nha|de xuat|ban xem truoc))*[.,]*")
+_CONFIRM_DRAFT = re.compile(r"(?:(?:(?:ok(?:ay)?|duoc)[ ,]*)?(?:dong y)?[ ,]*)?(?:ap dung|xac nhan|luu lich|luu ho so)(?: (?:luon|di|nhe|nha|de xuat|ban xem truoc))*[.,]*")
 _MOVE_FOLLOW_UP = re.compile(
     rf"[., ]*(?:tu |sang |qua |den |vao )?(?:{_DAY.pattern})"
     rf"(?:[., ]+(?:sang|qua|den|toi|vao) (?:{_DAY.pattern}))?(?: (?:nhe|nha|di|thoi))?[., ]*"
@@ -254,10 +364,26 @@ _FALSE_MUTATION_CLAIM = re.compile(
     r"|\b(?:xem truoc roi |roi )?(?:chon|bam) ap dung\b"
 )
 _EQUIPMENT_MENTION = re.compile(
-    r"\b(?:xa don|pull[ -]?up bar|ghe tap|ghe tua|diem tua|day khang luc|resistance band|tham yoga|tham the duc|tham tap|ta don|ta tay|dung cu|thiet bi)\b"
+    r"\b(?:xa don|pull[ -]?up bar|ghe tap|ghe tua|diem tua|day khang luc|resistance band|tham yoga|tham the duc|tham tap|ta don|ta tay|ta don bay|may gym|dung cu|thiet bi|bodyweight)\b"
 )
 _EQUIPMENT_UPDATE_VERB = re.compile(
-    r"\b(?:mua them|moi mua|co them|cap nhat|them(?: bai tap| vao)?|bo sung|luu vao ho so)\b"
+    r"\b(?:mua them|moi mua|co them|cap nhat|them|bo sung|luu(?: vao)? ho so|bo(?: het| tat ca)?|xoa(?: het| tat ca)?|go(?: het| tat ca)?)\b"
+)
+_PROFILE_EXPLICIT_VERB = re.compile(
+    r"\b(?:cap nhat|sua|chinh|thay doi|luu(?: vao)? ho so|len ho so|dat lai|thiet lap|nang trinh do|ha trinh do|"
+    r"chuyen(?: sang| thanh)? (?:trinh do|muc tieu|gioi tinh|moi truong|bodyweight)|"
+    r"doi (?:ten|ho ten|can nang|chieu cao|tuoi|gioi tinh|trinh do|muc tieu|thoi luong|so ngay|moi truong|ho so|email)|"
+    r"mua them|moi mua|co them|(?:bo|xoa|go) (?:het|tat ca|toan bo)? ?(?:dung cu|han che|chan thuong))\b"
+)
+_PURE_FITNESS_QUESTION = re.compile(
+    r"\b(?:nen an|bao nhieu calo|bao nhieu protein|bao nhieu dam|tinh bmi|co on khong|co tot khong|la gi|nhu the nao|the nao|bao lau)\b"
+)
+_EMAIL_CHANGE_REQUEST = re.compile(r"\b(?:doi|sua|chinh|cap nhat|thay)\s+(?:dia chi\s+)?email\b")
+_UNSUPPORTED_EQUIPMENT_TERMS: tuple[tuple[str, str], ...] = (
+    (r"\b(?:xa don|pull[ -]?up bar)\b", "xà đơn"),
+    (r"\b(?:ta don|ta tay)\b", "tạ đơn"),
+    (r"\bta don bay\b|\bbarbell\b", "tạ đòn"),
+    (r"\bmay gym\b|\bphong gym\b", "máy gym"),
 )
 _FITNESS_QA_COMPANION = re.compile(
     r"\b(?:meo|ky thuat|tu the|cach tap|huong dan|dinh duong|phuc hoi|khoi dong|gian co|chong day|hit dat|push[ -]?ups?|squat|plank|lunge|bridge|dip)\b"
@@ -470,41 +596,260 @@ def _match_catalog_exercise(text: str) -> dict | None:
     return best_item
 
 
-def _equipment_guidance(text: str) -> str:
-    supported = []
-    if re.search(r"\b(?:ghe tap|ghe tua|diem tua)\b", text):
-        supported.append("Ghế tựa / Điểm tựa cao")
-    if re.search(r"\b(?:day khang luc|resistance band)\b", text):
-        supported.append("Dây kháng lực (Resistance Band)")
-    if re.search(r"\b(?:tham yoga|tham the duc|tham tap)\b", text):
-        supported.append("Thảm yoga/thể dục")
-    unsupported = []
-    if re.search(r"\b(?:xa don|pull[ -]?up bar)\b", text):
-        unsupported.append("xà đơn")
-    if re.search(r"\b(?:ta don|ta tay)\b", text):
-        unsupported.append("tạ đơn")
+def extract_unsupported_equipment(message: str) -> list[str]:
+    text = _normalize(message or "")
+    found: list[str] = []
+    for pattern, label in _UNSUPPORTED_EQUIPMENT_TERMS:
+        if re.search(pattern, text) and label not in found:
+            found.append(label)
+    return found
 
-    parts = [
-        "Capy chưa hỗ trợ tự động thêm dụng cụ vào Hồ sơ qua khung chat (nên chưa tạo thẻ Xem trước ở đây)."
-    ]
+
+def _unsupported_equipment_guidance(message: str, text: str) -> str:
+    unsupported = extract_unsupported_equipment(message)
+    parts = []
     if unsupported:
         parts.append(
             f"Hệ thống hiện chưa có bài tập dùng {', '.join(unsupported)} — FitSense chỉ hỗ trợ Thảm yoga/thể dục, Ghế tựa / Điểm tựa cao, Dây kháng lực và Bodyweight."
         )
-    if supported:
-        parts.append(
-            f"Với {' và '.join(supported)}, bạn mở mục Hồ sơ → Trang thiết bị & Dụng cụ sẵn có để tick chọn rồi bấm Lưu; Kế hoạch sẽ tự đồng bộ bài tập phù hợp."
-        )
     else:
         parts.append(
-            "Bạn hãy vào mục Hồ sơ → Trang thiết bị & Dụng cụ sẵn có để tick Thảm, Ghế tựa hoặc Dây kháng lực rồi bấm Lưu nhé."
+            "FitSense hiện chỉ hỗ trợ Thảm yoga/thể dục, Ghế tựa / Điểm tựa cao, Dây kháng lực (Resistance Band) và Bodyweight."
         )
+    if re.search(r"\b(?:ghe tap|ghe tua|diem tua|day khang luc|resistance band|tham yoga|tham the duc|tham tap)\b", text):
+        parts.append("Với các dụng cụ được hỗ trợ, Capy có thể xem trước để cập nhật vào Hồ sơ khi bạn bấm Áp dụng.")
+    else:
+        parts.append("Vì chưa có bài tập tương ứng cho dụng cụ trên, Capy không tạo bản xem trước để tránh ghi sai Hồ sơ nhé.")
     return " ".join(parts)
 
 
-def _offline_qa(text: str) -> CapybaraReply:
+_CLAUSE_ADD_VERB = re.compile(r"\b(?:mua them|moi mua|co them|them|bo sung|dung|su dung|co)\b")
+_CLAUSE_REM_VERB = re.compile(r"\b(?:bo|xoa|go|khong dung|khong con|het|ban|mat)\b")
+_EQ_MAT_RE = re.compile(r"\b(?:tham yoga|tham the duc|tham tap|tham(?!(?: khao| gia| chi)\b))\b")
+_EQ_CHAIR_RE = re.compile(r"\b(?:ghe tap|ghe tua|diem tua|ghe)\b")
+_EQ_BAND_RE = re.compile(r"\b(?:day khang luc|resistance band)\b")
+
+
+def _clean_captured_phrase(raw: str) -> str:
+    cleaned = re.split(
+        r"(?:\s+(?:và|với|cân\s+nặng|chiều\s+cao|tuổi|giới\s+tính|trình\s+độ|mục\s+tiêu|dụng\s+cụ|thời\s+lượng|số\s+ngày|môi\s+trường|hạn\s+chế)\b|[,;.\n])",
+        raw.strip(),
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+    cleaned = re.sub(r"\s+(?:nhé|nha|đi|thôi|giúp\s+(?:mình|tôi|em)|giùm\s+(?:mình|tôi|em))$", "", cleaned, flags=re.IGNORECASE).strip()
+    return cleaned.strip("\"' ")
+
+
+def _extract_profile_patch(message: str, text: str) -> tuple[ProfilePatch | None, bool]:
+    """Return (ProfilePatch | None, email_change_attempted) for explicit profile edit requests."""
+    if _DECLINE_CHANGE.search(text) or _KEEP_SCHEDULE.search(text) or _HYPOTHETICAL.search(text) or _THIRD_PERSON_PAIN.search(text):
+        return None, False
+    if _EDUCATIONAL.search(text) and not _PROFILE_EXPLICIT_VERB.search(text):
+        return None, False
+
+    has_explicit_verb = bool(_PROFILE_EXPLICIT_VERB.search(text))
+    mentions_profile = "ho so" in text
+    is_pure_question = (
+        (message.rstrip().endswith("?") or bool(_PURE_FITNESS_QUESTION.search(text)))
+        and not has_explicit_verb
+        and not mentions_profile
+    )
+    if is_pure_question:
+        return None, False
+
+    email_attempted = bool(_EMAIL_CHANGE_REQUEST.search(text))
+    patch: dict[str, Any] = {}
+
+    name_match = re.search(
+        r"(?:đổi|sửa|chỉnh|cập\s+nhật)\s+(?:họ\s+(?:và\s+)?tên|tên(?:\s+hiển\s+thị)?)\s+(?:của\s+(?:mình|tôi|em)\s+)?(?:thành|là|sang)\s+(.+)",
+        message,
+        flags=re.IGNORECASE,
+    )
+    if name_match:
+        cand_name = _clean_captured_phrase(name_match.group(1))
+        if cand_name:
+            patch["name"] = cand_name
+
+    env_match = re.search(
+        r"(?:môi\s+trường(?:\s+tập(?:\s+luyện)?)?|nơi\s+tập)\s+(?:thành|là|sang)\s+(.+)",
+        message,
+        flags=re.IGNORECASE,
+    )
+    if env_match:
+        cand_env = _clean_captured_phrase(env_match.group(1))
+        if cand_env:
+            patch["environment"] = cand_env
+
+    w_match = re.search(
+        r"(?:(?:can nang|nang)\s*(?:la|thanh|len|xuong|moi)?\s*(\d+(?:[.,]\d+)?)\s*(?:kg)?\b|\b(\d+(?:[.,]\d+)?)\s*kg\b)",
+        text,
+    )
+    if w_match and (has_explicit_verb or mentions_profile or "can nang" in text or re.search(r"\b(?:tang|giam|len|xuong)\b", text)):
+        raw_w = w_match.group(1) or w_match.group(2)
+        try:
+            patch["weight_kg"] = float(raw_w.replace(",", "."))
+        except ValueError:
+            pass
+
+    h_cm = re.search(r"\b(\d+(?:[.,]\d+)?)\s*cm\b", text)
+    h_m = re.search(r"\b(1|2)\s*m\s*(\d{1,2})\b|\b(1|2)[.,](\d{2})\s*m\b", text)
+    if (h_cm or h_m) and (has_explicit_verb or mentions_profile or "chieu cao" in text or "cao " in text):
+        if h_cm:
+            try:
+                patch["height_cm"] = float(h_cm.group(1).replace(",", "."))
+            except ValueError:
+                pass
+        elif h_m:
+            meters = int(h_m.group(1) or h_m.group(3))
+            centi_str = h_m.group(2) or h_m.group(4)
+            centi = int(centi_str) * (10 if len(centi_str) == 1 else 1)
+            patch["height_cm"] = float(meters * 100 + centi)
+
+    age_match = re.search(r"(?:(?:tuoi|do tuoi)\s*(?:la|thanh|len)?\s*(\d{1,3})\b|\b(\d{1,3})\s*tuoi\b)", text)
+    if age_match and (has_explicit_verb or mentions_profile or "do tuoi" in text or "tuoi thanh" in text or "tuoi la" in text):
+        raw_age = age_match.group(1) or age_match.group(2)
+        patch["age"] = int(raw_age)
+
+    gender_match = re.search(r"\bgioi tinh\s*(?:la|thanh|sang)?\s*(nam|nu|khac)\b", text)
+    if gender_match:
+        g_norm = _canonical_gender_label(gender_match.group(1))
+        if g_norm:
+            patch["gender"] = g_norm
+
+    if has_explicit_verb or mentions_profile or re.search(r"\b(?:trinh do|cap do|level)\b", text) or re.search(r"\bdoi\b", text):
+        if re.search(r"\b(?:beginner|nguoi moi bat dau|moi bat dau|co ban)\b", text):
+            patch["fitness_level"] = "Beginner"
+        elif re.search(r"\b(?:intermediate|trung cap|da co nen tang)\b", text):
+            patch["fitness_level"] = "Intermediate"
+        elif re.search(r"\b(?:advanced|nang cao|thuan thuc)\b", text):
+            patch["fitness_level"] = "Advanced"
+
+    if has_explicit_verb or mentions_profile or re.search(r"\bmuc tieu\b", text) or re.search(r"\b(?:doi|chuyen)\b", text):
+        if re.search(r"\b(?:tang co|suc manh)\b", text):
+            patch["goal"] = "muscle"
+        elif re.search(r"\b(?:dot mo|giam mo|san chac)\b", text):
+            patch["goal"] = "fat_loss"
+        elif re.search(r"\b(?:suc ben|tim mach)\b", text):
+            patch["goal"] = "endurance"
+        elif re.search(r"\b(?:deo dai|cot loi)\b", text):
+            patch["goal"] = "flexibility"
+
+    dur_match = re.search(
+        r"(?:(?:thoi luong|moi buoi|buoi tap)\s*(?:la|thanh|len|xuong)?\s*(\d{1,3})\s*phut|\b(\d{1,3})\s*phut\s*(?:/|moi)?\s*buoi)\b",
+        text,
+    )
+    if dur_match and (has_explicit_verb or mentions_profile or "thoi luong" in text or "moi buoi" in text):
+        patch["session_duration_minutes"] = int(dur_match.group(1) or dur_match.group(2))
+
+    if not _DAY.search(text) and not _WEEK.search(text) and not _REST_COUNT.search(text) and (
+        has_explicit_verb or mentions_profile or re.search(r"\b(?:so ngay tap|muc tieu|tang|giam|chuyen)\b", text)
+    ):
+        days_match = re.search(
+            r"(?:(?:so ngay tap|tap(?:\s+luyen)?)\s*(?:moi tuan|tuan)?\s*(?:thanh|len|xuong|la)?\s*(\d+|mot|hai|ba|bon|nam|sau|bay|tam)\s*(?:ngay|buoi)(?:\s*(?:/|moi)?\s*tuan)?|"
+            r"(\d+|mot|hai|ba|bon|nam|sau|bay|tam)\s*(?:ngay|buoi)\s*(?:/|moi)\s*tuan)",
+            text,
+        )
+        if days_match:
+            word = days_match.group(1) or days_match.group(2)
+            word_map = {**_REST_WORDS, "bay": 7, "tam": 8}
+            val = int(word) if word.isdigit() else word_map.get(word)
+            if val is not None:
+                patch["days_per_week"] = val
+
+    # Equipment extraction (Bodyweight-only or per-clause add/remove for mat/chair/band)
+    if re.search(
+        r"\b(?:chi tap bodyweight|khong co dung cu|khong dung dung cu|bo(?: het| tat ca)? dung cu|xoa(?: het| tat ca)? dung cu|go(?: het| tat ca)? dung cu)\b",
+        text,
+    ):
+        patch["equipment_bodyweight_only"] = True
+    elif _EQUIPMENT_MENTION.search(text) and (_EQUIPMENT_UPDATE_VERB.search(text) or mentions_profile):
+        add_eq: list[ProfileEquipmentKey] = []
+        rem_eq: list[ProfileEquipmentKey] = []
+        mode = "remove" if (_CLAUSE_REM_VERB.search(text) and not _CLAUSE_ADD_VERB.search(text)) else "add"
+        for clause in re.split(r"(?:[,;.]|\b(?:va|nhung|roi)\b)", text):
+            clause = clause.strip()
+            if not clause:
+                continue
+            has_rem = bool(_CLAUSE_REM_VERB.search(clause))
+            has_add = bool(_CLAUSE_ADD_VERB.search(clause))
+            if has_rem and not has_add:
+                mode = "remove"
+            elif has_add and not has_rem:
+                mode = "add"
+            elif has_add and has_rem:
+                # Choose whichever verb appeared last before mentioning items
+                add_pos = max((m.start() for m in _CLAUSE_ADD_VERB.finditer(clause)), default=-1)
+                rem_pos = max((m.start() for m in _CLAUSE_REM_VERB.finditer(clause)), default=-1)
+                mode = "remove" if rem_pos > add_pos else "add"
+            found_codes: list[ProfileEquipmentKey] = []
+            if _EQ_MAT_RE.search(clause):
+                found_codes.append("mat")
+            if _EQ_CHAIR_RE.search(clause):
+                found_codes.append("chair")
+            if _EQ_BAND_RE.search(clause):
+                found_codes.append("band")
+            target = rem_eq if mode == "remove" else add_eq
+            for code in found_codes:
+                if code not in target:
+                    target.append(code)
+        if add_eq:
+            patch["equipment_add"] = add_eq
+        if rem_eq:
+            patch["equipment_remove"] = rem_eq
+
+    # Restriction batch/profile extraction when explicitly talking about profile / clear-all
+    if re.search(r"\b(?:xoa|bo|go)\s+(?:het|tat ca|toan bo)\s+(?:han che|chan thuong|vung dau)\b", text):
+        patch["restrictions_clear_all"] = True
+    elif (mentions_profile or bool(patch)) and re.search(r"\b(?:han che|chan thuong)\b", text):
+        add_inj: list[OfficialInjuryKey] = []
+        rem_inj: list[OfficialInjuryKey] = []
+        mode = "remove" if (_CLAUSE_REM_VERB.search(text) and not _CLAUSE_ADD_VERB.search(text)) else "add"
+        for clause in re.split(r"(?:[,;.]|\b(?:va|nhung|roi)\b)", text):
+            clause = clause.strip()
+            if not clause:
+                continue
+            if _CLAUSE_REM_VERB.search(clause):
+                mode = "remove"
+            elif _CLAUSE_ADD_VERB.search(clause) or re.search(rf"\b{_SYMPTOM}\b", clause):
+                mode = "add"
+            for inj_key in INJURIES:
+                aliases = _JOINT_TERMS[inj_key]
+                if re.search(rf"\b(?:{aliases})\b", clause):
+                    target = rem_inj if mode == "remove" else add_inj
+                    if inj_key not in target:
+                        target.append(inj_key)  # type: ignore[arg-type]
+        if add_inj:
+            patch["restrictions_add"] = add_inj
+        if rem_inj:
+            patch["restrictions_remove"] = rem_inj
+
+    if not patch:
+        return None, email_attempted
+    return ProfilePatch.model_validate(patch), email_attempted
+
+
+def _merge_profile_patches(
+    online_patch: ProfilePatch | None,
+    local_patch: ProfilePatch | None,
+) -> ProfilePatch | None:
+    merged: dict[str, Any] = {}
+    if online_patch is not None:
+        merged.update(online_patch.model_dump(exclude_none=True))
+    if local_patch is not None:
+        # Deterministic regex extraction overrides on overlapping explicit fields
+        merged.update(local_patch.model_dump(exclude_none=True))
+    return ProfilePatch.model_validate(merged) if merged else None
+
+
+def _offline_qa(text: str, raw_message: str = "") -> CapybaraReply:
+    if _EMAIL_CHANGE_REQUEST.search(text):
+        return _reply(
+            "QA_FITNESS_APP",
+            "Email đăng nhập gắn với tài khoản nên không thể đổi qua Capy để bảo vệ tài khoản của bạn.",
+        )
     if _EQUIPMENT_MENTION.search(text) and _EQUIPMENT_UPDATE_VERB.search(text):
-        return _reply("QA_FITNESS_APP", _equipment_guidance(text))
+        return _reply("QA_FITNESS_APP", _unsupported_equipment_guidance(raw_message or text, text))
     if _SKIP_LEGS.search(text) and _EDUCATIONAL.search(text):
         answer = (
             "Tạm bỏ bài chân là bỏ các bài dùng chân khỏi buổi hôm nay. "
@@ -746,18 +1091,16 @@ def classify_intent(message: str, *, today: date | None = None,
     """Check recognized requests against FitSense's scheduling rules."""
     today = today or date.today()
     text = _keep_sets_when_deloading(_normalize(message))
-    if _EQUIPMENT_MENTION.search(text) and _EQUIPMENT_UPDATE_VERB.search(text):
-        return _offline_qa(text)
     if (_DECLINE_CHANGE.search(text) or _KEEP_SCHEDULE.search(text)) and not _CANCEL_DRAFT.fullmatch(text):
         has_qa = bool(
             _match_catalog_exercise(text) or _EDUCATIONAL.search(text) or _FITNESS_QA_COMPANION.search(text)
         )
         if has_qa:
-            qa_reply = _offline_qa(text).reply.removesuffix(SIGNATURE).strip()
+            qa_reply = _offline_qa(text, message).reply.removesuffix(SIGNATURE).strip()
             return _reply("QA_FITNESS_APP", f"Capy sẽ giữ nguyên lịch tập của bạn. {qa_reply}")
-        return _offline_qa(text)
+        return _offline_qa(text, message)
     if _DECLINE_CHANGE.search(text) or _KEEP_SCHEDULE.search(text):
-        return _offline_qa(text)
+        return _offline_qa(text, message)
     if _HYPOTHETICAL.search(text):
         leg_pain = _LEG_PAIN.search(text)
         if leg_pain or _injury(text, mentions_schedule_change=False):
@@ -767,17 +1110,40 @@ def classify_intent(message: str, *, today: date | None = None,
                 f"Nếu thấy đau{region} khi tập, bạn nên dừng động tác gây đau. "
                 "Khi đó, hãy cho Capy biết vị trí đau và bài đang tập để cùng xem lại buổi tập.",
             )
-        return _offline_qa(text)
-    if _EDUCATIONAL.search(text):
-        return _offline_qa(text)
+        return _offline_qa(text, message)
+    if _EDUCATIONAL.search(text) and not _PROFILE_EXPLICIT_VERB.search(text):
+        return _offline_qa(text, message)
 
     if _THIRD_PERSON_PAIN.search(text):
-        return _offline_qa(text)
+        return _offline_qa(text, message)
+
+    profile_patch, email_attempted = _extract_profile_patch(message, text)
+    if profile_patch is not None:
+        unsupported = extract_unsupported_equipment(message)
+        extra = (
+            f" Lưu ý: FitSense chưa có bài cho {', '.join(unsupported)}, nên Capy chỉ đưa phần được hỗ trợ vào bản xem trước nhé."
+            if unsupported
+            else ""
+        )
+        return _reply(
+            "RESCHEDULE_DELOAD",
+            f"Capy đã chuẩn bị bản xem trước cập nhật Hồ sơ cho bạn rồi.{extra}",
+            action="update_profile",
+            params=IntentParams(profile_patch=profile_patch),
+        )
+    if _EQUIPMENT_MENTION.search(text) and _EQUIPMENT_UPDATE_VERB.search(text):
+        return _reply("QA_FITNESS_APP", _unsupported_equipment_guidance(message, text))
+    if email_attempted:
+        return _reply(
+            "QA_FITNESS_APP",
+            "Email đăng nhập gắn với tài khoản nên không thể đổi qua Capy để bảo vệ tài khoản của bạn.",
+        )
+
     recovery = _recovery_injury(text)
     if recovery is not None:
         return recovery
     if _NON_ACTION.search(text):
-        return _offline_qa(text)
+        return _offline_qa(text, message)
     if _SKIP_LEGS.search(text) or _REST_LEGS.search(text):
         if _asks_about_another_day(text, today):
             return _reply("INJURY_REPORT", "Capy chỉ có thể xem trước tạm bỏ bài chân trong buổi hôm nay. Với các buổi khác, bạn có thể mở mục Kế hoạch để chọn bài cần chỉnh.")
@@ -814,14 +1180,32 @@ def classify_intent(message: str, *, today: date | None = None,
         if _asks_about_another_day(text, today):
             return _reply("RESCHEDULE_DELOAD", "Capy chỉ có thể xem trước giảm tải cho buổi hôm nay.")
         return _deload(text)
-    return _offline_qa(text)
+    return _offline_qa(text, message)
 
 
 def _model_plan(online: _OnlineReply, local: CapybaraReply, text: str,
                  today: date, rest_context: IntentParams | None,
-                 move_context: IntentParams | None) -> CapybaraReply | None:
+                 move_context: IntentParams | None,
+                 raw_message: str = "") -> CapybaraReply | None:
     skill = online.skill
     params = online.params or IntentParams()
+    if skill == "update_profile":
+        merged_patch = _merge_profile_patches(params.profile_patch, local.params.profile_patch)
+        if merged_patch is not None:
+            return _reply(
+                "RESCHEDULE_DELOAD",
+                online.reply,
+                action="update_profile",
+                params=IntentParams(profile_patch=merged_patch),
+            )
+        if _EQUIPMENT_MENTION.search(text) and _EQUIPMENT_UPDATE_VERB.search(text):
+            return _reply("QA_FITNESS_APP", _unsupported_equipment_guidance(raw_message or text, text))
+        if _EMAIL_CHANGE_REQUEST.search(text):
+            return _reply(
+                "QA_FITNESS_APP",
+                "Email đăng nhập gắn với tài khoản nên không thể đổi qua Capy để bảo vệ tài khoản của bạn.",
+            )
+        return None
     if skill in {"report_injury", "shoulder_today"}:
         joint = params.joint or local.params.joint or ("shoulder" if skill == "shoulder_today" else None)
         if joint and (joint in INJURIES or joint in FALLBACK_PAIN_MUSCLES):
@@ -964,10 +1348,20 @@ def respond_to_message(
     local = classify_intent(message, today=today, rest_context=rest_context, move_context=move_context)
     local.response_mode = active_mode
     text = _keep_sets_when_deloading(_normalize(message))
-    if _EQUIPMENT_MENTION.search(text) and _EQUIPMENT_UPDATE_VERB.search(text):
+    if (
+        _EQUIPMENT_MENTION.search(text)
+        and _EQUIPMENT_UPDATE_VERB.search(text)
+        and local.action != "update_profile"
+    ):
         return CapybaraReply(
             intent="QA_FITNESS_APP",
-            reply=f"{_equipment_guidance(text)} {SIGNATURE}",
+            reply=f"{_unsupported_equipment_guidance(message, text)} {SIGNATURE}",
+            response_mode=active_mode,
+        )
+    if _EMAIL_CHANGE_REQUEST.search(text) and local.action != "update_profile":
+        return CapybaraReply(
+            intent="QA_FITNESS_APP",
+            reply=f"Email đăng nhập gắn với tài khoản nên không thể đổi qua Capy để bảo vệ tài khoản của bạn. {SIGNATURE}",
             response_mode=active_mode,
         )
     if _KEEP_SCHEDULE.search(text) or _DECLINE_CHANGE.search(text) or _CANCEL_DRAFT.fullmatch(text):
@@ -1042,10 +1436,10 @@ def respond_to_message(
         (_NON_ACTION.search(text) and not is_recovery_action)
         or _THIRD_PERSON_PAIN.search(text)
         or _HYPOTHETICAL.search(text)
-        or (_EDUCATIONAL.search(text) and not explicit_schedule_override)
+        or (_EDUCATIONAL.search(text) and not explicit_schedule_override and local.action != "update_profile")
     )
     if _PAST_REPORT.search(text) and not _REQUEST.search(text):
-        local = _offline_qa(text)
+        local = _offline_qa(text, message)
         local.response_mode = active_mode
         non_action = True
     if _PLAN_QUERY.search(text) and not (_MOVE.search(text) or local.action or local.skill):
@@ -1055,16 +1449,22 @@ def respond_to_message(
         "apply_instant_deload": "deload_today",
         "swap_exercise_for_injury": "report_injury",
         "remove_injury_restriction": "clear_injury",
+        "update_profile": "update_profile",
     }.get(local.action)
     compatible_skills = {local_skill}
     if local.action == "swap_exercise_for_injury" and local.params.joint == "shoulder":
         compatible_skills.add("shoulder_today")
     result = None
     if not non_action and (local_skill is None or online.skill in compatible_skills):
-        result = _model_plan(online, local, text, today, rest_context, move_context)
+        result = _model_plan(online, local, text, today, rest_context, move_context, raw_message=message)
     if result is None and not non_action and _MOVE.search(text):
         return local
-    model_answered_question = online.intent == "QA_FITNESS_APP" and online.skill is None and message.rstrip().endswith("?")
+    model_answered_question = (
+        online.intent == "QA_FITNESS_APP"
+        and online.skill is None
+        and message.rstrip().endswith("?")
+        and local.action != "update_profile"
+    )
     if result is None and local_skill and not (non_action or model_answered_question):
         return local
     if result is None and online.intent == "QA_FITNESS_APP" and online.skill is None:

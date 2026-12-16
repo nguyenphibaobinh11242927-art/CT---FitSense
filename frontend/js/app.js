@@ -6,8 +6,8 @@
 import { API } from "./api.js?v=3.0.4";
 import { Store } from "./state.js?v=3.0.0";
 import { Toast } from "./components/toast.js?v=3.0.2";
-import { Capybara } from "./components/capybara.js?v=3.0.13";
-import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.15";
+import { Capybara } from "./components/capybara.js?v=3.0.14";
+import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.16";
 import { SpaceBg } from "./components/space-bg.js?v=3.1.2";
 
 import { DashboardView } from "./views/dashboard.js?v=3.0.7";
@@ -15,7 +15,7 @@ import { PlannerView } from "./views/planner.js?v=3.0.19";
 import { LibraryView } from "./views/library.js?v=3.0.12";
 import { WorkoutView } from "./views/workout.js?v=3.0.35";
 import { ProgressView } from "./views/progress.js?v=3.0.21";
-import { ProfileView } from "./views/profile.js?v=3.0.9";
+import { ProfileView } from "./views/profile.js?v=3.0.10";
 
 function escapeHtml(value) {
   return String(value ?? "")
@@ -116,7 +116,10 @@ class FitSenseApp {
       ProgressView.lastRenderTime = 0;
       LibraryView.catalog = [];
       LibraryView.allCatalog = [];
-      if (source !== "profile") ProfileView.profileData = null;
+      if (source !== "profile") {
+        ProfileView.profileData = null;
+        void this.loadUserProfileHeader();
+      }
       WorkoutView.markScheduleDirty();
 
       if (this.currentView === "planner" && source !== "planner") void PlannerView.render(true);
