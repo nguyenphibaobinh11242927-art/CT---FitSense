@@ -17,7 +17,9 @@
       ],
       "equipment": [],
       "avoid_if": [
-        "knee"
+        "knee",
+        "lower_back",
+        "ankle"
       ],
       "description": "Bài tập thân dưới tập trung vào nhóm cơ quads, glutes.",
       "steps": [
@@ -51,7 +53,10 @@
       ],
       "equipment": [],
       "avoid_if": [
-        "wrist"
+        "wrist",
+        "shoulder",
+        "lower_back",
+        "neck"
       ],
       "description": "Bài tập bodyweight tập trung vào nhóm cơ chest.",
       "steps": [
@@ -87,7 +92,8 @@
       ],
       "avoid_if": [
         "wrist",
-        "knee"
+        "knee",
+        "shoulder"
       ],
       "description": "Bài tập bodyweight tập trung vào nhóm cơ chest.",
       "steps": [
@@ -120,7 +126,8 @@
       ],
       "equipment": [],
       "avoid_if": [
-        "wrist"
+        "wrist",
+        "shoulder"
       ],
       "description": "Bài tập bodyweight tập trung vào nhóm cơ chest.",
       "steps": [
@@ -154,7 +161,8 @@
         "chair"
       ],
       "avoid_if": [
-        "wrist"
+        "wrist",
+        "shoulder"
       ],
       "description": "Bài tập bodyweight tập trung vào nhóm cơ chest.",
       "steps": [
@@ -187,7 +195,11 @@
       "equipment": [
         "mat"
       ],
-      "avoid_if": [],
+      "avoid_if": [
+        "shoulder",
+        "lower_back",
+        "neck"
+      ],
       "description": "Bài tập bodyweight tập trung vào nhóm cơ core.",
       "steps": [
         "Chống khuỷu tay dưới vai",
@@ -318,7 +330,9 @@
         "quads"
       ],
       "equipment": [],
-      "avoid_if": [],
+      "avoid_if": [
+        "ankle"
+      ],
       "description": "Bài tập bodyweight tập trung vào nhóm cơ calves.",
       "steps": [
         "Đứng thẳng, có thể vịn điểm tựa chắc chắn",
@@ -351,7 +365,9 @@
         "chair"
       ],
       "avoid_if": [
-        "wrist"
+        "wrist",
+        "shoulder",
+        "neck"
       ],
       "description": "Bài tập calisthenics tập trung vào nhóm cơ triceps.",
       "steps": [
@@ -448,7 +464,11 @@
       "equipment": [
         "mat"
       ],
-      "avoid_if": [],
+      "avoid_if": [
+        "shoulder",
+        "lower_back",
+        "neck"
+      ],
       "description": "Bài tập bodyweight tập trung vào nhóm cơ back.",
       "steps": [
         "Nằm sấp, cổ thẳng với lưng",
@@ -480,7 +500,10 @@
       ],
       "equipment": [],
       "avoid_if": [
-        "knee"
+        "knee",
+        "shoulder",
+        "lower_back",
+        "ankle"
       ],
       "description": "Bài tập cardio tập trung vào nhóm cơ calves, quads.",
       "steps": [
@@ -512,7 +535,9 @@
         "core"
       ],
       "equipment": [],
-      "avoid_if": [],
+      "avoid_if": [
+        "ankle"
+      ],
       "description": "Bài tập cardio tập trung vào nhóm cơ quads, hip_flexors.",
       "steps": [
         "Đứng vững, mắt nhìn thẳng",
@@ -544,7 +569,9 @@
       ],
       "equipment": [],
       "avoid_if": [
-        "knee"
+        "knee",
+        "lower_back",
+        "ankle"
       ],
       "description": "Chùng chân lùi (Reverse Lunge) tác động chính lên quads, glutes.",
       "steps": [
@@ -579,7 +606,9 @@
       ],
       "equipment": [],
       "avoid_if": [
-        "knee"
+        "knee",
+        "lower_back",
+        "ankle"
       ],
       "description": "Squat tách chân (Split Squat) tác động chính lên quads, glutes.",
       "steps": [
@@ -617,7 +646,8 @@
         "chair"
       ],
       "avoid_if": [
-        "knee"
+        "knee",
+        "ankle"
       ],
       "description": "Squat chạm ghế (Chair Squat) tác động chính lên quads, glutes.",
       "steps": [
@@ -650,7 +680,10 @@
         "triceps"
       ],
       "equipment": [],
-      "avoid_if": [],
+      "avoid_if": [
+        "shoulder",
+        "neck"
+      ],
       "description": "Đưa tay chữ W đứng (Standing W Raise) tác động chính lên lưng trên, vai và cơ tay sau.",
       "steps": [
         "Đứng thẳng, khuỷu tay gập ngang thân tạo hình chữ W.",
@@ -687,7 +720,8 @@
         "mat"
       ],
       "avoid_if": [
-        "knee"
+        "knee",
+        "lower_back"
       ],
       "description": "Bước gót từ tư thế cầu mông (Hamstring Walkout) tác động chính lên hamstrings, glutes.",
       "steps": [
@@ -788,7 +822,11 @@
       "equipment": [
         "mat"
       ],
-      "avoid_if": [],
+      "avoid_if": [
+        "shoulder",
+        "lower_back",
+        "neck"
+      ],
       "description": "Plank nghiêng khuỷu tay (Side Plank) tác động chính lên core.",
       "steps": [
         "Chống một khuỷu tay ngay dưới vai, chân xếp chồng hoặc gập gối.",
@@ -825,7 +863,10 @@
         "mat"
       ],
       "avoid_if": [
-        "wrist"
+        "wrist",
+        "shoulder",
+        "lower_back",
+        "neck"
       ],
       "description": "Plank chạm vai (Plank Shoulder Tap) tác động chính lên core.",
       "steps": [
@@ -862,7 +903,9 @@
       "equipment": [
         "band"
       ],
-      "avoid_if": [],
+      "avoid_if": [
+        "shoulder"
+      ],
       "description": "Kéo giãn dây trước ngực (Band Pull-apart) tác động chính lên back, shoulders.",
       "steps": [
         "Hai tay cầm dây ngang vai, khuỷu tay hơi mềm.",
@@ -898,7 +941,10 @@
       "equipment": [
         "band"
       ],
-      "avoid_if": [],
+      "avoid_if": [
+        "shoulder",
+        "neck"
+      ],
       "description": "Kéo dây về phía mặt (Band Face Pull) tác động chính lên shoulders, back.",
       "steps": [
         "Cố định dây chắc ở khoảng ngang mặt.",

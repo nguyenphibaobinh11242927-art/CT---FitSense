@@ -108,7 +108,7 @@ class WorkoutPlannerTests(unittest.TestCase):
     def test_stops_before_calling_ai_for_unknown_restrictions_or_no_candidates(self):
         complete = Mock()
         for overrides in (
-            {"injury_regions": ("shoulder",)},
+            {"injury_regions": ("elbow_unknown",)},
             {"injury_regions": "wrist"},
             {"catalog": {"invalid": Exercise("Mã sai", ("wrst",))}},
             {"catalog": {"blocked": self.catalog["wrist_only"]}},

@@ -668,6 +668,16 @@ def _extract_soreness_loads(evaluation: dict[str, Any]) -> dict[str, float]:
             for mk in ("triceps", "biceps"):
                 loads[mk] = max(loads.get(mk, 0.0), round(base_load * 0.7, 2))
             continue
+        if "co chan" in norm or "mat ca" in norm:
+            loads["calves"] = max(loads.get("calves", 0.0), round(base_load * 0.85, 2))
+            continue
+        if "vai gay" in norm:
+            for mk in ("shoulders", "back"):
+                loads[mk] = max(loads.get(mk, 0.0), round(base_load * 0.65, 2))
+            continue
+        if "vai" in norm:
+            loads["shoulders"] = max(loads.get("shoulders", 0.0), base_load)
+            continue
         for mk in _muscles_from_text(norm):
             loads[mk] = max(loads.get(mk, 0.0), base_load)
     return loads

@@ -41,7 +41,7 @@ from src.adaptive_weekly_plan import (
     restructure_schedule_for_new_week,
     start_actual_workout,
 )
-from src.exercise_library import EQUIPMENT, MUSCLES, TIMED_EXERCISE_IDS, compatible_replacements, resolve_exercise
+from src.exercise_library import EQUIPMENT, INJURIES, MUSCLES, TIMED_EXERCISE_IDS, compatible_replacements, resolve_exercise
 from src.planner_view import parse_uploaded_plan
 from src.workout_planner import WEEKLY_PLAN_SCHEMA, WorkoutPlanError
 
@@ -1034,12 +1034,9 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
             if injury_conflicts or missing_equip:
                 old_name = ex.get("name", ex.get("id"))
                 reasons: list[str] = []
-                if "knee" in injury_conflicts:
-                    reasons.append("hạn chế khớp gối")
-                elif "wrist" in injury_conflicts:
-                    reasons.append("hạn chế cổ tay")
-                elif injury_conflicts:
-                    reasons.append(f"hạn chế {', '.join(sorted(injury_conflicts))}")
+                if injury_conflicts:
+                    conflict_labels = ", ".join(INJURIES.get(c, c).lower() for c in sorted(injury_conflicts))
+                    reasons.append(f"hạn chế {conflict_labels}")
                 if missing_equip:
                     equip_labels = ", ".join(EQUIPMENT.get(e, e) for e in sorted(missing_equip))
                     reasons.append(f"thiếu dụng cụ ({equip_labels})")
@@ -1062,6 +1059,25 @@ def realign_schedule_with_profile(email: str, profile_data: dict) -> list[str]:
                         exclude_ids=used_ids,
                         day_focus=day_focus,
                     )
+                if not reps and injury_conflicts:
+                    orig_id = str((cat_ex or ex).get("id") or "").strip().lower()
+                    cross_candidates = [
+                        c for c in catalog
+                        if isinstance(c, dict) and c.get("id")
+                        and str(c["id"]).strip().lower() != orig_id
+                        and str(c["id"]).strip().lower() not in used_ids
+                        and limits.isdisjoint(c.get("avoid_if") or [])
+                        and (available is None or set(c.get("equipment") or []).issubset(available))
+                    ]
+                    if cross_candidates:
+                        cross_candidates.sort(
+                            key=lambda c: (
+                                0 if c.get("difficulty") == "Beginner" else 1,
+                                len(c.get("equipment") or []),
+                                c.get("name", ""),
+                            )
+                        )
+                        reps = [cross_candidates[0]]
                 if reps:
                     rep = reps[0]
                     rep_id_key = str(rep.get("id") or "").strip().lower()

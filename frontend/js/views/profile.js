@@ -6,6 +6,18 @@ import { API } from "../api.js?v=3.0.3";
 import { Store } from "../state.js?v=3.0.0";
 import { Toast } from "../components/toast.js?v=3.0.2";
 
+function isKnownInjuryLabel(raw) {
+  const lower = String(raw || "").trim().toLowerCase();
+  if (!lower) return false;
+  if (lower.includes("cổ tay") || lower.includes("wrist")) return true;
+  if (lower.includes("cổ chân") || lower.includes("mắt cá") || lower.includes("ankle")) return true;
+  if (lower.includes("vai gáy") || lower.includes("neck") || /\bcổ(?!\s+(?:tay|chân)\b)/.test(lower)) return true;
+  if (lower.includes("vai") || lower.includes("shoulder")) return true;
+  if (lower.includes("lưng") || lower.includes("cột sống") || lower.includes("lower_back") || lower.includes("lower back")) return true;
+  if (lower.includes("gối") || lower.includes("knee")) return true;
+  return false;
+}
+
 function escapeHtml(value) {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
@@ -210,12 +222,28 @@ export const ProfileView = {
                 <span>Không có hạn chế nào (Thể trạng hoàn toàn khỏe mạnh)</span>
               </label>
               <label class="checkbox-label">
-                <input type="checkbox" value="Khớp gối yếu (Tránh Squat quá sâu, Jumping)" ${p.restrictions?.some(r => r.includes('gối')) ? 'checked' : ''} class="cb-restr-item" />
+                <input type="checkbox" value="Khớp gối yếu (Tránh Squat quá sâu, Jumping)" ${p.restrictions?.some(r => { const l = String(r).toLowerCase(); return l.includes('gối') || l.includes('knee'); }) ? 'checked' : ''} class="cb-restr-item" />
                 <span>Khớp gối yếu (Tránh Squat quá sâu, Jumping Jacks)</span>
               </label>
               <label class="checkbox-label">
-                <input type="checkbox" value="Cổ tay đau (Hạn chế Push-up sàn phẳng)" ${p.restrictions?.some(r => String(r).toLowerCase().includes('cổ tay')) ? 'checked' : ''} class="cb-restr-item" />
+                <input type="checkbox" value="Cổ tay đau (Hạn chế Push-up sàn phẳng)" ${p.restrictions?.some(r => { const l = String(r).toLowerCase(); return l.includes('cổ tay') || l.includes('wrist'); }) ? 'checked' : ''} class="cb-restr-item" />
                 <span>Cổ tay đau (Hạn chế Push-up sàn phẳng)</span>
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" value="Khớp vai đau (Tránh Dips, chống đẩy nặng vai)" ${p.restrictions?.some(r => { const l = String(r).toLowerCase(); return (l.includes('vai') && !l.includes('vai gáy')) || l.includes('shoulder'); }) ? 'checked' : ''} class="cb-restr-item" />
+                <span>Khớp vai đau (Tránh Dips, chống đẩy nặng vai)</span>
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" value="Đau lưng / Thắt lưng (Tránh ưỡn lưng, bật nhảy)" ${p.restrictions?.some(r => { const l = String(r).toLowerCase(); return l.includes('lưng') || l.includes('cột sống') || l.includes('lower_back'); }) ? 'checked' : ''} class="cb-restr-item" />
+                <span>Đau lưng / Thắt lưng (Tránh ưỡn lưng, bật nhảy)</span>
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" value="Đau cổ / Vai gáy (Tránh tì gập cổ, kéo sát mặt)" ${p.restrictions?.some(r => { const l = String(r).toLowerCase(); return l.includes('vai gáy') || l.includes('neck') || /\bcổ(?!\s+(?:tay|chân)\b)/.test(l); }) ? 'checked' : ''} class="cb-restr-item" />
+                <span>Đau cổ / Vai gáy (Tránh tì gập cổ, kéo sát mặt)</span>
+              </label>
+              <label class="checkbox-label">
+                <input type="checkbox" value="Đau cổ chân (Tránh bật nhảy, nhón bắp chân)" ${p.restrictions?.some(r => { const l = String(r).toLowerCase(); return l.includes('cổ chân') || l.includes('mắt cá') || l.includes('ankle'); }) ? 'checked' : ''} class="cb-restr-item" />
+                <span>Đau cổ chân (Tránh bật nhảy, nhón bắp chân)</span>
               </label>
             </div>
           </div>
@@ -333,7 +361,7 @@ export const ProfileView = {
       const knownRestrValues = new Set(Array.from(cbRestrItems).map((cb) => cb.value));
       const extraRestrictions = Array.isArray(this.profileData?.restrictions)
         ? this.profileData.restrictions.filter(
-            (r) => r && r !== cbRestrAll?.value && !knownRestrValues.has(r)
+            (r) => r && r !== cbRestrAll?.value && !knownRestrValues.has(r) && !isKnownInjuryLabel(r)
           )
         : [];
       const restrictions = [];

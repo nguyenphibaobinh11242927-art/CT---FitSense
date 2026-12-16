@@ -1,10 +1,11 @@
 """Connect SCRUM-12 plan validation to FitSense profiles and weekly schedules."""
 
+import re
 from collections.abc import Callable
 from copy import deepcopy
-from typing import Any
+from typing import Any, Literal
 
-from src.exercise_library import EQUIPMENT, MUSCLES, compatible_replacements, resolve_exercise
+from src.exercise_library import EQUIPMENT, INJURIES, MUSCLES, compatible_replacements, normalize, resolve_exercise
 from src.profile import NO_RESTRICTIONS
 from src.workout_planner import GOALS, Exercise, WorkoutPlanError, generate_workout_plan
 
@@ -17,7 +18,27 @@ _PROFILE_GOALS = {
     "Đốt mỡ": "fat_loss",
     "Giảm mỡ": "fat_loss",
 }
-_PROFILE_RESTRICTIONS = {"Khớp gối yếu": "knee", "Cổ tay đau": "wrist"}
+INJURY_RESTRICTION_LABELS = {
+    "knee": "Khớp gối yếu (Tránh Squat quá sâu, Jumping)",
+    "wrist": "Cổ tay đau (Hạn chế Push-up sàn phẳng)",
+    "shoulder": "Khớp vai đau (Tránh Dips, chống đẩy nặng vai)",
+    "lower_back": "Đau lưng / Thắt lưng (Tránh ưỡn lưng, bật nhảy)",
+    "neck": "Đau cổ / Vai gáy (Tránh tì gập cổ, kéo sát mặt)",
+    "ankle": "Đau cổ chân (Tránh bật nhảy, nhón bắp chân)",
+}
+_PROFILE_RESTRICTIONS = {
+    "Khớp gối yếu": "knee",
+    "Cổ tay đau": "wrist",
+    "Khớp vai đau": "shoulder",
+    "Đau vai": "shoulder",
+    "Đau lưng / Thắt lưng": "lower_back",
+    "Đau lưng dưới": "lower_back",
+    "Đau lưng": "lower_back",
+    "Đau cổ / Vai gáy": "neck",
+    "Đau cổ": "neck",
+    "Đau cổ chân": "ankle",
+    "Cổ chân yếu": "ankle",
+}
 _PROFILE_EQUIPMENT = {
     "Thảm yoga/thể dục": "mat",
     "Dây kháng lực (Resistance Band)": "band",
@@ -100,6 +121,73 @@ def extract_days_per_week(profile: dict | None) -> int | None:
     return n if 2 <= n <= 6 else None
 
 
+def restriction_label_to_injury(raw: Any) -> str | None:
+    """Map a Profile restriction label (or code) to one of the 6 supported injury keys."""
+    if not isinstance(raw, str):
+        return None
+    cleaned = raw.strip()
+    if not cleaned or cleaned == NO_RESTRICTIONS:
+        return None
+    if cleaned in INJURIES:
+        return cleaned
+    prefix = cleaned.split(" (", 1)[0].strip()
+    if prefix in _PROFILE_RESTRICTIONS:
+        return _PROFILE_RESTRICTIONS[prefix]
+    folded = normalize(cleaned)
+    raw_lower = cleaned.casefold()
+    # Match compound phrases ("cổ tay", "cổ chân", "vai gáy") before generic tokens.
+    if "co tay" in folded or "wrist" in folded:
+        return "wrist"
+    if "co chan" in folded or "mat ca" in folded or "ankle" in folded:
+        return "ankle"
+    if (
+        "vai gay" in folded
+        or "co / vai gay" in folded
+        or "neck" in folded
+        or bool(re.search(r"\bcổ(?! (?:tay|chân)\b)", raw_lower))
+        or "dau co" in folded
+        or "moi co" in folded
+    ):
+        return "neck"
+    if "vai" in folded or "shoulder" in folded:
+        return "shoulder"
+    if "lung" in folded or "cot song" in folded or "lower_back" in folded or "lower back" in folded:
+        return "lower_back"
+    if "goi" in folded or "knee" in folded:
+        return "knee"
+    return None
+
+
+def apply_profile_injury_change(
+    profile: dict[str, Any] | None,
+    injury: str,
+    *,
+    mode: Literal["add", "remove"],
+) -> tuple[dict[str, Any], bool, str | None]:
+    """Return (updated_profile, changed, summary_label) without mutating input profile."""
+    updated = deepcopy(profile) if isinstance(profile, dict) else {}
+    if injury not in INJURY_RESTRICTION_LABELS:
+        return updated, False, None
+
+    current = [str(r).strip() for r in (updated.get("restrictions") or []) if isinstance(r, str) and r.strip()]
+    label_vi = INJURIES.get(injury, injury)
+
+    if mode == "add":
+        if any(restriction_label_to_injury(item) == injury for item in current):
+            return updated, False, None
+        cleaned = [item for item in current if item != NO_RESTRICTIONS]
+        cleaned.append(INJURY_RESTRICTION_LABELS[injury])
+        updated["restrictions"] = cleaned
+        return updated, True, f"Thêm hạn chế '{label_vi}' vào Hồ sơ"
+
+    remaining = [item for item in current if restriction_label_to_injury(item) != injury]
+    if len(remaining) == len(current):
+        return updated, False, None
+    non_empty = [item for item in remaining if item != NO_RESTRICTIONS]
+    updated["restrictions"] = non_empty or [NO_RESTRICTIONS]
+    return updated, True, f"Gỡ hạn chế '{label_vi}' khỏi Hồ sơ"
+
+
 def extract_supported_profile_filters(profile: dict | None) -> tuple[set[str] | None, set[str]]:
     """Map profile restrictions/equipment to supported catalog codes without raising."""
     if not profile:
@@ -122,17 +210,9 @@ def extract_supported_profile_filters(profile: dict | None) -> tuple[set[str] | 
 
     limitations: set[str] = set()
     for raw in profile.get("restrictions", []) or []:
-        if raw == NO_RESTRICTIONS:
-            continue
-        mapped = _PROFILE_RESTRICTIONS.get(str(raw).split(" (", 1)[0])
-        if mapped is not None:
-            limitations.add(mapped)
-            continue
-        label = str(raw).lower()
-        if "cổ tay" in label or "wrist" in label:
-            limitations.add("wrist")
-        if "gối" in label or "knee" in label:
-            limitations.add("knee")
+        injury = restriction_label_to_injury(raw)
+        if injury is not None:
+            limitations.add(injury)
     return available, limitations
 
 
@@ -141,7 +221,7 @@ def planner_profile_filters(profile: dict) -> tuple[set[str], set[str]]:
     for restriction in profile.get("restrictions", []):
         if restriction == NO_RESTRICTIONS:
             continue
-        injury = _PROFILE_RESTRICTIONS.get(restriction.split(" (", 1)[0])
+        injury = restriction_label_to_injury(restriction)
         if injury is None:
             raise WorkoutPlanError("Thư viện AI chưa lọc được mọi hạn chế vận động trong hồ sơ của bạn.")
         injuries.add(injury)

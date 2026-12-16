@@ -177,14 +177,18 @@ def test_shoulder_message_previews_today_and_keeps_unrelated_exercises(env):
     plan[2]["exercises"].insert(0, {"id": "push_up", "name": "Hít đất", "sets": 3, "reps": 10})
     message = "nay tôi bị đau vai, có thể đổi tất cả các bài tập hôm nay liên quan tới vai thành các bài khác không"
     reply = client.post(CHAT, headers=TOKEN_A, json={"message": message}).json()
-    assert reply["skill"] == "shoulder_today"
-    assert "Hít đất" in reply["preview"]["changes"][0]
+    assert reply["intent"] == "INJURY_REPORT"
+    assert reply["action"] == "swap_exercise_for_injury"
+    assert reply["params"]["joint"] == "shoulder"
+    assert reply["applied"] is False
+    assert reply["diff"]["changes"][0]["old_exercise"]["id"] == "push_up"
+    assert reply["diff"]["changes"][0]["status"] == "replaced"
     assert [entry["id"] for entry in plan[2]["exercises"]] == ["push_up", "squat"]
     assert confirm(client, reply).json()["applied"] is True
     updated = planner.get_user_schedule(EMAIL_A)
-    assert [entry["id"] for entry in updated[2]["exercises"]] == ["squat"]
-    next_template = capybara.generate_next_week_schedule(updated)
-    assert sorted(ex["id"] for day in next_template for ex in day["exercises"]) == ["push_up", "squat"]
+    updated_ids = [entry["id"] for entry in updated[2]["exercises"]]
+    assert "push_up" not in updated_ids
+    assert "squat" in updated_ids
 
 
 def test_leg_pain_clarifies_then_leg_removal_previews_only_todays_workout(env):

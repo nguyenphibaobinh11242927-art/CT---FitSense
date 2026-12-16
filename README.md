@@ -183,7 +183,7 @@ src/                           # Modules thuật toán & logic tính toán CT c�
 ├── progress_analytics.py      # Thống kê Pandas/Plotly, kỷ lục PRs & chuẩn Streak
 ├── local_ai.py                # Kết nối AI từ backend (Google AI Studio Gemini / Ollama cục bộ)
 └── profile.py                 # Xử lý hồ sơ thể chất, tính BMI & xác thực thông tin cá nhân
-tests/                         # Bộ kiểm thử tự động toàn diện (56 tệp: 35 Python / 513 pytest cases (+233 subtests) + 21 Node.js `.mjs`)
+tests/                         # Bộ kiểm thử tự động toàn diện (57 tệp: 36 Python / 538 pytest cases (+233 subtests) + 21 Node.js `.mjs`)
 docs/                          # Landing Page GitHub Pages (index.html), Slide HTML, Báo cáo cuối kỳ, Logbook & log.pdf
 ```
 

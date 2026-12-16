@@ -16,7 +16,37 @@ MUSCLES = {
     'calves': 'Bắp chân', 'hip_flexors': 'Cơ gập hông',
 }
 EQUIPMENT = {'mat': 'Thảm', 'chair': 'Ghế tựa / Điểm tựa cao', 'band': 'Dây kháng lực'}
-INJURIES = {'wrist': 'Cổ tay', 'knee': 'Khớp gối'}
+INJURIES = {
+    'wrist': 'Cổ tay',
+    'knee': 'Khớp gối',
+    'shoulder': 'Khớp vai',
+    'lower_back': 'Lưng / Thắt lưng',
+    'neck': 'Cổ / Vai gáy',
+    'ankle': 'Cổ chân',
+}
+FALLBACK_PAIN_MUSCLES = {
+    'elbow': frozenset({'triceps', 'biceps'}),
+    'hip': frozenset({'hip_flexors', 'glutes'}),
+    'chest': frozenset({'chest'}),
+    'upper_back': frozenset({'back', 'shoulders'}),
+    'core': frozenset({'core'}),
+    'glutes': frozenset({'glutes'}),
+    'thigh': frozenset({'quads', 'hamstrings'}),
+    'calf': frozenset({'calves'}),
+    'arm': frozenset({'biceps', 'triceps'}),
+}
+PAIN_REGION_LABELS = {
+    **INJURIES,
+    'elbow': 'Khuỷu tay',
+    'hip': 'Khớp hông',
+    'chest': 'Cơ ngực',
+    'upper_back': 'Lưng trên',
+    'core': 'Vùng bụng / Core',
+    'glutes': 'Vùng mông',
+    'thigh': 'Vùng đùi',
+    'calf': 'Bắp chân',
+    'arm': 'Cánh tay',
+}
 LEVELS = ('Beginner', 'Intermediate', 'Advanced')
 
 

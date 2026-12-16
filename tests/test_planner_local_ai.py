@@ -72,7 +72,7 @@ render_planner_view()
 
     def test_unsupported_restriction_stops_before_api_call(self):
         complete = Mock()
-        profile = {"fitness_level": "Beginner", "restrictions": ["Đau lưng dưới"]}
+        profile = {"fitness_level": "Beginner", "restrictions": ["Đau xương sườn chưa hỗ trợ"]}
         with self.assertRaisesRegex(WorkoutPlanError, "hạn chế vận động"):
             generate_ai_schedule(profile, "endurance", load_catalog(), complete)
         complete.assert_not_called()

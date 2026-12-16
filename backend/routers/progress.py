@@ -898,6 +898,21 @@ STRETCHING_RECOMMENDATIONS = {
         "stretch_name": "Wrist Flexor & Extensor Stretch (Giãn duỗi cổ tay)",
         "guide": "Duỗi thẳng một tay về trước, dùng tay kia bẻ nhẹ các ngón tay ngược về sau rồi gập xuống dưới, 20 giây mỗi chiều.",
     },
+    "Khớp vai": {
+        "rest_hours": 24,
+        "stretch_name": "Cross-Body Shoulder & Pendulum Stretch (Giãn nhẹ khớp vai)",
+        "guide": "Kéo ngang một tay trước ngực giữ 25 giây mỗi bên, kết hợp thả lỏng tay đung đưa nhẹ theo vòng tròn.",
+    },
+    "Cổ / Vai gáy": {
+        "rest_hours": 24,
+        "stretch_name": "Upper Trap & Gentle Neck Release (Thả lỏng cổ gáy)",
+        "guide": "Ngồi thẳng lưng, nghiêng nhẹ đầu sang hai bên giữ 20 giây mỗi bên, tránh gập giật mạnh vùng cổ.",
+    },
+    "Cổ chân": {
+        "rest_hours": 24,
+        "stretch_name": "Gentle Ankle Circles & Calf Release (Xoay cổ chân & giãn nhẹ)",
+        "guide": "Ngồi nhấc chân khỏi sàn, xoay chậm cổ chân theo hai chiều 10 vòng mỗi bên và tránh bật nhảy.",
+    },
     "Không đau mỏi gì đặc biệt": {
         "rest_hours": 24,
         "stretch_name": "Full Body Light Shakeout (Thả lỏng toàn thân & Hít thở sâu)",
@@ -917,6 +932,9 @@ def get_evaluation_metadata():
             "Lưng & Cột sống",
             "Khớp gối",
             "Cổ tay",
+            "Khớp vai",
+            "Cổ / Vai gáy",
+            "Cổ chân",
             "Không đau mỏi gì đặc biệt",
         ],
         "doms_severity_options": {

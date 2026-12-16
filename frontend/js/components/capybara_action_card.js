@@ -27,6 +27,26 @@ const JOINT_SWAP_FALLBACKS = Object.freeze({
     new: "Dead Bug (Bọ chết siết bụng)",
     note: "Bảo vệ đĩa đệm và cơ thắt lưng dưới",
   },
+  neck: {
+    old: "Superman / Face Pull",
+    new: "Glute Bridge (Cầu mông)",
+    note: "Giảm áp lực căng mỏi vùng cổ và vai gáy",
+  },
+  ankle: {
+    old: "Jumping Jacks / Calf Raise",
+    new: "Glute Bridge (Cầu mông)",
+    note: "Tránh bật nhảy và tải trọng lên cổ chân",
+  },
+  elbow: {
+    old: "Bench Dips (Dips trên ghế)",
+    new: "Glute Bridge / Core an toàn",
+    note: "Giảm áp lực gập duỗi lên khớp khuỷu tay",
+  },
+  hip: {
+    old: "Reverse Lunge / Squat",
+    new: "Self-Resisted Curl / Core nhẹ",
+    note: "Giảm áp lực gập duỗi sâu tại khớp hông",
+  },
 });
 
 function cleanText(value, fallback = "") {
@@ -186,6 +206,34 @@ export function normalizeActionCard(source) {
       actionType: action,
       title: isApplied ? "Đã đổi bài tập an toàn" : "Đề xuất đổi bài tập an toàn",
       badge: "🛡️ Bảo vệ khớp",
+      old: oldEx,
+      new: newEx,
+      day,
+      note,
+    };
+  }
+
+  if (action === "remove_injury_restriction") {
+    const oldEx = firstText(
+      [result.old_exercise, source.old_exercise, params.old_exercise],
+      "Hạn chế chấn thương cũ"
+    );
+    const newEx = firstText(
+      [result.new_exercise, source.new_exercise, params.new_exercise],
+      "Đã gỡ khỏi Hồ sơ & Khôi phục"
+    );
+    const day = firstText(
+      [result.target_day, result.day, source.target_day, source.day],
+      "Hồ sơ thể chất"
+    );
+    const note = firstText(
+      [result.note, result.reason, source.note, source.reason],
+      "Đã gỡ hạn chế khỏi Hồ sơ sau khi bạn xác nhận hết đau"
+    );
+    return {
+      actionType: action,
+      title: isApplied ? "Đã cập nhật Hồ sơ & Hồi phục" : "Đề xuất gỡ hạn chế Hồ sơ",
+      badge: "🌿 Phục hồi an toàn",
       old: oldEx,
       new: newEx,
       day,

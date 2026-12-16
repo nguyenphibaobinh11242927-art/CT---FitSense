@@ -137,16 +137,18 @@ def get_exercise_detail(exercise_id: str, request: Request = None):
             available, limitations = extract_supported_profile_filters(profile)
             
             avoid_if = set(ex.get("avoid_if", []))
-            has_warning = bool(limitations.intersection(avoid_if))
+            matched_injuries = sorted(limitations & avoid_if)
+            has_warning = bool(matched_injuries)
             alts = suggest_alternatives(ex, catalog, available_equipment=available, limitations=limitations)
             svg_content = muscle_svg(ex.get("primary_muscles", []), ex.get("secondary_muscles", []))
+            matched_labels = ", ".join(INJURIES.get(code, code).lower() for code in matched_injuries)
             
             return {
                 **ex,
                 "muscle_svg": svg_content,
                 "has_personal_warning": has_warning,
                 "personal_warning_message": (
-                    "⚠️ Hồ sơ của bạn có ghi nhận hạn chế liên quan (như khớp gối/cổ tay). "
+                    f"⚠️ Hồ sơ của bạn có ghi nhận hạn chế liên quan ({matched_labels}). "
                     "Không nên tự thực hiện bài này khi chưa được chuyên gia đánh giá hoặc hãy chọn bài thay thế bên dưới."
                     if has_warning else None
                 ),

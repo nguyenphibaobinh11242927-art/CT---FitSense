@@ -15,13 +15,19 @@ from pydantic import BaseModel, Field, StringConstraints, computed_field
 from backend import weekly_action_storage
 from backend.routers import planner, progress
 from backend.routers.auth import resolve_authenticated_session
-from src.capybara_actions import ActionError, apply_instant_deload, move_workout_day, swap_exercise_for_injury
+from src.capybara_actions import (
+    ActionError,
+    apply_instant_deload,
+    move_workout_day,
+    restore_exercises_for_recovered_injury,
+    swap_exercise_for_injury,
+)
 from src.adaptive_weekly_plan import generate_next_week_schedule
 from src.capybara_agent import (
     Action, CapybaraReply, IntentParams, requested_schedule_day, requests_preview_confirmation, respond_to_message,
 )
 from src.capybara_coaching import review_workout_exercises, schedule_rest_days, weekly_review, workout_brief
-from src.exercise_library import INJURIES
+from src.exercise_library import FALLBACK_PAIN_MUSCLES, INJURIES, PAIN_REGION_LABELS
 from src.local_ai import LocalAIServiceError
 from src.capybara_history import (
     append_chat_exchange,
@@ -33,8 +39,12 @@ from src.capybara_history import (
 )
 from src.capybara_widget import CAPY_SVG_HAPPY, CAPY_SVG_SAD
 from src.progress_analytics import compute_streak
-from src.planner_generation import planner_profile_filters
-from src.profile import load_profile
+from src.planner_generation import (
+    apply_profile_injury_change,
+    extract_supported_profile_filters,
+    planner_profile_filters,
+)
+from src.profile import load_profile, save_profile
 from src.workout_planner import WorkoutPlanError
 
 logger = logging.getLogger("fitsense.capybara")
@@ -195,6 +205,9 @@ class PlanDraft:
     changes: list[dict[str, Any]]
     action: Action | None
     params: IntentParams
+    profile_original: dict[str, Any] | None = None
+    profile_updated: dict[str, Any] | None = None
+    profile_change_label: str | None = None
 
 
 class PlanDecision(BaseModel):
@@ -250,19 +263,41 @@ def _describe_change(change):
         label = "Bỏ khỏi buổi hôm nay" if change.get("status") == "skip_today" else "Tạm ngừng"
         return f"{name}: {original} → {label}"
     replacement = new.get("name") or new.get("id") or original
-    if change.get("status") == "replaced":
+    status = change.get("status")
+    if status == "restored":
+        return f"{name}: Khôi phục {replacement} (thay {original})"
+    if status == "replaced":
+        if change.get("swap_tier") == "cross_region":
+            return f"{name}: {original} → {replacement} (đổi bài bổ trợ an toàn ngoài vùng đau)"
         return f"{name}: {original} → {replacement}"
     return f"{name}: {original}, {old.get('reps')} → {new.get('reps')} rep"
 
 
 def _describe_preview(draft: PlanDraft) -> dict:
-    return {"id": draft.id, "changes": [_describe_change(change) for change in draft.changes]}
+    lines = [_describe_change(change) for change in draft.changes]
+    if draft.profile_change_label:
+        lines.insert(0, f"Hồ sơ: {draft.profile_change_label}")
+    return {"id": draft.id, "changes": lines}
+
+
+def _safe_filters_for_capybara(raw_profile: dict[str, Any] | None) -> tuple[set[str], set[str]]:
+    if not isinstance(raw_profile, dict):
+        return set(), set()
+    try:
+        equipment, limits = planner_profile_filters(raw_profile)
+    except WorkoutPlanError:
+        avail, limits = extract_supported_profile_filters(raw_profile)
+        equipment = avail if avail is not None else set()
+    return equipment, limits
 
 
 def _preview_chat_action(email, token, reply, today):
     params = reply.params
     summary = "Capy đã chuẩn bị thay đổi. Bạn xem trước rồi chọn Áp dụng nhé."
     next_week = False
+    profile_original: dict[str, Any] | None = None
+    profile_updated: dict[str, Any] | None = None
+    profile_change_label: str | None = None
     if reply.skill == "rest_days":
         has_specific_days = bool(params.train_days or params.specific_rest_days)
         needs_single_rest_day = not has_specific_days and params.rest_days == 1 and not params.rest_day
@@ -323,10 +358,69 @@ def _preview_chat_action(email, token, reply, today):
             else:
                 summary = f"{week_label} ({monday:%d/%m}) sẽ có {params.rest_days} ngày nghỉ. Bạn xem các buổi thay đổi bên dưới nhé."
         elif reply.action == "swap_exercise_for_injury":
-            equipment, limits = planner_profile_filters(load_profile(email) or {})
+            raw_profile = load_profile(email)
+            equipment, limits = _safe_filters_for_capybara(raw_profile)
             updated, changes = swap_exercise_for_injury(
-                schedule, params.joint, planner.get_catalog(), today.weekday(), equipment, limits,
+                schedule,
+                params.joint,
+                planner.get_catalog(),
+                today.weekday(),
+                equipment,
+                limits,
+                affected_muscles=FALLBACK_PAIN_MUSCLES.get(params.joint),
             )
+            has_real_profile = isinstance(raw_profile, dict) and any(
+                k in raw_profile for k in ("restrictions", "email", "fitness_level")
+            )
+            if has_real_profile and params.joint in INJURIES:
+                cand_profile, profile_changed, label = apply_profile_injury_change(
+                    raw_profile, params.joint, mode="add",
+                )
+                if profile_changed:
+                    profile_original = deepcopy(raw_profile)
+                    profile_updated = cand_profile
+                    profile_change_label = label
+            if changes and profile_updated is not None:
+                summary = "Capy đã chuẩn bị cập nhật hạn chế vào Hồ sơ và thay thế các bài ảnh hưởng trong tuần. Bạn xem trước rồi chọn Áp dụng nhé."
+            elif not changes and profile_updated is not None:
+                summary = "Lịch tập sắp tới chưa có bài gây áp lực, nhưng Capy đề xuất lưu hạn chế này vào Hồ sơ để bảo vệ các tuần sau. Bạn bấm Áp dụng nhé."
+        elif reply.action == "remove_injury_restriction":
+            if params.joint not in INJURIES:
+                label = PAIN_REGION_LABELS.get(params.joint or "", params.joint or "vùng này").lower()
+                return {
+                    "applied": False,
+                    "action": None,
+                    "reply": f"Tuyệt vời! Vùng {label} đã ổn thì bạn có thể quay lại tập nhẹ nhàng theo lịch nhé. 🦫✨",
+                }
+            raw_profile = load_profile(email)
+            equipment, limits = _safe_filters_for_capybara(raw_profile)
+            has_real_profile = isinstance(raw_profile, dict) and any(
+                k in raw_profile for k in ("restrictions", "email", "fitness_level")
+            )
+            if has_real_profile:
+                cand_profile, profile_changed, label = apply_profile_injury_change(
+                    raw_profile, params.joint, mode="remove",
+                )
+                if profile_changed:
+                    profile_original = deepcopy(raw_profile)
+                    profile_updated = cand_profile
+                    profile_change_label = label
+            remaining_limits = limits - {params.joint}
+            updated, changes = restore_exercises_for_recovered_injury(
+                schedule, params.joint, planner.get_catalog(), today.weekday(), equipment,
+                remaining_limits=remaining_limits,
+            )
+            if not profile_updated and not changes:
+                joint_label = INJURIES.get(params.joint, params.joint).lower()
+                return {
+                    "applied": False,
+                    "action": None,
+                    "reply": f"Tuyệt vời! Hồ sơ hiện không ghi nhận hạn chế {joint_label}, bạn có thể quay lại tập nhẹ nhàng theo lịch nhé. 🦫✨",
+                }
+            if profile_updated is not None and changes:
+                summary = "Tuyệt vời! Capy đề xuất gỡ hạn chế khỏi Hồ sơ và khôi phục các bài tập cũ trong tuần. Bạn xem trước rồi chọn Áp dụng nhé."
+            elif profile_updated is not None:
+                summary = "Tuyệt vời! Capy đã chuẩn bị gỡ hạn chế khỏi Hồ sơ của bạn. Bạn xem trước rồi chọn Áp dụng nhé."
         elif reply.action == "move_workout_day":
             updated, changes = move_workout_day(schedule, params.from_day, params.to_day)
         elif reply.action == "apply_instant_deload":
@@ -339,7 +433,7 @@ def _preview_chat_action(email, token, reply, today):
         else:
             _REST_CONTEXT.pop(token, None)
         _MOVE_CONTEXT.pop(token, None)
-        if not changes:
+        if not changes and profile_updated is None:
             if reply.skill in {"shoulder_today", "legs_today"}:
                 return {"applied": False, "reply": f"{summary} 🦫✨"}
             if reply.action == "apply_instant_deload":
@@ -351,13 +445,15 @@ def _preview_chat_action(email, token, reply, today):
                 if today_day.get("instant_deload_applied"):
                     return {"applied": False, "reply": "Buổi hôm nay đã được giảm tải trước đó rồi nên Capy giữ nguyên để tránh giảm quá sâu. 🦫✨"}
             if reply.action == "swap_exercise_for_injury" and params.joint:
-                joint_label = INJURIES.get(params.joint, params.joint).lower()
-                equipment, limits = planner_profile_filters(load_profile(email) or {})
-                combined_limits = set(limits) | {params.joint}
+                joint_label = PAIN_REGION_LABELS.get(params.joint, params.joint).lower()
+                equipment, limits = _safe_filters_for_capybara(load_profile(email))
+                combined_limits = set(limits) | ({params.joint} if params.joint in INJURIES else set())
+                pain_muscles = FALLBACK_PAIN_MUSCLES.get(params.joint, frozenset())
                 safe_names = [
                     ex["name"]
                     for ex in planner.get_catalog()
                     if combined_limits.isdisjoint(ex.get("avoid_if", []))
+                    and pain_muscles.isdisjoint(ex.get("primary_muscles", []))
                     and set(ex.get("equipment", [])).issubset(equipment)
                 ][:3]
                 suggestion = f" Nếu muốn tập thêm bài nhẹ an toàn cho {joint_label}, bạn có thể thử: {', '.join(safe_names)}." if safe_names else ""
@@ -370,6 +466,9 @@ def _preview_chat_action(email, token, reply, today):
         draft = PlanDraft(
             token_urlsafe(24), monotonic() + _DRAFT_TTL, today, next_week,
             deepcopy(schedule), updated, changes, reply.action, params,
+            profile_original=profile_original,
+            profile_updated=profile_updated,
+            profile_change_label=profile_change_label,
         )
         _remember(_PENDING_PLANS, token, draft)
     return {
@@ -625,24 +724,29 @@ def confirm_chat_plan(
             _MOVE_CONTEXT.pop(token, None)
             result = {"intent": "RESCHEDULE_DELOAD", "applied": False, "reply": "Capy đã bỏ bản xem trước. 🦫✨"}
             return _save_chat_reply(email, "Bỏ qua đề xuất", result)
+        has_schedule_changes = bool(draft.changes)
         try:
-            if _target_schedule(email, today, draft.next_week) != draft.original:
-                _PENDING_PLANS.pop(token, None)
-                raise HTTPException(409, "Lịch đã thay đổi từ khi xem trước. Hãy yêu cầu Capy tạo lại.")
             target_date = _monday(today) + timedelta(days=7) if draft.next_week else today
-            weekly_action_storage.save_plan(email, draft.updated, target_date)
+            if has_schedule_changes:
+                if _target_schedule(email, today, draft.next_week) != draft.original:
+                    _PENDING_PLANS.pop(token, None)
+                    raise HTTPException(409, "Lịch đã thay đổi từ khi xem trước. Hãy yêu cầu Capy tạo lại.")
+                weekly_action_storage.save_plan(email, draft.updated, target_date)
+            if draft.profile_updated is not None:
+                save_profile(email, draft.profile_updated)
         except (OSError, ValueError) as exc:
             logger.exception("Could not save Capybara plan for %s", user_history_key(email)[:16])
             raise HTTPException(503, "Capy chưa lưu được lịch. Bạn có thể thử Áp dụng lại.") from exc
-        if not draft.next_week:
-            planner.USER_SCHEDULES[email] = draft.updated
-            progress.clear_auto_applied_baselines(email)
-        else:
-            current_week = (
-                weekly_action_storage.read_latest_week_number(email, today)
-                or planner.USER_WEEK_NUMBERS.get(email, 1)
-            )
-            weekly_action_storage.save_week_number(email, current_week + 1, target_date)
+        if has_schedule_changes:
+            if not draft.next_week:
+                planner.USER_SCHEDULES[email] = draft.updated
+                progress.clear_auto_applied_baselines(email)
+            else:
+                current_week = (
+                    weekly_action_storage.read_latest_week_number(email, today)
+                    or planner.USER_WEEK_NUMBERS.get(email, 1)
+                )
+                weekly_action_storage.save_week_number(email, current_week + 1, target_date)
         _PENDING_PLANS.pop(token, None)
         _REST_CONTEXT.pop(token, None)
         _MOVE_CONTEXT.pop(token, None)
@@ -651,13 +755,44 @@ def confirm_chat_plan(
     details = None
     if visible:
         details = {"target_day": draft.params.to_day or visible["target_day"]}
-        if visible.get("status") == "replaced":
+        if visible.get("status") in {"replaced", "restored"}:
             details.update(
                 old_exercise=visible["old_exercise"].get("name") or visible["old_exercise"].get("id") or "Bài tập",
                 new_exercise=visible["new_exercise"].get("name") or visible["new_exercise"].get("id") or "Bài tập",
             )
-    message = "Capy đã lưu lịch cho tuần sau." if draft.next_week else "Capy đã cập nhật lịch tập."
-    resolved_intent = "INJURY_REPORT" if draft.action == "swap_exercise_for_injury" else "RESCHEDULE_DELOAD"
+        if draft.profile_change_label:
+            details["note"] = draft.profile_change_label
+    elif draft.profile_change_label:
+        label = INJURIES.get(draft.params.joint or "", draft.params.joint or "chấn thương")
+        if draft.action == "remove_injury_restriction":
+            details = {
+                "target_day": "Hồ sơ thể chất",
+                "old_exercise": f"Hạn chế: {label}",
+                "new_exercise": "Đã gỡ hạn chế (An toàn)",
+                "note": draft.profile_change_label,
+            }
+        else:
+            details = {
+                "target_day": "Hồ sơ thể chất",
+                "old_exercise": "Chưa ghi nhận hạn chế",
+                "new_exercise": f"Hạn chế: {label}",
+                "note": draft.profile_change_label,
+            }
+    if draft.action == "remove_injury_restriction":
+        if draft.profile_updated is not None and has_schedule_changes:
+            message = "Capy đã gỡ hạn chế khỏi Hồ sơ và khôi phục các bài tập phù hợp."
+        else:
+            message = "Capy đã gỡ hạn chế khỏi Hồ sơ thể chất của bạn."
+    elif draft.profile_updated is not None and has_schedule_changes:
+        message = "Capy đã thêm hạn chế vào Hồ sơ và cập nhật bài tập an toàn."
+    elif draft.profile_updated is not None:
+        message = "Capy đã lưu hạn chế vào Hồ sơ để bảo vệ các tuần tập tiếp theo."
+    else:
+        message = "Capy đã lưu lịch cho tuần sau." if draft.next_week else "Capy đã cập nhật lịch tập."
+    resolved_intent = (
+        "INJURY_REPORT" if draft.action in {"swap_exercise_for_injury", "remove_injury_restriction"}
+        else "RESCHEDULE_DELOAD"
+    )
     return _save_chat_reply(email, "Áp dụng đề xuất", {
         "intent": resolved_intent, "applied": True, "diff": {"changes": draft.changes},
         "action": draft.action, "params": draft.params, "action_result": details,

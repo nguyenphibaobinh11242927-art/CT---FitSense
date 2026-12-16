@@ -606,6 +606,36 @@ export const ProgressView = {
                   <span class="soreness-check-indicator"></span>
                 </label>
 
+                <label class="soreness-card" data-val="Khớp vai">
+                  <input type="checkbox" name="soreness_item" value="Khớp vai" style="display: none;" />
+                  <span class="soreness-icon">🦾</span>
+                  <div class="soreness-info">
+                    <div class="soreness-title">Khớp vai</div>
+                    <div class="soreness-sub">Mỏi vai khi đẩy / giữ Plank</div>
+                  </div>
+                  <span class="soreness-check-indicator"></span>
+                </label>
+
+                <label class="soreness-card" data-val="Cổ / Vai gáy">
+                  <input type="checkbox" name="soreness_item" value="Cổ / Vai gáy" style="display: none;" />
+                  <span class="soreness-icon">🦒</span>
+                  <div class="soreness-info">
+                    <div class="soreness-title">Cổ / Vai gáy</div>
+                    <div class="soreness-sub">Căng vùng gáy và cầu vai trên</div>
+                  </div>
+                  <span class="soreness-check-indicator"></span>
+                </label>
+
+                <label class="soreness-card" data-val="Cổ chân">
+                  <input type="checkbox" name="soreness_item" value="Cổ chân" style="display: none;" />
+                  <span class="soreness-icon">🦶</span>
+                  <div class="soreness-info">
+                    <div class="soreness-title">Cổ chân</div>
+                    <div class="soreness-sub">Căng sau bật nhảy / nhón chân</div>
+                  </div>
+                  <span class="soreness-check-indicator"></span>
+                </label>
+
                 <label class="soreness-card active recovery-card" data-val="Không đau mỏi gì đặc biệt" style="grid-column: 1 / -1;">
                   <input type="checkbox" name="soreness_item" value="Không đau mỏi gì đặc biệt" checked style="display: none;" />
                   <span class="soreness-icon">✨</span>

@@ -10,7 +10,7 @@ from jsonschema import Draft202012Validator, ValidationError
 
 GOALS = {"endurance": "Sức bền", "flexibility": "Dẻo dai", "fat_loss": "Giảm mỡ"}
 EXPERIENCE_LEVELS = frozenset({"beginner", "intermediate", "advanced"})
-INJURY_REGIONS = frozenset({"wrist", "knee"})
+INJURY_REGIONS = frozenset({"wrist", "knee", "shoulder", "lower_back", "neck", "ankle"})
 
 
 @dataclass(frozen=True)

@@ -1,6 +1,14 @@
 """Các thao tác lịch tập độc lập với AI và giao diện."""
 from copy import deepcopy
-from src.exercise_library import resolve_exercise, LEVELS, MUSCLES, EQUIPMENT
+from src.exercise_library import (
+    EQUIPMENT,
+    FALLBACK_PAIN_MUSCLES,
+    INJURIES,
+    LEVELS,
+    MUSCLES,
+    PAIN_REGION_LABELS,
+    resolve_exercise,
+)
 from src.adaptive_weekly_plan import DAYS as DEFAULT_DAYS
 
 
@@ -27,22 +35,49 @@ def _day(schedule, name):
     raise ActionError('Ngày tập không hợp lệ.')
 
 
-def _replacement(original, catalog, limits, equipment, exclude_ids=()):
+_CROSS_REGION_PREFERRED_MUSCLES = frozenset({'core', 'glutes', 'calves', 'biceps', 'quads'})
+
+
+def _select_safe_replacement(original, catalog, limits, equipment, exclude_ids=(), pain_muscles=()):
     primary, secondary = set(original['primary_muscles']), set(original['secondary_muscles'])
     excluded = set(exclude_ids)
-    ranked = []
+    pain_set = set(pain_muscles)
+    orig_level = LEVELS.index(original['difficulty'])
+    tier1, tier2, tier3 = [], [], []
     for candidate in catalog:
         if (candidate['id'] == original['id'] or candidate['id'] in excluded
                 or limits.intersection(candidate['avoid_if'])
                 or not set(candidate['equipment']).issubset(equipment)
-                or LEVELS.index(candidate['difficulty']) > LEVELS.index(original['difficulty'])):
+                or pain_set.intersection(candidate['primary_muscles'] + candidate['secondary_muscles'])):
             continue
         cp, cs = set(candidate['primary_muscles']), set(candidate['secondary_muscles'])
+        cand_level = LEVELS.index(candidate['difficulty'])
         score = 4 * len(primary & cp) + 2 * len(primary & cs) + len(secondary & cp) + len(secondary & cs)
-        # Cần ít nhất một nhóm cơ chính chung; ưu tiên phương án đã có trong thư viện
-        if primary & cp:
-            ranked.append((candidate['id'] not in original['alternatives'], -score, candidate['id'], candidate))
-    return min(ranked, key=lambda row: row[:3])[3] if ranked else None
+        if primary & cp and cand_level <= orig_level:
+            tier1.append((candidate['id'] not in original['alternatives'], -score, candidate['id'], candidate))
+        elif (primary | secondary) & (cp | cs):
+            tier2.append((cand_level > orig_level, bool(pain_set & cs), -score, candidate['id'], candidate))
+        else:
+            tier3.append((
+                bool(pain_set & cs),
+                0 if candidate['difficulty'] == 'Beginner' else 1,
+                0 if cp & _CROSS_REGION_PREFERRED_MUSCLES else 1,
+                len(candidate['equipment']),
+                candidate['id'],
+                candidate,
+            ))
+    if tier1:
+        return min(tier1, key=lambda row: row[:3])[-1], 'same_muscle'
+    if tier2:
+        return min(tier2, key=lambda row: row[:4])[-1], 'secondary_muscle'
+    if tier3:
+        return min(tier3, key=lambda row: row[:5])[-1], 'cross_region'
+    return None, None
+
+
+def _replacement(original, catalog, limits, equipment, exclude_ids=()):
+    candidate, _tier = _select_safe_replacement(original, catalog, limits, equipment, exclude_ids=exclude_ids)
+    return candidate
 
 
 def _prescription(old, candidate):
@@ -56,11 +91,13 @@ def _prescription(old, candidate):
             'difficulty': candidate['difficulty'], 'form_tip': candidate['steps'][0]}
 
 
-def swap_exercise_for_injury(schedule, injury, catalog, today_index, equipment, existing_limits=()):
+def swap_exercise_for_injury(schedule, injury, catalog, today_index, equipment, existing_limits=(), *, affected_muscles=None):
     validate_schedule(schedule)
-    if injury not in {'knee', 'wrist'} or not 0 <= today_index < 7:
+    pain_muscles = set(affected_muscles or FALLBACK_PAIN_MUSCLES.get(injury, ()))
+    if (injury not in INJURIES and not pain_muscles) or not 0 <= today_index < 7:
         raise ActionError('Chấn thương hoặc ngày không được hỗ trợ.')
-    limits = set(existing_limits) | {injury}
+    limits = set(existing_limits) | ({injury} if injury in INJURIES else set())
+    region_label = PAIN_REGION_LABELS.get(injury, injury)
     plan, diff = deepcopy(schedule), []
     for day in plan:
         if DEFAULT_DAYS.index(day['day']) < today_index or _completed(day) or day.get('is_rest'):
@@ -71,18 +108,89 @@ def swap_exercise_for_injury(schedule, injury, catalog, today_index, equipment, 
         ]
         for i, old in enumerate(day['exercises']):
             original = resolve_exercise(old.get('id') or old.get('name', ''), catalog)
-            if original and not limits.intersection(original['avoid_if']):
-                continue
+            if original:
+                injury_hit = bool(limits.intersection(original['avoid_if']))
+                muscle_hit = bool(pain_muscles.intersection(original['primary_muscles'] + original['secondary_muscles']))
+                if not injury_hit and not muscle_hit:
+                    continue
             if old.get('paused'):
                 continue
             exclude_ids = {eid for idx, eid in enumerate(day_ids) if idx != i and eid}
-            candidate = _replacement(original, catalog, limits, equipment, exclude_ids=exclude_ids) if original else None
-            new = _prescription(old, candidate) if candidate else {**old, 'paused': True, 'pause_reason': 'Chưa xác định bài thay thế phù hợp; không thực hiện khi đang đau.'}
+            candidate, swap_tier = (
+                _select_safe_replacement(original, catalog, limits, equipment, exclude_ids=exclude_ids, pain_muscles=pain_muscles)
+                if original else (None, None)
+            )
+            if candidate:
+                new = _prescription(old, candidate)
+                new['injury_swap_origin'] = {'injury': injury, 'original_exercise': deepcopy(old)}
+                if swap_tier == 'cross_region':
+                    new['substitute'] = f'Chuyển sang bài bổ trợ an toàn ngoài vùng đau ({region_label})'
+            else:
+                new = {
+                    **old,
+                    'paused': True,
+                    'pause_reason': f'Chưa xác định bài thay thế an toàn cho vùng {region_label}; không thực hiện khi đang đau.',
+                    'injury_swap_origin': {'injury': injury, 'original_exercise': deepcopy(old)},
+                }
             day['exercises'][i] = new
             if candidate:
                 day_ids[i] = candidate['id']
-            diff.append({'target_day': day['day'], 'exercise_index': i, 'old_exercise': old,
-                         'new_exercise': new if candidate else None, 'status': 'replaced' if candidate else 'paused'})
+            diff.append({
+                'target_day': day['day'],
+                'exercise_index': i,
+                'old_exercise': old,
+                'new_exercise': new if candidate else None,
+                'status': 'replaced' if candidate else 'paused',
+                'swap_tier': swap_tier,
+                'injury': injury,
+            })
+    return plan, diff
+
+
+def restore_exercises_for_recovered_injury(schedule, injury, catalog, today_index, equipment, remaining_limits=()):
+    validate_schedule(schedule)
+    if not 0 <= today_index < 7:
+        raise ActionError('Ngày tập không hợp lệ.')
+    limits = set(remaining_limits)
+    plan, diff = deepcopy(schedule), []
+    for day in plan:
+        if DEFAULT_DAYS.index(day['day']) < today_index or _completed(day) or day.get('is_rest'):
+            continue
+        day_ids = [
+            (resolve_exercise(ex.get('id') or ex.get('name', ''), catalog) or {}).get('id') or ex.get('id')
+            for ex in day['exercises']
+        ]
+        for i, old in enumerate(day['exercises']):
+            origin = old.get('injury_swap_origin')
+            if not isinstance(origin, dict) or origin.get('injury') != injury:
+                continue
+            orig_ex = origin.get('original_exercise')
+            if not isinstance(orig_ex, dict):
+                continue
+            orig_cat = resolve_exercise(orig_ex.get('id') or orig_ex.get('name', ''), catalog)
+            if orig_cat:
+                if limits.intersection(orig_cat.get('avoid_if', [])) or not set(orig_cat.get('equipment', [])).issubset(equipment):
+                    continue
+                target_id = orig_cat['id']
+            else:
+                target_id = orig_ex.get('id')
+            if target_id and any(eid == target_id for idx, eid in enumerate(day_ids) if idx != i):
+                continue
+            restored = {
+                k: deepcopy(v) for k, v in orig_ex.items()
+                if k not in {'paused', 'pause_reason', 'injury_swap_origin'}
+            }
+            day['exercises'][i] = restored
+            if target_id:
+                day_ids[i] = target_id
+            diff.append({
+                'target_day': day['day'],
+                'exercise_index': i,
+                'old_exercise': deepcopy(old),
+                'new_exercise': restored,
+                'status': 'restored',
+                'injury': injury,
+            })
     return plan, diff
 
 

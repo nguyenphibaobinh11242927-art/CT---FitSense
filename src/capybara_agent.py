@@ -10,16 +10,19 @@ from typing import Literal, get_args
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_serializer
 
 from src.adaptive_weekly_plan import DAYS
-from src.exercise_library import EQUIPMENT, INJURIES, MUSCLES, load_catalog
+from src.exercise_library import EQUIPMENT, FALLBACK_PAIN_MUSCLES, INJURIES, MUSCLES, PAIN_REGION_LABELS, load_catalog
 from src.local_ai import LocalAIServiceError, active_ai_provider, complete_with_ollama
 
 
 Intent = Literal["QA_FITNESS_APP", "INJURY_REPORT", "RESCHEDULE_DELOAD"]
-Joint = Literal["knee", "wrist", "shoulder", "lower_back"]
-Action = Literal["swap_exercise_for_injury", "move_workout_day", "apply_instant_deload"]
+Joint = Literal[
+    "knee", "wrist", "shoulder", "lower_back", "neck", "ankle",
+    "elbow", "hip", "chest", "upper_back", "core", "glutes", "thigh", "calf", "arm",
+]
+Action = Literal["swap_exercise_for_injury", "remove_injury_restriction", "move_workout_day", "apply_instant_deload"]
 
-Skill = Literal["shoulder_today", "legs_today", "rest_days", "workout_brief", "weekly_review"]
-OnlineSkill = Literal[Skill, "move_workout", "deload_today"]
+Skill = Literal["legs_today", "rest_days", "workout_brief", "weekly_review"]
+OnlineSkill = Literal[Skill, "shoulder_today", "report_injury", "clear_injury", "move_workout", "deload_today"]
 ResponseMode = Literal["offline", "ollama", "gemini", "fit_ai", "fit_ai_fallback"]
 
 
@@ -31,8 +34,10 @@ SIGNATURE = "🦫✨"
 CAPYBARA_SYSTEM_PROMPT = """
 Bạn là Capybara của FitSense, trợ lý calisthenics nói tiếng Việt. Trả lời ngay điều người dùng đang hỏi, bằng lời cụ thể và dễ áp dụng.
 Trả về duy nhất JSON hợp lệ có trường intent, reply và hai trường tùy chọn skill, params (không trả field thừa).
-- shoulder_today: rà các bài liên quan tới vai trong buổi hôm nay sau lời báo đau vai.
-- legs_today: người dùng chủ động xin bỏ hoặc cho chân nghỉ trong buổi hôm nay. Nếu chỉ báo đau, hỏi họ đau ở đâu và khi nào. Nếu họ nói ngày khác, giải thích giới hạn hôm nay.
+- report_injury: người dùng báo ĐANG đau, nhức, mỏi hoặc chấn thương ở bất kỳ vùng nào (khớp gối, cổ tay, khớp vai, lưng/thắt lưng, cổ/vai gáy, cổ chân, khuỷu tay, hông, cơ ngực, đùi, bắp chân...). Đặt params.joint là một trong: knee, wrist, shoulder, lower_back, neck, ankle, elbow, hip, chest, upper_back, core, glutes, thigh, calf, arm. FitSense sẽ xem trước cả việc thêm hạn chế vào Hồ sơ (với 6 vùng chuẩn) và đổi bài tập an toàn tương ứng.
+- clear_injury: người dùng báo ĐÃ HẾT đau / khỏi đau hoặc yêu cầu gỡ/xóa hạn chế chấn thương ở một vùng cụ thể khỏi Hồ sơ. Đặt params.joint tương ứng.
+- shoulder_today: bí danh cũ khi báo đau vai, vẫn xử lý tương đương report_injury (params.joint="shoulder").
+- legs_today: người dùng chủ động xin bỏ hoặc cho chân nghỉ trong buổi hôm nay. Nếu chỉ báo đau chân chung chung, hỏi họ đau ở đâu và khi nào. Nếu họ nói ngày khác, giải thích giới hạn hôm nay.
 - rest_days: đổi số ngày nghỉ hoặc chọn các ngày tập/ngày nghỉ cụ thể trong tuần. params gồm:
   * rest_days (0–7): tổng số ngày nghỉ trong tuần.
   * week ("current" hoặc "next"): tuần hiện tại hoặc tuần sau.
@@ -123,8 +128,19 @@ def _parse_online_reply(raw: str) -> _OnlineReply:
 _JOINT_TERMS: dict[Joint, str] = {
     "knee": r"(?:khop )?goi",
     "wrist": r"co tay",
-    "shoulder": r"(?:khop )?vai",
-    "lower_back": r"lung duoi|that lung",
+    "ankle": r"co chan|mat ca(?: chan)?",
+    "neck": r"co_vai_gay|co vai gay|vai gay",
+    "shoulder": r"(?:khop )?vai(?! gay\b)",
+    "lower_back": r"lung duoi|that lung|cot song|lung(?! tren\b)",
+    "upper_back": r"lung tren",
+    "elbow": r"khuyu tay|cui cho",
+    "hip": r"(?:khop )?hong",
+    "chest": r"(?:co )?nguc",
+    "core": r"(?:co )?bung|core",
+    "glutes": r"(?:co )?mong",
+    "thigh": r"(?:co )?dui",
+    "calf": r"bap chan",
+    "arm": r"canh tay|bap tay|tay truoc|tay sau",
 }
 _SYMPTOM = r"(?:dau|nhuc|sung|e|moi|cang|chan thuong)"
 _PREVENT_OR_NEGATE_SYMPTOM = re.compile(
@@ -132,6 +148,11 @@ _PREVENT_OR_NEGATE_SYMPTOM = re.compile(
     r"(?:(?:bi|con|gay|lam|thay|he) )*|"
     r"(?:da )?het )$"
 )
+_RECOVERY_LEAD = re.compile(
+    r"\b(?:(?:da )?het|khong (?:(?:con|bi|thay|he) )?|khoi)\b"
+)
+_THIRD_PERSON_PAIN = re.compile(r"\b(?:ban|nguoi yeu|anh|chi|em|me|bo)(?: cua)? (?:toi|minh|em)\b")
+_REMOVE_RESTRICTION_VERB = re.compile(r"\b(?:xoa|go|bo|huy|cap nhat bo) (?:han che|chan thuong|vung dau)\b")
 _LEG_REGION = r"(?:chan|dui|bap chan|co chan|ban chan|(?:khop )?goi)"
 _LEG_PAIN = re.compile(
     rf"\b(?:{_SYMPTOM} (?:o |vung )?{_LEG_REGION}|"
@@ -242,8 +263,10 @@ _WORKOUT_BRIEF = re.compile(
 
 def _normalize(message: str) -> str:
     text = unicodedata.normalize("NFKC", message).casefold().replace("−", "-")
-    # “Đầu gối” alone names a joint, while spoken “đau gối” reports pain.
+    # Disambiguate “cổ” (neck) and “vai gáy” before accent-folding so “cơ” (muscle) never collides.
     text = re.sub(r"\bđầu\s+gối\b", "khớp gối", text)
+    text = re.sub(r"\bvai\s+gáy\b", "co_vai_gay", text)
+    text = re.sub(r"\bcổ(?!\s+(?:tay|chân)\b)", "co_vai_gay", text)
     text = unicodedata.normalize("NFD", text).replace("đ", "d")
     text = "".join(char for char in text if not unicodedata.combining(char))
     return re.sub(r"\s+", " ", re.sub(r"[^\w%.,/–—-]", " ", text)).strip()
@@ -330,7 +353,41 @@ def _deload(text: str, model_percentage: float | None = None) -> CapybaraReply:
     )
 
 
+def _recovery_injury(text: str) -> CapybaraReply | None:
+    if _THIRD_PERSON_PAIN.search(text):
+        return None
+    has_recovery = bool(_RECOVERY_LEAD.search(text) or _REMOVE_RESTRICTION_VERB.search(text))
+    if not has_recovery:
+        return None
+    joints: list[Joint] = []
+    for joint, aliases in _JOINT_TERMS.items():
+        recovery_pattern = (
+            rf"(?:{_RECOVERY_LEAD.pattern} *(?:{_SYMPTOM} )?(?:o |vung )?(?:{aliases})\b"
+            rf"|{_REMOVE_RESTRICTION_VERB.pattern} *(?:dau |o |vung )?(?:{aliases})\b"
+            rf"|\b(?:{aliases}) *(?:cua (?:toi|minh|em) )?(?:da )?(?:het|khong con|khoi) *(?:{_SYMPTOM})?\b)"
+        )
+        if re.search(recovery_pattern, text):
+            joints.append(joint)
+    if len(joints) != 1:
+        return None
+    joint = joints[0]
+    label = PAIN_REGION_LABELS.get(joint, joint).lower()
+    if joint not in INJURIES:
+        return _reply(
+            "QA_FITNESS_APP",
+            f"Tuyệt vời! Vùng {label} đã ổn thì bạn có thể tập lại nhẹ nhàng theo lịch hiện tại.",
+        )
+    return _reply(
+        "INJURY_REPORT",
+        f"Tuyệt vời! Capy sẽ tạo bản xem trước để gỡ hạn chế {label} khỏi Hồ sơ và khôi phục các bài tập liên quan nếu có.",
+        action="remove_injury_restriction",
+        params=IntentParams(joint=joint),
+    )
+
+
 def _injury(text: str, mentions_schedule_change: bool) -> CapybaraReply | None:
+    if _THIRD_PERSON_PAIN.search(text):
+        return None
     joints = []
     for joint, aliases in _JOINT_TERMS.items():
         pattern = (
@@ -357,19 +414,22 @@ def _injury(text: str, mentions_schedule_change: bool) -> CapybaraReply | None:
         return _reply(
             "INJURY_REPORT", "Capy nghe rồi. Bạn muốn xem bài thay thế hay dời buổi tập?", params=params,
         )
-    if joint == "shoulder" and re.search(r"\b(?:hom nay|nay|doi bai|bai tap)\b", text):
-        if re.search(r"\b(?:ngay mai|tuan sau|thu [2-7]|chu nhat)\b", text):
-            return _reply("INJURY_REPORT", "Capy hiện có thể rà buổi hôm nay. Bạn muốn xem buổi hôm nay không?", params=params)
-        return _reply("INJURY_REPORT", "Capy sẽ rà các bài có dùng vai trong buổi hôm nay.",
-                      params=params, skill="shoulder_today")
-    if joint not in INJURIES:
-        return _reply(
-            "INJURY_REPORT", "Capy ghi nhận vùng đang khó chịu. Thư viện chưa đủ dữ liệu để đề xuất đổi bài cho vùng này.",
-            params=params,
+    label = PAIN_REGION_LABELS.get(joint, joint).lower()
+    if joint in INJURIES:
+        msg = (
+            f"Capy nghe rồi. Mình sẽ tạo bản xem trước để thêm hạn chế {label} vào Hồ sơ "
+            "và thay thế các bài tập ảnh hưởng trong lịch của bạn."
+        )
+    else:
+        msg = (
+            f"Capy nghe rồi. Dựa trên nhóm cơ liên quan vùng {label}, "
+            "mình đã chọn sẵn bài thay thế an toàn hơn để bạn xem trước."
         )
     return _reply(
-        "INJURY_REPORT", "Capy nghe rồi. Mình có thể tìm bài thay thế phù hợp với lịch tập của bạn.",
-        action="swap_exercise_for_injury", params=params,
+        "INJURY_REPORT",
+        msg,
+        action="swap_exercise_for_injury",
+        params=params,
     )
 
 
@@ -640,7 +700,7 @@ def classify_intent(message: str, *, today: date | None = None,
     """Check recognized requests against FitSense's scheduling rules."""
     today = today or date.today()
     text = _keep_sets_when_deloading(_normalize(message))
-    if _NON_ACTION.search(text) or _DECLINE_CHANGE.search(text):
+    if _DECLINE_CHANGE.search(text) or _KEEP_SCHEDULE.search(text):
         return _offline_qa(text)
     if _HYPOTHETICAL.search(text):
         leg_pain = _LEG_PAIN.search(text)
@@ -652,8 +712,15 @@ def classify_intent(message: str, *, today: date | None = None,
                 "Khi đó, hãy cho Capy biết vị trí đau và bài đang tập để cùng xem lại buổi tập.",
             )
         return _offline_qa(text)
-
     if _EDUCATIONAL.search(text):
+        return _offline_qa(text)
+
+    if _THIRD_PERSON_PAIN.search(text):
+        return _offline_qa(text)
+    recovery = _recovery_injury(text)
+    if recovery is not None:
+        return recovery
+    if _NON_ACTION.search(text):
         return _offline_qa(text)
     if _SKIP_LEGS.search(text) or _REST_LEGS.search(text):
         if _asks_about_another_day(text, today):
@@ -699,7 +766,31 @@ def _model_plan(online: _OnlineReply, local: CapybaraReply, text: str,
                  move_context: IntentParams | None) -> CapybaraReply | None:
     skill = online.skill
     params = online.params or IntentParams()
-    if skill in {"shoulder_today", "legs_today"}:
+    if skill in {"report_injury", "shoulder_today"}:
+        joint = params.joint or local.params.joint or ("shoulder" if skill == "shoulder_today" else None)
+        if joint and (joint in INJURIES or joint in FALLBACK_PAIN_MUSCLES):
+            return _reply(
+                "INJURY_REPORT",
+                online.reply,
+                action="swap_exercise_for_injury",
+                params=IntentParams(joint=joint),
+            )
+        if local.action == "swap_exercise_for_injury":
+            return local
+        return _reply("INJURY_REPORT", "Capy nghe rồi. Vùng nào đang đau hoặc khó chịu nhất vậy?")
+    if skill == "clear_injury":
+        joint = params.joint or local.params.joint
+        if joint and joint in INJURIES:
+            return _reply(
+                "INJURY_REPORT",
+                online.reply,
+                action="remove_injury_restriction",
+                params=IntentParams(joint=joint),
+            )
+        if local.action == "remove_injury_restriction":
+            return local
+        return None
+    if skill == "legs_today":
         if _asks_about_another_day(text, today):
             return _reply("INJURY_REPORT", "Capy chỉ có thể rà bài trong buổi hôm nay. Bạn có thể chỉnh các buổi khác ở mục Kế hoạch.")
         return _reply("INJURY_REPORT", online.reply, skill=skill)
@@ -860,8 +951,10 @@ def respond_to_message(
             or _REST_COUNT.search(text)
         )
     )
+    is_recovery_action = local.action == "remove_injury_restriction"
     non_action = bool(
-        _NON_ACTION.search(text)
+        (_NON_ACTION.search(text) and not is_recovery_action)
+        or _THIRD_PERSON_PAIN.search(text)
         or _HYPOTHETICAL.search(text)
         or (_EDUCATIONAL.search(text) and not explicit_schedule_override)
     )
@@ -874,10 +967,14 @@ def respond_to_message(
     local_skill = local.skill or {
         "move_workout_day": "move_workout",
         "apply_instant_deload": "deload_today",
-        "swap_exercise_for_injury": "swap_exercise_for_injury",
+        "swap_exercise_for_injury": "report_injury",
+        "remove_injury_restriction": "clear_injury",
     }.get(local.action)
+    compatible_skills = {local_skill}
+    if local.action == "swap_exercise_for_injury" and local.params.joint == "shoulder":
+        compatible_skills.add("shoulder_today")
     result = None
-    if not non_action and (local_skill is None or local_skill == online.skill):
+    if not non_action and (local_skill is None or online.skill in compatible_skills):
         result = _model_plan(online, local, text, today, rest_context, move_context)
     if result is None and not non_action and _MOVE.search(text):
         return local
