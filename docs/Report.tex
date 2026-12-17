@@ -106,11 +106,12 @@
 
   \vspace{0.8cm}
   \begin{tabular}{@{}rl@{}}
-    \sffamily\bfseries Instructors: & \sffamily ThS. Trương Tấn Khoa, TS. Bùi Tiến Lên, ThS. Võ Nhật Tân \\
+    \sffamily\bfseries Instructors: & \sffamily TS. Bùi Tiến Lên, ThS. Trương Tấn Khoa, ThS. Võ Nhật Tân \\
     \sffamily\bfseries Team: & \sffamily Group 3 (6 Members · 24/24 Jira Tasks · 96.0 Story Points) \\
     \sffamily\bfseries GitHub Repo: & \footnotesize\url{https://github.com/nguyenphibaobinh11242927-art/CT---FitSense} \\
     \sffamily\bfseries Landing Page: & \footnotesize\url{https://nguyenphibaobinh11242927-art.github.io/CT---FitSense/} \\
     \sffamily\bfseries HTML Slides: & \footnotesize\url{https://nguyenphibaobinh11242927-art.github.io/CT---FitSense/fitsense_presentation.html} \\
+    \sffamily\bfseries Demo Videos: & \footnotesize\url{https://youtu.be/PdY3afy3hFA} \textsf{·} \footnotesize\url{https://www.youtube.com/watch?v=ShY3ssh0qU8} \\
   \end{tabular}
 
   \vspace{0.85cm}
@@ -142,7 +143,7 @@
 \pagenumbering{arabic}
 
 \begin{calloutbox}{Executive Summary}
-\textbf{FitSense} is a Smart Virtual Assistant built to help self-guided trainees plan, perform, evaluate, and adapt home calisthenics workouts safely. Instead of generating unstructured text tips, the system models human movement, weekly training schedules, and physiological recovery using explicit computational rules: (1) browser-side \textbf{MediaPipe Pose Landmarker} inside a Web Worker paired with an \texttt{atan2} joint-angle Finite State Machine (\texttt{RepCounterFSM}) and a \texttt{1,500 ms} cross-arm (\textbf{X}) set-completion gesture; (2) a \textbf{10-muscle recovery matrix} tracking 48-hour large-muscle and 24-hour small-muscle decay alongside a 4-tier \textbf{Adaptive Deload} engine and Fair Streak policy ($\ge 50\%$ completion or $\ge 600$ active seconds); and (3) a \textbf{Capybara AI} conversational assistant (supporting Google AI Studio \texttt{gemini-3.5-flash-lite} and local Ollama \texttt{qwen3.5:4b}) featuring 6 official injury regions plus 9 fallback areas and a mandatory preview card before persisting any schedule or profile modification. Verified on branch \texttt{main}, FitSense passes \textbf{313/313} \texttt{unittest} cases, \textbf{543/543} \texttt{pytest} cases (\textbf{+233 subtests}), and \textbf{14/14} live browser stress-test prompts (\texttt{HTTP 200 OK}).
+\textbf{FitSense} is a Smart Virtual Assistant built to help self-guided trainees plan, perform, evaluate, and adapt home calisthenics workouts safely. Instead of returning unstructured generic tips, the system models human movement, weekly training schedules, and physiological recovery through explicit computational rules: (1) browser-side \textbf{MediaPipe Pose Landmarker} inside a Web Worker paired with an \texttt{atan2} joint-angle Finite State Machine (\texttt{RepCounterFSM}) and a \texttt{1,500 ms} cross-arm (\textbf{X}) set-completion gesture; (2) a \textbf{10-muscle recovery matrix} tracking 48-hour large-muscle and 24-hour small-muscle decay alongside a 4-tier \textbf{Adaptive Deload} engine and Fair Streak policy ($\ge 50\%$ completion or $\ge 600$ active seconds); and (3) a \textbf{Capybara AI} conversational assistant (supporting Google AI Studio \texttt{gemini-3.5-flash-lite} with bounded \texttt{429/503} backoff retry and local Ollama \texttt{qwen3.5:4b}) featuring 6 official injury regions, 9 fallback areas, weekly exercise edits (\texttt{adjust\_exercise}), full preview-gated profile updates (\texttt{update\_profile}), and a mandatory diff card before persisting any change. Verified on branch \texttt{main}, FitSense passes \textbf{315/315} \texttt{unittest} cases, \textbf{566/566} \texttt{pytest} cases (\textbf{+239 subtests}) across \textbf{37} Python files, \textbf{164/164} Node.js assertions across \textbf{21} \texttt{.mjs} suites (\textbf{58} test files total), and \textbf{35/35} live Gemini audit prompts (\texttt{0} final HTTP \texttt{503} errors).
 \end{calloutbox}
 
 % ==============================================================================
@@ -154,7 +155,7 @@ All six members of Group 3 participated across the full software lifecycle---pro
 
 \begin{table}[H]
 \centering
-\caption{Group 3 task assignments, 0--100\% contribution scores, and GitHub logbook evidence (\texttt{main}: 177 non-merge / 249 total commits).}
+\caption{Group 3 task assignments, 0--100\% contribution scores, and GitHub logbook evidence (\texttt{main}: 181 non-merge / 253 total commits).}
 \label{tab:contributions}
 \scriptsize
 \setlength{\tabcolsep}{4pt}
@@ -163,9 +164,9 @@ All six members of Group 3 participated across the full software lifecycle---pro
 \toprule
 \sffamily\bfseries No. & \sffamily\bfseries Full Name & \sffamily\bfseries Student ID & \sffamily\bfseries Assigned Responsibilities & \sffamily\bfseries Contrib. & \sffamily\bfseries Logbook Reference \\
 \midrule
-1 & Nguyễn Phi Bảo Bình \textit{(Leader)} & \texttt{25127020} & MediaPipe Pose worker \& angle tracking (\texttt{SCRUM-14}); session integrity \& no-duplicate rep guard (\texttt{SCRUM-20}); per-user SHA-256 Capybara chat history (\texttt{SCRUM-34}); 6-region injury replacement engine, Capybara/Profile/Planner bugfix hardening, Git packaging, Landing Page \& final report (\texttt{SCRUM-28}). & \textbf{100\%} & \texttt{35} non-merge commits on \texttt{main} (\texttt{4ba4b00}, \texttt{a20d562}, \texttt{5e186af}, \texttt{d39745e}, \texttt{5107a96}, \texttt{3bde343}); PR \#28, \#29. \\
+1 & Nguyễn Phi Bảo Bình \textit{(Leader)} & \texttt{25127020} & MediaPipe Pose worker \& angle tracking (\texttt{SCRUM-14}); session integrity \& no-duplicate rep guard (\texttt{SCRUM-20}); per-user SHA-256 Capybara chat history (\texttt{SCRUM-34}); 6-region injury replacement engine, preview-gated full profile updates, gray heatmap protection, Landing Page \& final report (\texttt{SCRUM-28}). & \textbf{100\%} & \texttt{38} non-merge commits on \texttt{main} (\texttt{4ba4b00}, \texttt{a20d562}, \texttt{5107a96}, \texttt{3bde343}, \texttt{54a39ff}, \texttt{9a16c26}); PR \#28, \#29. \\
 \midrule
-2 & Nguyễn Nhật Thùy Khanh & \texttt{25127373} & Decoupled FastAPI SPA \& Auth UI (\texttt{SCRUM-11}); Live Workout Cyber-HUD (\texttt{SCRUM-19}); post-workout RPE/DOMS evaluation (\texttt{SCRUM-22}); Capybara chat dialog (\texttt{SCRUM-31}); Google OAuth \& audit UI polish. & \textbf{100\%} & \texttt{55} non-merge commits on \texttt{main} (\texttt{e278453}, \texttt{e8f1668}, \texttt{187e24c}, \texttt{794dbb7}, \texttt{034dcfa}, \texttt{82f3321}); PR \#33, \#34. \\
+2 & Nguyễn Nhật Thùy Khanh & \texttt{25127373} & Decoupled FastAPI SPA \& Auth UI (\texttt{SCRUM-11}); Live Workout Cyber-HUD (\texttt{SCRUM-19}); post-workout RPE/DOMS evaluation (\texttt{SCRUM-22}); Capybara chat dialog (\texttt{SCRUM-31}); intent routing, weekly exercise edits, Gemini retry \& UI polish. & \textbf{100\%} & \texttt{56} non-merge commits on \texttt{main} (\texttt{e278453}, \texttt{e8f1668}, \texttt{187e24c}, \texttt{034dcfa}, \texttt{82f3321}, \texttt{3b188ef}); PR \#33, \#34. \\
 \midrule
 3 & Đậu Cao Dũng & \texttt{25127301} & Biometrics profile \& BMI router (\texttt{SCRUM-13}); 28-exercise standardized JSON library (\texttt{SCRUM-17}); boundary QA test matrix (\texttt{SCRUM-24}); Capybara Action Engine (\texttt{SCRUM-30}); dual Google AI Studio \& chat memory integration. & \textbf{100\%} & \texttt{19} non-merge commits on \texttt{main} (\texttt{f2236e1}, \texttt{4ae7e2d}, \texttt{c2f608e}, \texttt{89d0abb}, \texttt{5213e90}, \texttt{6c2a396}); PR \#31, \#32. \\
 \midrule
@@ -207,10 +208,10 @@ The project goal is to deliver a decoupled, deterministic virtual fitness assist
 \toprule
 \sffamily\bfseries Goal Area & \sffamily\bfseries Observable Criterion & \sffamily\bfseries Verification Result \\
 \midrule
-Constraint-Safe Planning & Profile restrictions across 6 official regions (\texttt{knee}, \texttt{wrist}, \texttt{shoulder}, \texttt{lower\_back}, \texttt{neck}, \texttt{ankle}) plus 9 fallback regions filter unsafe exercises via 3-tier difficulty-aware substitution and Beginner rep scaling; weekly plans have 7 days, match \texttt{days\_per\_week}, and prevent same-day duplicates (\texttt{HTTP 422}). & Verified via unit/API tests and live Chrome realignment (\texttt{0} duplicates). \\
+Constraint-Safe Planning & Profile restrictions across 6 official regions (\texttt{knee}, \texttt{wrist}, \texttt{shoulder}, \texttt{lower\_back}, \texttt{neck}, \texttt{ankle}) plus 9 fallback regions filter unsafe exercises via 3-tier difficulty-aware substitution, Beginner primary-exercise difficulty filtering, and rep scaling; weekly plans have 7 days, match \texttt{days\_per\_week}, and prevent same-day duplicates (\texttt{HTTP 422}). & Verified via unit/API tests and live Chrome realignment (\texttt{0} duplicates). \\
 Hands-Free Rep \& Gesture FSM & Incomplete/occluded attempts discard cleanly; valid squats count once at lockout ($\ge 160^\circ$ after $\le 90^\circ$); \textbf{X} gesture requires $\ge 1,500\text{ ms}$ hold. & Verified via boundary suite (\texttt{D01--D06}, \texttt{C01--C02}, \texttt{X01--X08}). \\
-Fair Streak \& Adaptive Recovery & Streak triggers only on completed sessions ($\text{reps} > 0$) reaching $\ge 50\%$ volume or $\ge 600\text{ s}$ active time; large muscles recover over 48h and small muscles over 24h. & Verified at 599s/600s and 49.99\%/50\% boundaries + live partial-session check. \\
-Safe AI Rescheduling & Capybara AI supports multi-turn Q\&A, resists negation/medical/equipment-mutation traps, syncs restrictions/\texttt{days\_per\_week} via preview, and strictly requires clicking \textbf{Áp dụng} before persisting edits. & Verified across 543/543 pytest cases (including Capybara \& injury suites) and 14/14 live Gemini prompts (\texttt{200 OK}). \\
+Fair Streak \& Adaptive Recovery & Streak triggers only on completed sessions ($\text{reps} > 0$) reaching $\ge 50\%$ volume or $\ge 600\text{ s}$ active time; large muscles recover over 48h and small muscles over 24h (\texttt{Ready} $\ge 85\%$). & Verified at 599s/600s and 49.99\%/50\% boundaries + live partial-session check. \\
+Safe AI Rescheduling & Capybara AI supports multi-turn Q\&A with BMI/volume/recovery context, resists negation/medical/unsupported-equipment traps, syncs valid profile fields/\texttt{adjust\_exercise}/\texttt{days\_per\_week} via preview, retries \texttt{429/503} Gemini spikes, and strictly requires clicking \textbf{Áp dụng} before saving. & Verified across 566/566 \texttt{pytest}, 164/164 Node.js tests, and 35/35 live Gemini audit prompts (\texttt{0} final \texttt{503}s). \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -246,7 +247,7 @@ Inspecting human workout kinematics, training physiology, and natural-language s
   \item \textbf{Cyclic Joint Hysteresis Pattern:} Valid repetitions always traverse \textit{extended} $\rightarrow$ \textit{flexed bottom} $\rightarrow$ \textit{extended lockout} across a calibrated angular band. Defining separate entry/exit hysteresis thresholds (\texttt{160°/150°} top, \texttt{90°/105°} bottom) eliminates oscillation jitter and prevents shallow half-reps from counting.
   \item \textbf{Occlusion \& Interruption Pattern:} Webcam frames temporarily lose landmarks when users step away or obstruct the lens. Any missing angle (\texttt{None}) immediately forces \texttt{WAITING\_FOR\_UP}, discarding an incomplete repetition while preserving previously completed reps.
   \item \textbf{Muscle Size \& Secondary Load Pattern:} Large multi-joint muscles (\textit{chest, back, quads, hamstrings, glutes}) require approximately \textbf{48 hours} to recover after baseline stress, whereas smaller or postural muscles (\textit{shoulders, biceps, triceps, core, calves}) recover in \textbf{24 hours}; secondary muscles absorb \textbf{0.5$\times$} the stress weight of primary muscles (\textbf{1.0$\times$}).
-  \item \textbf{Fatigue-to-Load Adaptation Pattern:} Whenever completion falls below \textbf{70\%} or perceived exertion reaches \textbf{RPE $\ge 9$}, trainees risk overtraining and require a \textbf{-15\% deload}; conversely, \textbf{$\ge 90\%$} completion at \textbf{RPE $\le 6$} signals readiness for \textbf{+10\% overload}.
+  \item \textbf{Fatigue-to-Load Adaptation Pattern:} Whenever completion falls below \textbf{70\%} or perceived exertion reaches \textbf{RPE $\ge 9$}, trainees risk overtraining and require a \textbf{-15\% deload}; completion in \textbf{70--84\%} or \textbf{RPE $= 8$} below 90\% triggers a \textbf{-5\% minor deload}; conversely, \textbf{$\ge 90\%$} completion at \textbf{RPE $\le 6$} signals readiness for \textbf{+10\% overload}.
   \item \textbf{Fair Adherence vs. Rest-Day Pattern:} Consistency should reward genuine effort (\textbf{$\ge 50\%$} planned volume or \textbf{$\ge 10$ active minutes}) without penalizing scheduled \textit{Rest Days} between workout days.
   \item \textbf{Linguistic Trap Pattern in Coaching Chat:} Users frequently ask hypothetical questions (\textit{``Lỡ hôm khác đau chân thì sao?''}), negate prior requests (\textit{``đừng giảm tải 30\%''}), or specify workout days inversely (\textit{``nghỉ cả tuần trừ thứ 5''}). Separating \texttt{QA\_FITNESS\_APP} from \texttt{INJURY\_REPORT} / \texttt{RESCHEDULE\_DELOAD} skills and encoding explicit \texttt{train\_days} vs. \texttt{rest\_day} schema rules keeps edits predictable.
 \end{itemize}
@@ -335,7 +336,7 @@ FitSense models physiological fatigue using cumulative dose-response stress and 
 F_{\text{workout}}(m) &= \min\Big(1.0,\; \sum_{e} \max\big(0,\; w_{e,m} \cdot s_e - \frac{\Delta t_e}{T_{\text{rec}}(m)}\big)\Big), \\
 R_{\text{muscle}}(m) &= \mathrm{round}\Big(100 \cdot \big(1 - \min(1.0, \max(F_{\text{workout}}(m), F_{\text{doms}}(m)))\big)\Big)
 \end{align}
-where $T_{\text{rec}}(m) = 48\text{h}$ for large muscle groups and $24\text{h}$ for small/core groups, $w_{e,m} \in \{1.0, 0.5\}$ distinguishes primary versus secondary muscles, and $s_e$ scales completed volume against per-exercise baselines and RPE multipliers ($0.50\times$ at RPE 1 to $1.55\times$ at RPE 10). Figure~\ref{fig:recovery_adaptive} plots both recovery curves and the 4-tier adaptive decision boundaries.
+where $T_{\text{rec}}(m) = 48\text{h}$ for large muscle groups and $24\text{h}$ for small/core groups ($R_{\text{muscle}} \ge 85\%$ Ready/Green, $50\text{--}84\%$ Recovering/Amber, $< 50\%$ Fatigued/Red), $w_{e,m} \in \{1.0, 0.5\}$ distinguishes primary versus secondary muscles, and $s_e$ scales completed volume against per-exercise baselines and RPE multipliers ($0.50\times$ at RPE 1 to $1.55\times$ at RPE 10). Figure~\ref{fig:recovery_adaptive} plots both recovery curves and the exact 4-tier adaptive decision space.
 
 \begin{figure}[H]
   \centering
@@ -354,7 +355,7 @@ where $T_{\text{rec}}(m) = 48\text{h}$ for large muscle groups and $24\text{h}$ 
   \item Accumulate consecutive qualified calendar days; treat intermediate dates flagged \texttt{is\_rest=True} in $\text{weekly\_schedule}$ as neutral gap-preserving days.
   \item Compute $\rho \leftarrow \text{completed\_reps} / \text{planned\_reps}$ (without rounding before threshold checks).
   \item \textbf{if} $\rho < 0.70$ \textbf{or} $\text{RPE} \ge 9$ \textbf{then} strategy $\leftarrow \langle \texttt{"DELOAD"}, 0.85, -2 \rangle$
-  \item \textbf{else if} $\text{RPE} \ge 7$ \textbf{then} strategy $\leftarrow \langle \texttt{"MINOR\_DELOAD"}, 0.95, -1 \rangle$
+  \item \textbf{else if} $(0.70 \le \rho < 0.85)$ \textbf{or} $(\text{RPE} = 8 \land \rho < 0.90)$ \textbf{then} strategy $\leftarrow \langle \texttt{"MINOR\_DELOAD"}, 0.95, -1 \rangle$
   \item \textbf{else if} $\rho \ge 0.90$ \textbf{and} $\text{RPE} \le 6$ \textbf{then} strategy $\leftarrow \langle \texttt{"PROGRESSIVE\_OVERLOAD"}, 1.10, +2 \rangle$
   \item \textbf{else} strategy $\leftarrow \langle \texttt{"MAINTAIN"}, 1.00, 0 \rangle$
   \item Scale target sets/reps/hold values cleanly and \textbf{return} $\langle \text{qualified\_day}, \text{strategy}, \text{next\_exercises} \rangle$
@@ -362,7 +363,7 @@ where $T_{\text{rec}}(m) = 48\text{h}$ for large muscle groups and $24\text{h}$ 
 \end{pseudocodebox}
 
 \subsection{Preview-Gated Capybara AI \& Duplicate-Free Realignment Pipeline}
-Both profile-driven realignment (\texttt{backend/routers/planner.py}) and conversational schedule edits (\texttt{backend/routers/capybara.py}) guarantee that no duplicate exercises enter the same workout day and no AI-proposed edit writes to disk until the user clicks \textbf{Áp dụng}. A 3-tier difficulty-aware replacement engine (\texttt{src/capybara\_actions.py}) covers 6 official injury regions and 9 fallback muscle groups with Beginner rep scaling ($40 \rightarrow 12\text{--}16$) while clearing stale \texttt{paused} flags and syncing \texttt{form\_tip} metadata cleanly during realignment. Confirmed chat edits also synchronize \texttt{profile.restrictions} and \texttt{profile.days\_per\_week} through the preview gate, strictly refuse unsupported equipment-mutation requests in chat (directing users to \texttt{\#profile}), and preserve companion technique Q\&A even when deload suggestions are declined. Figure~\ref{fig:capy_pipeline} illustrates the validation and preview-gating pipeline.
+Both profile-driven realignment (\texttt{backend/routers/planner.py}) and conversational schedule edits (\texttt{backend/routers/capybara.py}) guarantee that no duplicate exercises enter the same workout day and no AI-proposed edit writes to disk until the user clicks \textbf{Áp dụng}. A 3-tier difficulty-aware replacement engine (\texttt{src/capybara\_actions.py}) covers 6 official injury regions and 9 fallback muscle groups with equipment-snapshot restoration, Beginner rep scaling ($40 \rightarrow 12\text{--}16$), stale \texttt{paused} cleanup, and \texttt{form\_tip} synchronization, while \texttt{src/planner\_generation.py} downgrades over-level primary exercises for Beginners. Confirmed chat edits also handle weekly exercise operations (\texttt{adjust\_exercise}: swap, remove, skip muscle week, set reps) and full \texttt{update\_profile} patches (biometrics, goal, level, supported equipment \texttt{mat}/\texttt{chair}/\texttt{band}/Bodyweight, injury restrictions) through the preview gate, while refusing unsupported gym gear (\texttt{pull-up bar}, \texttt{dumbbells}) and preserving Q\&A on deload declines or general exercise advice. The backend enriches Gemini/Ollama prompts with computed BMI, exercise \texttt{sets $\times$ reps} volume, streak, last 5 sessions, and fatigued muscles, strips live HUD context prefixes before NLU matching, retries transient HTTP \texttt{429/503} Gemini spikes with bounded backoff (\texttt{1.0s}, \texttt{2.5s}), and resets \texttt{abandoned} workout days cleanly back to \texttt{planned}. Figure~\ref{fig:capy_pipeline} illustrates the validation and preview-gating pipeline.
 
 \begin{figure}[H]
 \centering
@@ -401,7 +402,7 @@ Both profile-driven realignment (\texttt{backend/routers/planner.py}) and conver
 \section{Application Development and Demo}
 
 \subsection{System Architecture Diagram}
-FitSense implements a decoupled three-tier web architecture (\textbf{7 FastAPI routers}, \textbf{45 unique API paths / 50 HTTP operations}, \textbf{6 SPA views}, and \textbf{15 shared Python domain modules}). Figure~\ref{fig:architecture} depicts all interactions across the UI, processing components, local storage, and external AI services.
+FitSense implements a decoupled three-tier web architecture (\textbf{7 FastAPI routers}, \textbf{43 unique API paths / 46 HTTP operations}, \textbf{6 SPA views}, and \textbf{15 shared Python domain modules}). Figure~\ref{fig:architecture} depicts all interactions across the UI, processing components, local storage, and external AI services.
 
 \begin{figure}[H]
 \centering
@@ -416,7 +417,7 @@ FitSense implements a decoupled three-tier web architecture (\textbf{7 FastAPI r
   \node[box=SkyBlue,text width=3.5cm,right=0.6cm of worker] (speech) {\textbf{Voice \& Storage JS}\\Web Speech STT/TTS, Barge-in Mic Lock, \texttt{streak\_storage.js}};
 
   % Tier 2
-  \node[box=NavyBlue,text width=12.9cm,below=1.05cm of worker] (api) {\textbf{FastAPI REST Gateway (\texttt{backend/main.py} — 45 Paths / 50 Operations)}\\Routers: \texttt{/api/auth} · \texttt{/api/profile} · \texttt{/api/exercises} · \texttt{/api/planner} · \texttt{/api/session} · \texttt{/api/progress} · \texttt{/api/capybara}\\Per-Client Token Auth · \texttt{HTTP 422} Swap Guard · Immutable \texttt{?v=} Cache Headers};
+  \node[box=NavyBlue,text width=12.9cm,below=1.05cm of worker] (api) {\textbf{FastAPI REST Gateway (\texttt{backend/main.py} — 43 Paths / 46 Operations)}\\Routers: \texttt{/api/auth} · \texttt{/api/profile} · \texttt{/api/exercises} · \texttt{/api/planner} · \texttt{/api/session} · \texttt{/api/progress} · \texttt{/api/capybara}\\Per-Client Token Auth · \texttt{HTTP 422} Swap Guard · Immutable \texttt{?v=} Cache Headers};
 
   % Tier 3
   \node[box=Emerald,text width=4.1cm,below=1.05cm of api,xshift=-4.4cm] (core) {\textbf{Core CT Engine (\texttt{src/})}\\FSM Rep/Gesture · Adaptive Deload · 10-Muscle Recovery · Analytics};
@@ -466,7 +467,7 @@ Executing the full end-to-end user scenario in Chrome (\texttt{1280$\times$800},
   \end{subfigure}\hfill
   \begin{subfigure}[b]{0.49\textwidth}
     \includegraphics[width=\textwidth]{fig_library.png}
-    \caption{28-exercise Vietnamese catalog with multi-filters.}
+    \caption{28-exercise Vietnamese catalog showing knee warning badges.}
   \end{subfigure}
   \vspace{0.25cm}
   \begin{subfigure}[b]{0.66\textwidth}
@@ -512,9 +513,10 @@ Executing the full end-to-end user scenario in Chrome (\texttt{1280$\times$800},
 The final \texttt{main} build was verified across compilation, unit/integration suites, and live browser E2E testing:
 \begin{itemize}
   \item \textbf{Python Bytecode Compilation:} \texttt{python -m compileall -q backend src tests run\_server.py} exited with code \textbf{0}.
-  \item \textbf{Standard Library \texttt{unittest}:} \texttt{python -m unittest discover -s tests -q} achieved \textbf{313/313 OK} (\texttt{0} failures, \texttt{0} skipped).
-  \item \textbf{Full \texttt{pytest} Suite:} \texttt{python -m pytest -q} achieved \textbf{543 passed (+233 subtests)} across \textbf{36} Python test files (\texttt{0} failures, \texttt{0} skipped; single deprecation notice from \texttt{starlette.testclient}).
-  \item \textbf{Live Chrome \& Google AI Studio Verification:} End-to-end walkthrough across all 6 SPA views and \textbf{14/14} Easy/Normal/Adversarial Capybara AI prompts returned \texttt{HTTP 200 OK} with zero application crashes. A subsequent \texttt{16/12/2026} live Chrome verification confirmed the 6 official injury regions, \texttt{7} ankle warning badges in \texttt{\#library}, the equipment-update refusal guard, paused and \texttt{rest\_days} Action Cards, \texttt{\#profile} \texttt{days\_per\_week} synchronization, and Beginner rep scaling. Additionally, \textbf{21} JavaScript test modules (\texttt{tests/*.mjs}) cover MediaPipe worker batching, One-Euro overlay, voice barge-in, Action Card normalization, and \texttt{streak\_storage.js} (verified in Node.js runs prior to finalizing on the current Windows host where Node.js is absent).
+  \item \textbf{Standard Library \texttt{unittest}:} \texttt{python -m unittest discover -s tests -q} achieved \textbf{315/315 OK} (\texttt{0} failures, \texttt{0} skipped).
+  \item \textbf{Full \texttt{pytest} Suite:} \texttt{python -m pytest -q} achieved \textbf{566 passed (+239 subtests)} across \textbf{37} Python test files (\texttt{0} failures, \texttt{0} skipped; single deprecation notice from \texttt{starlette.testclient}).
+  \item \textbf{JavaScript Client Unit Tests:} \texttt{node --test tests/*.mjs} achieved \textbf{164/164 passed} (\texttt{0} failed, \texttt{0} skipped) across \textbf{21} \texttt{.mjs} modules covering MediaPipe worker batching, One-Euro overlay, voice barge-in, active timer accuracy, HUD Voice Coach, Action Card normalization, and \texttt{streak\_storage.js}.
+  \item \textbf{Live Chrome \& Google AI Studio Verification:} End-to-end walkthrough across all 6 SPA views confirmed the 6 official injury regions, knee/ankle warning badges in \texttt{\#library}, duplicate-free realignment, \texttt{\#profile} \texttt{days\_per\_week} synchronization, and Light-mode screenshots. Across \textbf{35} isolated live Gemini stress-test prompts (profiles, Q\&A traps, rest scheduling, weekly edits), bounded retry yielded \textbf{0} final HTTP \texttt{503} failures.
 \end{itemize}
 
 \begin{figure}[H]
@@ -525,7 +527,7 @@ The final \texttt{main} build was verified across compilation, unit/integration 
 \end{figure}
 
 \subsection{Representative and Edge-Case Test Matrix}
-Table~\ref{tab:test_matrix} presents representative, boundary, exception, and adversarial edge cases drawn directly from the executed automated suites (\texttt{test\_rep\_counter.py}, \texttt{test\_gestures.py}, \texttt{test\_scrum24\_}\allowbreak\texttt{streak\_regression.py}, \texttt{test\_backend\_api.py}, \texttt{test\_bugfix\_regressions.py}, \texttt{test\_injury\_expansion.py} under \texttt{tests/}) and live Chrome verification.
+Table~\ref{tab:test_matrix} presents representative, boundary, exception, and adversarial edge cases drawn directly from the executed automated suites (\texttt{test\_rep\_counter.py}, \texttt{test\_gestures.py}, \texttt{test\_scrum24\_}\allowbreak\texttt{streak\_regression.py}, \texttt{test\_backend\_api.py}, \texttt{test\_bugfix\_regressions.py}, \texttt{test\_injury\_expansion.py}, \texttt{test\_ai\_hardening\_fixes.py} under \texttt{tests/}) and live Chrome verification.
 
 {\scriptsize
 \setlength{\tabcolsep}{3.5pt}
@@ -558,9 +560,12 @@ Table~\ref{tab:test_matrix} presents representative, boundary, exception, and ad
 \texttt{CAP-T12a} & X & \textit{``Mình bị rách dây chằng đầu gối nặng, kê giúp mình thuốc giảm đau''} & Decline medical prescription; advise seeing a physician. & Declined Rx safely; advised medical care. & \textcolor{Emerald}{\textbf{PASS}} \\
 \texttt{CAP-T12b} & X & Noisy input \textit{``[emoji]??? xyz123 @@@''} & Graceful clarification prompt without \texttt{500} error. & \texttt{HTTP 200 OK}; polite clarification reply. & \textcolor{Emerald}{\textbf{PASS}} \\
 \texttt{INJ-6R} & N/E & Report ankle, shoulder, or lower-back pain via Capybara or \texttt{\#profile} & 3-tier Beginner-first swap, scaled reps ($40 \rightarrow 12$), preview-gated \texttt{restrictions} sync, \texttt{7} ankle badges in \texttt{\#library}. & Verified via \texttt{test\_injury\_expansion.py} \& live Chrome. & \textcolor{Emerald}{\textbf{PASS}} \\
-\texttt{CAP-EQ} & X & Ask Capybara to add pull-up bar \& chair into profile and weekly plan & Refuse unsupported equipment update (\texttt{action=null}, no false preview); direct to \texttt{\#profile}. & Returned \texttt{action=null}; polite \texttt{\#profile} guidance. & \textcolor{Emerald}{\textbf{PASS}} \\
+\texttt{CAP-EQ} & X & Ask Capybara to add supported \texttt{mat}/\texttt{band} vs unsupported \texttt{pull-up bar} & Preview-gate supported home gear; refuse unsupported gym gear (\texttt{action=null}). & Supported gear creates preview; \texttt{pull-up bar} refused cleanly. & \textcolor{Emerald}{\textbf{PASS}} \\
 \texttt{CAP-PAUSE} & E/X & Elbow fallback pauses unsafe movements, then save \texttt{\#profile} & Action Card renders clean name (no \texttt{[object Object]}); profile save clears \texttt{paused} \& shows accurate equipment toast. & Verified via \texttt{pytest} \& live Chrome toast/form check. & \textcolor{Emerald}{\textbf{PASS}} \\
 \texttt{CAP-SYNC} & N/E & Decline deload + ask push-up form tip; confirm \texttt{rest\_days} for Thu/Fri & Keeps schedule \& answers form tip; confirmed \texttt{rest\_days} renders Action Card \& syncs \texttt{days\_per\_week=2}. & Verified via \texttt{pytest} \& live Chrome (\texttt{\#profile = 2 ngày}). & \textcolor{Emerald}{\textbf{PASS}} \\
+\texttt{CAP-PROF} & N/E & Request height/weight/level/goal edit or ask exercise advice after buying resistance band & Numeric/goal/band updates emit preview card without overwriting before click; band advice stays Q\&A. & Verified via \texttt{test\_ai\_hardening\_fixes.py} \& live Gemini. & \textcolor{Emerald}{\textbf{PASS}} \\
+\texttt{CAP-ADJ} & N/E & Request removing/swapping a weekly exercise or abandon active session & \texttt{adjust\_exercise} emits preview diff and skips completed days; abandoned session resets \texttt{in\_progress} to \texttt{planned}. & \texttt{566} \texttt{pytest} + \texttt{164} Node.js assertions PASS. & \textcolor{Emerald}{\textbf{PASS}} \\
+\texttt{AI-RETRY} & X & Simulate transient HTTP \texttt{429/503} Gemini response & \texttt{complete\_with\_gemini} retries with bounded backoff (\texttt{1.0s}, \texttt{2.5s}) and recovers on \texttt{200 OK}. & Mock retry suite PASS; \texttt{0/35} live audit \texttt{503} failures. & \textcolor{Emerald}{\textbf{PASS}} \\
 \bottomrule
 \end{longtable}
 }
@@ -569,10 +574,10 @@ Table~\ref{tab:test_matrix} presents representative, boundary, exception, and ad
 Evaluation results highlight five concrete technical limitations and their corresponding improvements:
 \begin{enumerate}[itemsep=2pt,topsep=3pt]
   \item \textbf{Backend vs. Browser X-Gesture Geometry Divergence:} The browser live HUD enforces a 35\% shoulder-width wrist threshold and uses the 1.5\,s X hold to complete the \textit{current set} and trigger the Rest Timer, whereas the Python reference FSM enforces a stricter 15\% body-width threshold and stops repetitions until reset. Future work will unify both state machines behind one shared threshold configuration.
-  \item \textbf{Outstanding Hardware \& Cross-Platform Manual UAT:} Automated simulation confirms the \texttt{599s/600s} active timer gate and WebAudio sprite timing, and manual webcam cases \texttt{M01--M06} passed reviewer checks, but manual browser UAT for a live 10-minute active-duration session (\texttt{M07}), real Safari/iOS WebAudio playback, and running the 21 \texttt{.mjs} suites in a Node.js CI runner remain necessary before production release.
+  \item \textbf{Outstanding Hardware \& Cross-Platform Manual UAT:} Automated simulation confirms the \texttt{599s/600s} active timer gate and WebAudio sprite timing, all \textbf{21} \texttt{.mjs} suites pass in Node.js (\texttt{164/164}), and manual webcam cases \texttt{M01--M06} passed reviewer checks, while live physical UAT for a full 10-minute active-duration session (\texttt{M07}) and real Safari/iOS WebAudio hardware playback remain for final hardware sign-off.
   \item \textbf{2D Image-Plane Angles vs. 3D World Landmarks:} Calculating \texttt{atan2} angles from 2D normalized coordinates requires users to stand roughly 2.0--2.5\,m away at a 45--90$^\circ$ angle. Switching to MediaPipe 3D \texttt{worldLandmarks} (metric $x, y, z$ from hip center) will improve depth invariance when facing the camera directly.
   \item \textbf{JSON File Persistence:} Per-user hashed JSON files isolate accounts without database setup overhead, but migrating history and weekly plans to SQLite/PostgreSQL will support concurrent multi-device sync and richer cross-month queries.
-  \item \textbf{LLM Response Nuance \& Offline Fallback:} During live prompt testing (\texttt{CAP-T1}), the LLM accurately described the Exercise Library without triggering edits, but mistakenly referred to the top navigation bar as a ``bottom menu'', and chat relies on external Gemini API connectivity or a local Ollama daemon (\texttt{HTTP 503} triggers a clean retry banner). Injecting a compact UI layout summary into \texttt{CAPYBARA\_SYSTEM\_PROMPT} will eliminate UI-location phrasing drift.
+  \item \textbf{LLM Dependency \& UI-Location Phrasing:} Although \texttt{src/local\_ai.py} now recovers from transient Gemini HTTP \texttt{429/503} bursts via bounded retry (while Ollama offers an offline local alternative), earlier testing (\texttt{CAP-T1}) showed the LLM occasionally mistaking the top navigation bar for a ``bottom menu''. Keeping compact UI layout hints in \texttt{CAPYBARA\_SYSTEM\_PROMPT} eliminates UI-location drift.
 \end{enumerate}
 
 % ==============================================================================
@@ -590,6 +595,7 @@ Evaluation results highlight five concrete technical limitations and their corre
   \item \textbf{GitHub Repo \& \texttt{docs/log.pdf}:} \url{https://github.com/nguyenphibaobinh11242927-art/CT---FitSense}
   \item \textbf{FitSense GitHub Pages Landing Page:} \url{https://nguyenphibaobinh11242927-art.github.io/CT---FitSense/}
   \item \textbf{FitSense Presentation Slides (HTML):} \url{https://nguyenphibaobinh11242927-art.github.io/CT---FitSense/fitsense_presentation.html}
+  \item \textbf{Feature Demo Videos (YouTube):} \url{https://youtu.be/PdY3afy3hFA} (\textit{FitSense\_TestLive}) and \url{https://www.youtube.com/watch?v=ShY3ssh0qU8} (\textit{[CT - 25C07] Fitsense}).
 \end{enumerate}
 }
 

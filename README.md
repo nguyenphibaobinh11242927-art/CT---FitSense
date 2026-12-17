@@ -6,6 +6,7 @@ Hệ thống Trợ lý AI hỗ trợ rèn luyện Thể dục Thể thao & Calis
 - **Kiến trúc hệ thống:** Decoupled Architecture (FastAPI REST Backend + Modern HTML5/CSS3/ES6 JavaScript Web Client).
 - **Landing Page (GitHub Pages):** https://nguyenphibaobinh11242927-art.github.io/CT---FitSense/
 - **Slide trình chiếu HTML:** https://nguyenphibaobinh11242927-art.github.io/CT---FitSense/fitsense_presentation.html
+- **Video Demo (YouTube):** https://www.youtube.com/watch?v=ShY3ssh0qU8 (*[CT - 25C07] Fitsense*) · https://youtu.be/PdY3afy3hFA (*FitSense_TestLive*)
 
 ---
 
@@ -183,7 +184,7 @@ src/                           # Modules thuật toán & logic tính toán CT c�
 ├── progress_analytics.py      # Thống kê Pandas/Plotly, kỷ lục PRs & chuẩn Streak
 ├── local_ai.py                # Kết nối AI từ backend (Google AI Studio Gemini / Ollama cục bộ)
 └── profile.py                 # Xử lý hồ sơ thể chất, tính BMI & xác thực thông tin cá nhân
-tests/                         # Bộ kiểm thử tự động toàn diện (58 tệp: 37 Python / 566 pytest cases (+239 subtests) + 21 Node.js `.mjs`)
+tests/                         # Bộ kiểm thử tự động toàn diện (58 tệp: 37 Python / 566 pytest (+239 subtests) & 315 unittest + 21 Node.js `.mjs` / 164 PASS)
 docs/                          # Landing Page GitHub Pages (index.html), Slide HTML, Báo cáo cuối kỳ, Logbook & log.pdf
 ```
 
@@ -208,6 +209,7 @@ node --test tests/*.mjs
 
 - **Landing Page (GitHub Pages):** https://nguyenphibaobinh11242927-art.github.io/CT---FitSense/ *(deploy từ [`docs/index.html`](docs/index.html) trên nhánh `main` — bật trong GitHub: `Settings → Pages → Deploy from a branch → main / /docs → Save`)*
 - **Slide thuyết trình HTML:** https://nguyenphibaobinh11242927-art.github.io/CT---FitSense/fitsense_presentation.html ([`docs/fitsense_presentation.html`](docs/fitsense_presentation.html))
+- **Video Demo (YouTube):** https://www.youtube.com/watch?v=ShY3ssh0qU8 (*[CT - 25C07] Fitsense*) · https://youtu.be/PdY3afy3hFA (*FitSense_TestLive*)
 - **Jira Board:** https://fitsense2026.atlassian.net/jira/software/projects/SCRUM/boards/1 (Project: `FitSense - AI Fitness & Workout Assistant`, Key: `SCRUM`)
 - **Nhánh chính:** `main`
 - **Tài liệu:** [`docs/`](docs/) · [`docs/Logbook_Nhom3_FitSense.md`](docs/Logbook_Nhom3_FitSense.md) · [`docs/log.pdf`](docs/log.pdf) ([GitHub Pages](https://nguyenphibaobinh11242927-art.github.io/CT---FitSense/log.pdf))
