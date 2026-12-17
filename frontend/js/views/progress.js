@@ -11,7 +11,7 @@ import { resolveDisplayStreak } from "../streak_storage.js?v=1.0.0";
 import {
   cleanupMuscleHeatmapTimer,
   mountMuscleHeatmapSection,
-} from "../components/muscle_heatmap.js?v=3.0.3";
+} from "../components/muscle_heatmap.js?v=3.0.4";
 
 function parseCompletionRate(value, fallback = 0) {
   if (value === null || value === undefined || value === "") return fallback;

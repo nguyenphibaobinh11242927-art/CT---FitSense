@@ -627,3 +627,176 @@ def test_capybara_profile_bodyweight_reset_validation_and_guards(monkeypatch, tm
     assert email_req["action"] is None
     assert email_req["preview"] is None
     assert profile_mod.load_profile(email)["email"] == email
+
+
+def test_capybara_shoulder_injury_and_recovery_sync_with_heatmap_and_workout_brief(monkeypatch, tmp_path):
+    from backend.routers import progress as progress_mod
+
+    client, email, headers = _setup_capy_profile_env(
+        monkeypatch, tmp_path, email="hm.injury@example.test", token="tok-hm-inj"
+    )
+    progress_mod.reset_progress_state()
+
+    # 1. Before injury: shoulders is 100% ready
+    hm_before = client.get("/api/progress/heatmap", headers=headers).json()
+    shoulders_before = next(m for m in hm_before["muscles"] if m["muscle_key"] == "shoulders")
+    assert shoulders_before["is_injured"] is False
+    assert shoulders_before["recovery_pct"] == 100
+    assert hm_before["summary"]["injured_count"] == 0
+
+    # 2. Report shoulder pain via Capybara & apply
+    prev_pain = client.post("/api/capybara/chat", headers=headers, json={
+        "message": "Hôm nay mình bị đau khớp vai",
+    }).json()
+    assert prev_pain["preview"] is not None
+    applied_pain = client.post("/api/capybara/chat/confirm", headers=headers, json={
+        "draft_id": prev_pain["preview"]["id"], "apply": True,
+    }).json()
+    assert applied_pain["applied"] is True
+
+    # 3. Heatmap immediately marks shoulders gray / Chấn thương / Đang bảo vệ
+    hm_injured = client.get("/api/progress/heatmap", headers=headers).json()
+    shoulders_inj = next(m for m in hm_injured["muscles"] if m["muscle_key"] == "shoulders")
+    assert shoulders_inj["is_injured"] is True
+    assert shoulders_inj["tier"] == "injured"
+    assert shoulders_inj["color"] == "#64748B"
+    assert shoulders_inj["status"] == "Chấn thương"
+    assert shoulders_inj["countdown_text"] == "Đang bảo vệ"
+    assert shoulders_inj["recovery_pct"] == 0
+    assert shoulders_inj["remaining_seconds"] == 0
+    assert hm_injured["summary"]["injured_count"] == 1
+    assert all(m["muscle_key"] != "shoulders" for m in hm_injured["ready_muscles"])
+
+    # 4. workout_brief also reports shoulder protection instead of saying everything is ready
+    brief = client.post("/api/capybara/chat", headers=headers, json={
+        "message": "Hôm nay tập gì và nhóm cơ nào đang cần nghỉ?",
+    }).json()
+    assert "Vai" in brief["reply"]
+    assert "bảo vệ" in brief["reply"].lower() or "chấn thương" in brief["reply"].lower()
+
+    # 5. Report shoulder recovery via Capybara & apply -> heatmap restores shoulders to 100% ready
+    prev_ok = client.post("/api/capybara/chat", headers=headers, json={
+        "message": "Mình hết đau khớp vai rồi, khôi phục lại lịch giúp mình nhé",
+    }).json()
+    assert prev_ok["preview"] is not None
+    applied_ok = client.post("/api/capybara/chat/confirm", headers=headers, json={
+        "draft_id": prev_ok["preview"]["id"], "apply": True,
+    }).json()
+    assert applied_ok["applied"] is True
+
+    hm_after = client.get("/api/progress/heatmap", headers=headers).json()
+    shoulders_after = next(m for m in hm_after["muscles"] if m["muscle_key"] == "shoulders")
+    assert shoulders_after["is_injured"] is False
+    assert shoulders_after["tier"] == "ready"
+    assert shoulders_after["recovery_pct"] == 100
+    assert hm_after["summary"]["injured_count"] == 0
+
+
+def test_planner_week_annotates_partial_full_timed_and_ignores_abandoned_or_last_week(monkeypatch, tmp_path):
+    from datetime import timedelta
+    from backend.routers import progress as progress_mod
+    from backend.routers import session as session_mod
+
+    client, email, headers = _setup_capy_profile_env(
+        monkeypatch, tmp_path, email="planner.done@example.test", token="tok-plan-done"
+    )
+    today_date = date.today()
+    monkeypatch.setattr(planner, "_today", lambda: today_date)
+    progress_mod.reset_progress_state()
+    session_mod.ACTIVE_SESSIONS.clear()
+
+    today_idx = today_date.weekday()
+    today_label = DAYS[today_idx]
+
+    custom_plan = [{"day": d, "is_rest": i != today_idx, "focus": "Nghỉ", "exercises": []} for i, d in enumerate(DAYS)]
+    custom_plan[today_idx]["focus"] = "Toàn thân kiểm thử"
+    custom_plan[today_idx]["exercises"] = [
+        {"id": "squat", "name": "Squat thể dục", "sets": 3, "reps": 12},
+        {"id": "plank", "name": "Plank cơ bản", "sets": 3, "reps": "30s"},
+    ]
+    planner.USER_SCHEDULES[email] = deepcopy(custom_plan)
+    planner._sync_action_plan(email, custom_plan, today=today_date)
+
+    # Seed a completed record from last week -> MUST NOT count for current week
+    last_week_str = (today_date - timedelta(days=8)).isoformat()
+    progress_mod.ensure_user_progress_loaded(email)
+    progress_mod.WORKOUT_HISTORY.append({
+        "id": "w-old",
+        "exercise_id": "squat",
+        "exercise_name": "Squat thể dục",
+        "actual_date": last_week_str,
+        "day": today_label,
+        "reps": 36,
+        "duration_sec": 120,
+        "status": "completed",
+    })
+
+    # 0. Fresh week: neither exercise completed
+    w0 = client.get("/api/planner/week", headers=headers).json()
+    d0 = w0["schedule"][today_idx]
+    assert d0["completed_exercise_count"] == 0
+    assert d0["total_exercise_count"] == 2
+    assert d0.get("is_completed", False) is False
+    assert all(not ex.get("is_completed") for ex in d0["exercises"])
+
+    # 1. Abandoned session does NOT mark exercise completed
+    s_ab = client.post("/api/session/start", headers=headers, json={
+        "exercise_id": "squat", "target_reps": 36, "mode": "manual", "day": today_label,
+    }).json()
+    client.post("/api/session/finish", headers=headers, json={
+        "session_id": s_ab["session_id"], "exercise_id": "squat",
+        "completed_reps": 10, "duration_seconds": 60, "outcome": "abandoned", "day": today_label,
+    })
+    w1 = client.get("/api/planner/week", headers=headers).json()
+    assert w1["schedule"][today_idx]["completed_exercise_count"] == 0
+    assert not w1["schedule"][today_idx]["exercises"][0].get("is_completed")
+
+    # 2. Complete 1st exercise (squat, 36 reps) -> partial day completion (1/2)
+    s1 = client.post("/api/session/start", headers=headers, json={
+        "exercise_id": "squat", "target_reps": 36, "mode": "manual", "day": today_label,
+    }).json()
+    client.post("/api/session/finish", headers=headers, json={
+        "session_id": s1["session_id"], "exercise_id": "squat",
+        "completed_reps": 36, "duration_seconds": 150, "outcome": "completed", "rpe": 6, "day": today_label,
+        "exercises": [{"id": "squat", "name": "Squat thể dục", "reps": 36, "target_reps": 36}],
+    })
+    w2 = client.get("/api/planner/week", headers=headers).json()
+    d2 = w2["schedule"][today_idx]
+    assert d2["completed_exercise_count"] == 1
+    assert d2["total_exercise_count"] == 2
+    assert d2.get("is_completed", False) is False
+    assert d2["exercises"][0]["is_completed"] is True
+    assert d2["exercises"][0]["completed_reps"] == 36
+    assert not d2["exercises"][1].get("is_completed")
+
+    # 3. Complete 2nd exercise (timed plank, 90s) -> full day completion (2/2, is_completed=True)
+    s2 = client.post("/api/session/start", headers=headers, json={
+        "exercise_id": "plank", "target_reps": 90, "mode": "manual", "day": today_label,
+    }).json()
+    client.post("/api/session/finish", headers=headers, json={
+        "session_id": s2["session_id"], "exercise_id": "plank",
+        "completed_reps": 0, "duration_seconds": 90, "outcome": "completed", "rpe": 6, "day": today_label,
+        "exercises": [{"id": "plank", "name": "Plank cơ bản", "reps": 0, "duration_sec": 90, "is_timed": True}],
+    })
+    w3 = client.get("/api/planner/week", headers=headers).json()
+    d3 = w3["schedule"][today_idx]
+    assert d3["completed_exercise_count"] == 2
+    assert d3["total_exercise_count"] == 2
+    assert d3["is_completed"] is True
+    assert d3["workout_status"] == "completed"
+    assert d3["exercises"][1]["is_completed"] is True
+    assert d3["exercises"][1]["completed_duration_sec"] == 90
+    assert d3["exercises"][1]["completed_is_timed"] is True
+
+    # 4. Repeating squat ("Tập lại") adds 12 more reps cleanly without breaking completion
+    s3 = client.post("/api/session/start", headers=headers, json={
+        "exercise_id": "squat", "target_reps": 12, "mode": "manual", "day": today_label,
+    }).json()
+    client.post("/api/session/finish", headers=headers, json={
+        "session_id": s3["session_id"], "exercise_id": "squat",
+        "completed_reps": 12, "duration_seconds": 60, "outcome": "completed", "rpe": 5, "day": today_label,
+        "exercises": [{"id": "squat", "name": "Squat thể dục", "reps": 12, "target_reps": 12}],
+    })
+    w4 = client.get("/api/planner/week", headers=headers).json()
+    assert w4["schedule"][today_idx]["exercises"][0]["completed_reps"] == 48
+    assert w4["schedule"][today_idx]["is_completed"] is True

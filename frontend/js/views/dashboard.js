@@ -66,10 +66,15 @@ export const DashboardView = {
       const userGoal = user?.goal || "Tăng cơ & Sức mạnh";
 
       const hmMuscles = Array.isArray(heatmapData?.muscles) ? heatmapData.muscles : [];
-      const hmReady = hmMuscles.filter((m) => m.recovery_pct >= 85);
-      const hmResting = hmMuscles.filter((m) => m.recovery_pct < 85);
-      const hmStillTicking = hmMuscles.filter((m) => (m.remaining_seconds ?? 0) > 0);
-      const hmFullyRecovered = hmMuscles.length > 0 && hmStillTicking.length === 0 && hmMuscles.every((m) => m.recovery_pct >= 100);
+      const hmInjured = hmMuscles.filter((m) => m.is_injured || m.tier === "injured");
+      const hmNonInjured = hmMuscles.filter((m) => !(m.is_injured || m.tier === "injured"));
+      const hmReady = hmNonInjured.filter((m) => m.recovery_pct >= 85);
+      const hmResting = hmNonInjured.filter((m) => m.recovery_pct < 85);
+      const hmStillTicking = hmNonInjured.filter((m) => (m.remaining_seconds ?? 0) > 0);
+      const hmFullyRecovered = hmMuscles.length > 0 && hmInjured.length === 0 && hmStillTicking.length === 0 && hmNonInjured.every((m) => m.recovery_pct >= 100);
+      const todayTotalEx = Number.isFinite(todaySchedule?.total_exercise_count) ? todaySchedule.total_exercise_count : (todaySchedule?.exercises?.length || 0);
+      const todayDoneEx = Number.isFinite(todaySchedule?.completed_exercise_count) ? todaySchedule.completed_exercise_count : 0;
+      const isTodayFullyDone = !todaySchedule?.is_rest && Boolean(todaySchedule?.is_completed || (todayTotalEx > 0 && todayDoneEx >= todayTotalEx));
 
       const brandLogoSvg = (document.querySelector(".brand-logo")?.innerHTML || "")
         .replace(/hdrPinkG/g, "homeBannerPinkG")
@@ -159,7 +164,12 @@ export const DashboardView = {
             </div>
             ${todaySchedule.is_rest
               ? `<span class="badge badge-beginner" style="font-size: 0.85rem; padding: 0.4rem 0.8rem;">🛌 Ngày nghỉ hồi phục</span>`
-              : `<button class="btn btn-primary btn-sm" id="btn-start-today-session">▶️ Bắt đầu trọn bộ hôm nay</button>`
+              : `<div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                  ${isTodayFullyDone
+                    ? `<span class="badge badge-completed-day">✅ Đã hoàn thành hôm nay</span>`
+                    : (todayDoneEx > 0 ? `<span class="badge badge-partial-day">📊 Đã xong ${todayDoneEx}/${todayTotalEx} bài</span>` : "")}
+                  <button class="btn btn-primary btn-sm" id="btn-start-today-session">${isTodayFullyDone ? "🔁 Tập lại buổi hôm nay" : "▶️ Bắt đầu trọn bộ hôm nay"}</button>
+                </div>`
             }
           </div>
 
@@ -170,11 +180,18 @@ export const DashboardView = {
           ${todaySchedule.exercises && todaySchedule.exercises.length > 0
             ? `
               <div class="planner-exercise-grid">
-                ${todaySchedule.exercises.map((ex, index) => `
-                  <div class="planner-ex-card">
+                ${todaySchedule.exercises.map((ex, index) => {
+                  const doneResult = ex.is_completed
+                    ? (ex.completed_is_timed && ex.completed_duration_sec > 0
+                      ? `${ex.completed_duration_sec}s`
+                      : (ex.completed_reps > 0 ? `${ex.completed_reps} reps` : (ex.completed_duration_sec > 0 ? `${ex.completed_duration_sec}s` : "")))
+                    : "";
+                  return `
+                  <div class="planner-ex-card${ex.is_completed ? " is-completed" : ""}">
                     <div class="ex-card-top">
                       <div>
                         <div class="ex-card-title">${escapeHtml(ex.name)}</div>
+                        ${ex.is_completed ? `<div class="ex-done-badge">✅ Đã hoàn thành${doneResult ? ` · ${escapeHtml(doneResult)}` : ""}</div>` : ""}
                         <div style="font-size: 0.8rem; color: var(--text-muted); margin-top: 0.15rem;">
                           Thiết bị: ${escapeHtml(ex.equipment || "Bodyweight")}
                         </div>
@@ -196,11 +213,12 @@ export const DashboardView = {
 
                     <div class="ex-card-actions">
                       <button class="btn btn-outline btn-sm btn-dash-start-single" data-ex-index="${index}" ${ex.id ? "" : "disabled"}>
-                        ▶️ Tập bài này
+                        ${ex.is_completed ? "🔁 Tập lại" : "▶️ Tập bài này"}
                       </button>
                     </div>
                   </div>
-                `).join("")}
+                `;
+                }).join("")}
               </div>
             `
             : `
@@ -220,7 +238,7 @@ export const DashboardView = {
               <div>
                 <h3 style="font-size: 1.1rem; font-weight: 800; margin: 0;">🔥 Trạng thái Phục hồi Cơ bắp (48h / 24h)</h3>
                 <p style="font-size: 0.83rem; color: var(--text-secondary); margin: 0.2rem 0 0 0;">
-                  ${hmReady.length}/${hmMuscles.length} nhóm cơ sẵn sàng tập · ${hmResting.length} nhóm đang hồi phục
+                  ${hmReady.length}/${hmMuscles.length} nhóm cơ sẵn sàng tập · ${hmResting.length} nhóm đang hồi phục${hmInjured.length > 0 ? ` · ${hmInjured.length} nhóm đang bảo vệ chấn thương` : ""}
                 </p>
               </div>
               <button class="btn btn-outline btn-sm" id="btn-dash-open-heatmap">
@@ -228,8 +246,13 @@ export const DashboardView = {
               </button>
             </div>
             <div class="mh-pill-row">
-              ${hmResting.length > 0
-                ? hmResting.slice(0, 6).map((m) => `
+              ${(hmInjured.length > 0 || hmResting.length > 0)
+                ? hmInjured.slice(0, 6).map((m) => `
+                    <span class="muscle-pill mh-pill-injured">
+                      🛡️ ${escapeHtml(m.short_name || m.name)}: ${escapeHtml(m.status || "Chấn thương")} (${escapeHtml(m.countdown_text || "Đang bảo vệ")})
+                    </span>
+                  `).join("") +
+                  hmResting.slice(0, Math.max(0, 6 - hmInjured.length)).map((m) => `
                     <span class="muscle-pill ${m.recovery_pct < 50 ? "mh-pill-fatigued" : "mh-pill-recovering"}">
                       ${escapeHtml(m.short_name || m.name)}: ${m.recovery_pct}% (${escapeHtml(m.countdown_text || `${m.hours_left}h`)})
                     </span>

@@ -263,7 +263,7 @@ def _split_workout(schedule, destination, editable, week_start, history):
     return True
 
 
-def workout_brief(schedule, workouts, evaluations, catalog, today):
+def workout_brief(schedule, workouts, evaluations, catalog, today, *, restrictions=None):
     day = schedule[today.weekday()]
     if day.get("is_rest"):
         opening = f"Hôm nay ({day['day']}) là ngày nghỉ theo giáo án."
@@ -274,16 +274,34 @@ def workout_brief(schedule, workouts, evaluations, catalog, today):
             for exercise in day["exercises"]
         ]
         opening = f"Hôm nay ({day['day']}) trong lịch có: {', '.join(names) or 'chưa có bài tập'}."
-    if not (workouts or evaluations):
-        return f"{opening} Chưa có dữ liệu buổi tập để tính hồi phục."
     recovery = compute_muscle_recovery(
-        workouts, evaluations, catalog=catalog, now=datetime.combine(today, datetime.now().time()),
+        workouts,
+        evaluations,
+        catalog=catalog,
+        now=datetime.combine(today, datetime.now().time()),
+        restrictions=restrictions,
     )
-    unfinished = [f"{row['short_name']} ({row['countdown_text'].lower()})" for row in recovery if row["remaining_seconds"] > 0]
-    return (
-        f"{opening} Heatmap đang ghi nhận còn hồi phục: {', '.join(unfinished)}."
-        if unfinished else f"{opening} Không còn đồng hồ hồi phục đang chạy trên Heatmap."
-    )
+    injured = [row["short_name"] for row in recovery if row.get("is_injured") or row.get("tier") == "injured"]
+    if not (workouts or evaluations):
+        if injured:
+            return (
+                f"{opening} Heatmap đang khóa bảo vệ nhóm cơ chấn thương: {', '.join(injured)}. "
+                "Chưa có dữ liệu buổi tập gần đây để tính thêm đồng hồ hồi phục."
+            )
+        return f"{opening} Chưa có dữ liệu buổi tập để tính hồi phục."
+    unfinished = [
+        f"{row['short_name']} ({row['countdown_text'].lower()})"
+        for row in recovery
+        if not (row.get("is_injured") or row.get("tier") == "injured") and row["remaining_seconds"] > 0
+    ]
+    parts = [opening]
+    if injured:
+        parts.append(f"Đang bảo vệ do chấn thương: {', '.join(injured)}.")
+    if unfinished:
+        parts.append(f"Heatmap đang ghi nhận còn hồi phục: {', '.join(unfinished)}.")
+    elif not injured:
+        parts.append("Không còn đồng hồ hồi phục đang chạy trên Heatmap.")
+    return " ".join(parts)
 
 
 def weekly_review(schedule, history, today):

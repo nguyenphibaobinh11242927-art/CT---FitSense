@@ -362,6 +362,85 @@ class TestScrum26BackendIntegration(unittest.TestCase):
         self.assertNotIn("7 nhóm cơ", progress_js)
         self.assertIn("10 nhóm cơ", progress_js)
 
+    def test_injury_restrictions_lock_affected_muscles_in_gray_protected_state(self):
+        """7. Hạn chế chấn thương trong Hồ sơ khóa đúng nhóm cơ ở trạng thái Chấn thương (màu xám #64748B)."""
+        expected_map = {
+            "Khớp vai đau (Tránh Dips, chống đẩy nặng vai)": {"shoulders"},
+            "Đau lưng / Thắt lưng (Tránh ưỡn lưng, bật nhảy)": {"back"},
+            "Khớp gối yếu (Tránh Squat quá sâu, Jumping)": {"quads", "hamstrings"},
+            "Đau cổ chân (Tránh bật nhảy, nhón bắp chân)": {"calves"},
+            "Cổ tay đau (Hạn chế Push-up sàn phẳng)": {"biceps", "triceps"},
+            "Đau cổ / Vai gáy (Tránh tì gập cổ, kéo sát mặt)": {"shoulders", "back"},
+        }
+        now = datetime(2026, 12, 17, 10, 0, 0)
+        for label, affected in expected_map.items():
+            with self.subTest(restriction=label):
+                hm = mr.build_recovery_heatmap([], [], now=now, restrictions=[label])
+                by_key = {m["muscle_key"]: m for m in hm["muscles"]}
+                injured_keys = {m["muscle_key"] for m in hm["injured_muscles"]}
+                ready_keys = {m["muscle_key"] for m in hm["ready_muscles"]}
+                self.assertEqual(injured_keys, affected)
+                self.assertEqual(hm["summary"]["injured_count"], len(affected))
+                self.assertEqual(hm["summary"]["ready_count"], 10 - len(affected))
+                self.assertTrue(affected.isdisjoint(ready_keys))
+                self.assertIn("Chấn thương", hm["recommendation"])
+                for key in affected:
+                    row = by_key[key]
+                    self.assertTrue(row["is_injured"])
+                    self.assertEqual(row["tier"], "injured")
+                    self.assertEqual(row["color"], mr.TIER_INJURED_COLOR)
+                    self.assertEqual(row["status"], "Chấn thương")
+                    self.assertEqual(row["countdown_text"], "Đang bảo vệ")
+                    self.assertEqual(row["recovery_pct"], 0)
+                    self.assertEqual(row["remaining_seconds"], 0)
+                    self.assertEqual(row["active_loads"], [])
+                    self.assertIn(f'data-muscle="{key}" data-tier="injured" fill="{mr.TIER_INJURED_COLOR}"', hm["svg"])
+
+        # Khi gỡ bỏ chấn thương, nhóm cơ tự động quay về trạng thái 100% sẵn sàng
+        cleared = mr.build_recovery_heatmap([], [], now=now, restrictions=["Không có hạn chế nào (Thể trạng hoàn toàn khỏe mạnh)"])
+        self.assertEqual(cleared["summary"]["injured_count"], 0)
+        self.assertEqual(cleared["summary"]["ready_count"], 10)
+        shoulders = next(m for m in cleared["muscles"] if m["muscle_key"] == "shoulders")
+        self.assertFalse(shoulders["is_injured"])
+        self.assertEqual(shoulders["recovery_pct"], 100)
+        self.assertEqual(shoulders["tier"], "ready")
+
+    def test_frontend_injured_heatmap_and_planner_completion_contracts(self):
+        """8. Kiểm tra hợp đồng UI màu xám chấn thương (#64748B) và xác nhận hoàn thành trên Planner/Dashboard."""
+        from pathlib import Path
+
+        root = Path(__file__).resolve().parents[1]
+        heatmap_js = (root / "frontend" / "js" / "components" / "muscle_heatmap.js").read_text(encoding="utf-8")
+        dashboard_js = (root / "frontend" / "js" / "views" / "dashboard.js").read_text(encoding="utf-8")
+        planner_js = (root / "frontend" / "js" / "views" / "planner.js").read_text(encoding="utf-8")
+        style_css = (root / "frontend" / "css" / "style.css").read_text(encoding="utf-8")
+
+        for token in (
+            'injured: "#64748B"',
+            "export function isInjuredMuscle",
+            "Chấn thương / Đang bảo vệ",
+            "mh-inspector-injury-note",
+            "mh-pill-injured",
+            "🛡️ Khóa",
+        ):
+            self.assertIn(token, heatmap_js)
+
+        for token in ("hmInjured", "mh-pill-injured", "nhóm đang bảo vệ chấn thương", "ex-done-badge"):
+            self.assertIn(token, dashboard_js)
+
+        for token in ("✅ Đã xong", "✅ Đã hoàn thành", "🔁 Tập lại", "bài xong", "ex-done-badge", "badge-completed-day"):
+            self.assertIn(token, planner_js)
+
+        for token in (
+            ".mh-summary-pill.is-injured",
+            ".mh-pill-injured",
+            ".mh-muscle-card.is-injured",
+            ".day-tab.is-completed",
+            ".planner-ex-card.is-completed",
+            ".ex-done-badge",
+        ):
+            self.assertIn(token, style_css)
+
 
 if __name__ == "__main__":
     unittest.main()

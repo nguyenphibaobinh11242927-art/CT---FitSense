@@ -250,3 +250,66 @@ test("mountMuscleHeatmapSection renders XSS-safely and updates inspector on card
   assert.equal(updatedName.textContent, "Bụng & Core");
   cleanupMuscleHeatmapTimer();
 });
+
+test("injured muscles stay gray protected across live ticks and never appear in ready pills", () => {
+  const t0 = 1_700_000_000_000;
+  const injuredShoulder = {
+    muscle_key: "shoulders",
+    name: "Vai (Shoulders)",
+    short_name: "Vai",
+    size_group: "small",
+    recovery_hours_needed: 24,
+    recovery_pct: 0,
+    remaining_seconds: 0,
+    countdown_text: "Đang bảo vệ",
+    tier: "injured",
+    status: "Chấn thương",
+    color: RECOVERY_COLORS.injured,
+    is_injured: true,
+    injury_reasons: ["Khớp vai"],
+    active_loads: [],
+  };
+
+  // Even 72h later, injured muscle remains gray protected (never auto-recovers to 100%)
+  const later = computeLiveMuscleState(injuredShoulder, t0, t0 + 72 * 3600 * 1000);
+  assert.equal(later.tier, "injured");
+  assert.equal(later.color, RECOVERY_COLORS.injured);
+  assert.equal(later.recovery_pct, 0);
+  assert.equal(later.countdown_text, "Đang bảo vệ");
+
+  const doc = createMockDom();
+  const root = doc.createElement("div");
+  mountMuscleHeatmapSection(
+    root,
+    {
+      muscles: [
+        injuredShoulder,
+        {
+          muscle_key: "core",
+          name: "Bụng & Core",
+          short_name: "Bụng & Core",
+          size_group: "small",
+          recovery_hours_needed: 24,
+          recovery_pct: 100,
+          remaining_seconds: 0,
+          is_injured: false,
+          injury_reasons: [],
+        },
+      ],
+      recommendation: "Vai đang ở trạng thái Chấn thương (Đang bảo vệ).",
+    },
+    { document: doc, disableTimer: true, nowMs: t0 },
+  );
+
+  const readyPills = root.findAll((n) => n.className.includes("mh-pill-ready"));
+  assert.equal(readyPills.length, 1);
+  assert.ok(!readyPills[0].textContent.includes("Vai"));
+
+  const injuredPills = root.findAll((n) => n.className.includes("mh-pill-injured"));
+  assert.equal(injuredPills.length, 1);
+  assert.ok(injuredPills[0].textContent.includes("Vai"));
+
+  const injuryNotes = root.findAll((n) => n.className === "mh-inspector-injury-note");
+  assert.equal(injuryNotes.length, 1);
+  cleanupMuscleHeatmapTimer();
+});

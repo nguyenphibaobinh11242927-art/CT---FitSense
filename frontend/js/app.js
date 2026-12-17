@@ -10,11 +10,11 @@ import { Capybara } from "./components/capybara.js?v=3.0.14";
 import { CapybaraChat } from "./components/capybara_chat.js?v=3.0.16";
 import { SpaceBg } from "./components/space-bg.js?v=3.1.2";
 
-import { DashboardView } from "./views/dashboard.js?v=3.0.7";
-import { PlannerView } from "./views/planner.js?v=3.0.19";
+import { DashboardView } from "./views/dashboard.js?v=3.0.8";
+import { PlannerView } from "./views/planner.js?v=3.0.20";
 import { LibraryView } from "./views/library.js?v=3.0.12";
 import { WorkoutView } from "./views/workout.js?v=3.0.35";
-import { ProgressView } from "./views/progress.js?v=3.0.21";
+import { ProgressView } from "./views/progress.js?v=3.0.22";
 import { ProfileView } from "./views/profile.js?v=3.0.10";
 
 function escapeHtml(value) {

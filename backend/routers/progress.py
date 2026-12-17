@@ -1434,12 +1434,23 @@ def _submit_evaluation_locked(payload: EvaluationSubmitRequest, request: Request
 def get_recovery_heatmap(theme: str = "dark", request: Request = None):
     """SCRUM-26: Returns physiological muscle recovery matrix (48h large / 24h small) and anatomical SVG."""
     from backend.routers.exercises import get_catalog
+    from src.profile import load_profile
 
     safe_theme = "light" if str(theme).lower() == "light" else "dark"
-    _, history_snap, evals_snap, _ = _resolve_progress_lists_for_request(request)
+    email, history_snap, evals_snap, _ = _resolve_progress_lists_for_request(request)
+    restrictions: list[str] = []
+    if email and email != "guest":
+        try:
+            profile = load_profile(email) or {}
+            raw_restrictions = profile.get("restrictions")
+            if isinstance(raw_restrictions, list):
+                restrictions = raw_restrictions
+        except Exception:
+            restrictions = []
     return build_recovery_heatmap(
         history_snap,
         evals_snap,
         catalog=get_catalog(),
         theme=safe_theme,
+        restrictions=restrictions,
     )

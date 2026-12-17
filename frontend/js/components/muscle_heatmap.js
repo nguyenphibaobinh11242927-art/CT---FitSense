@@ -13,7 +13,12 @@ export const RECOVERY_COLORS = Object.freeze({
   fatigued: "#EF4444",
   recovering: "#F59E0B",
   ready: "#22C55E",
+  injured: "#64748B",
 });
+
+export function isInjuredMuscle(muscle) {
+  return Boolean(muscle?.is_injured || muscle?.tier === "injured");
+}
 
 export const STRETCH_TIPS = Object.freeze({
   chest: "Giãn ngực khung cửa (Doorway Chest Stretch): giữ cẳng tay vuông góc mép cửa, xoay thân 30s mỗi bên.",
@@ -152,6 +157,23 @@ export function formatCountdown(remainingSeconds) {
 
 export function computeLiveMuscleState(muscle, syncedAtMs, nowMs = Date.now()) {
   const totalHours = Number(muscle?.recovery_hours_needed) || (muscle?.size_group === "large" ? 48 : 24);
+  if (isInjuredMuscle(muscle)) {
+    const reasons = Array.isArray(muscle?.injury_reasons) ? muscle.injury_reasons : [];
+    return {
+      ...muscle,
+      recovery_hours_needed: totalHours,
+      remaining_seconds: 0,
+      hours_left: 0,
+      recovery_pct: 0,
+      fatigue_pct: 100,
+      countdown_text: muscle?.countdown_text || "Đang bảo vệ",
+      tier: "injured",
+      status: muscle?.status || "Chấn thương",
+      color: muscle?.color || RECOVERY_COLORS.injured,
+      is_injured: true,
+      injury_reasons: reasons,
+    };
+  }
   const totalSec = totalHours * 3600;
   const elapsedSec = Math.max(0, Math.floor((nowMs - syncedAtMs) / 1000));
   const activeLoads = Array.isArray(muscle?.active_loads) ? muscle.active_loads : null;
@@ -300,15 +322,21 @@ export function createAnatomicalHeatmapSvg(muscles, options = {}) {
   const allRegions = [...ANATOMICAL_SHAPES.front, ...ANATOMICAL_SHAPES.back];
   for (const reg of allRegions) {
     const info = byKey.get(reg.key);
+    const injured = isInjuredMuscle(info);
     const pct = info ? info.recovery_pct : 100;
-    const color = info ? info.color : RECOVERY_COLORS.ready;
-    const fillOpacity = pct < 50 ? "0.88" : (pct < 85 ? "0.78" : "0.56");
+    const color = injured
+      ? (info?.color || RECOVERY_COLORS.injured)
+      : (info ? info.color : RECOVERY_COLORS.ready);
+    const fillOpacity = injured ? "0.78" : (pct < 50 ? "0.88" : (pct < 85 ? "0.78" : "0.56"));
     const isSelected = selectedKey === reg.key;
+    const reasonsText = injured && Array.isArray(info?.injury_reasons) && info.injury_reasons.length > 0
+      ? `: ${info.injury_reasons.join(", ")}`
+      : "";
 
     const group = createSvgEl(doc, "g", {
-      class: `mh-muscle-region${isSelected ? " is-selected" : ""}`,
+      class: `mh-muscle-region${isSelected ? " is-selected" : ""}${injured ? " is-injured" : ""}`,
       "data-muscle": reg.key,
-      "data-tier": info?.tier || "ready",
+      "data-tier": injured ? "injured" : (info?.tier || "ready"),
       fill: color,
       "fill-opacity": fillOpacity,
       stroke: color,
@@ -316,13 +344,17 @@ export function createAnatomicalHeatmapSvg(muscles, options = {}) {
       tabindex: "0",
       role: "button",
       "aria-label": info
-        ? `${info.name}: phục hồi ${pct}%, ${info.countdown_text}`
+        ? (injured
+          ? `${info.name}: Chấn thương (${info.countdown_text || "Đang bảo vệ"}${reasonsText})`
+          : `${info.name}: phục hồi ${pct}%, ${info.countdown_text}`)
         : `${reg.key}: 100%`,
     });
 
     const titleEl = createSvgEl(doc, "title");
     titleEl.textContent = info
-      ? `${info.name} — ${pct}% (${info.countdown_text} · chu kỳ ${info.recovery_hours_needed}h)`
+      ? (injured
+        ? `${info.name} — Chấn thương (${info.countdown_text || "Đang bảo vệ"}${reasonsText})`
+        : `${info.name} — ${pct}% (${info.countdown_text} · chu kỳ ${info.recovery_hours_needed}h)`)
       : `${reg.key} — 100%`;
     group.appendChild(titleEl);
 
@@ -366,7 +398,11 @@ export function createAnatomicalHeatmapSvg(muscles, options = {}) {
 
 function pickDefaultSelectedMuscle(muscles) {
   if (!Array.isArray(muscles) || muscles.length === 0) return null;
-  const sorted = [...muscles].sort((a, b) => a.recovery_pct - b.recovery_pct);
+  const sorted = [...muscles].sort((a, b) => {
+    const injDiff = Number(isInjuredMuscle(b)) - Number(isInjuredMuscle(a));
+    if (injDiff !== 0) return injDiff;
+    return a.recovery_pct - b.recovery_pct;
+  });
   return sorted[0].muscle_key;
 }
 
@@ -393,10 +429,12 @@ export function mountMuscleHeatmapSection(rootEl, heatmapData, options = {}) {
       selectedKey = pickDefaultSelectedMuscle(muscles);
     }
 
-    const readyMuscles = muscles.filter((m) => m.recovery_pct >= 85);
-    const recoveringMuscles = muscles.filter((m) => m.recovery_pct >= 50 && m.recovery_pct < 85);
-    const fatiguedMuscles = muscles.filter((m) => m.recovery_pct < 50);
-    const needRestMuscles = [...fatiguedMuscles, ...recoveringMuscles];
+    const injuredMuscles = muscles.filter((m) => isInjuredMuscle(m));
+    const nonInjuredMuscles = muscles.filter((m) => !isInjuredMuscle(m));
+    const readyMuscles = nonInjuredMuscles.filter((m) => m.recovery_pct >= 85);
+    const recoveringMuscles = nonInjuredMuscles.filter((m) => m.recovery_pct >= 50 && m.recovery_pct < 85);
+    const fatiguedMuscles = nonInjuredMuscles.filter((m) => m.recovery_pct < 50);
+    const needRestMuscles = [...injuredMuscles, ...fatiguedMuscles, ...recoveringMuscles];
     const selectedMuscle = muscles.find((m) => m.muscle_key === selectedKey) || muscles[0] || null;
 
     rootEl.innerHTML = "";
@@ -423,6 +461,9 @@ export function mountMuscleHeatmapSection(rootEl, heatmapData, options = {}) {
       { cls: "is-recovering", text: `🟡 Đang hồi phục: ${recoveringMuscles.length}` },
       { cls: "is-fatigued", text: `🔴 Cần nghỉ: ${fatiguedMuscles.length}` },
     ];
+    if (injuredMuscles.length > 0) {
+      pillDefs.push({ cls: "is-injured", text: `🛡️ Chấn thương: ${injuredMuscles.length}` });
+    }
     for (const p of pillDefs) {
       const span = doc.createElement("span");
       span.className = `mh-summary-pill ${p.cls}`;
@@ -459,6 +500,7 @@ export function mountMuscleHeatmapSection(rootEl, heatmapData, options = {}) {
       { color: RECOVERY_COLORS.ready, label: "85–100% Sẵn sàng" },
       { color: RECOVERY_COLORS.recovering, label: "50–84% Đang hồi phục" },
       { color: RECOVERY_COLORS.fatigued, label: "0–49% Mỏi / Cần nghỉ" },
+      { color: RECOVERY_COLORS.injured, label: "Chấn thương / Đang bảo vệ" },
     ];
     for (const item of legendItems) {
       const entry = doc.createElement("span");
@@ -476,8 +518,9 @@ export function mountMuscleHeatmapSection(rootEl, heatmapData, options = {}) {
 
     // Selected Muscle Detail Inspector
     if (selectedMuscle) {
+      const selInjured = isInjuredMuscle(selectedMuscle);
       const inspector = doc.createElement("div");
-      inspector.className = "mh-inspector";
+      inspector.className = `mh-inspector${selInjured ? " is-injured" : ""}`;
       inspector.style.borderLeftColor = selectedMuscle.color;
 
       const inspTop = doc.createElement("div");
@@ -502,35 +545,53 @@ export function mountMuscleHeatmapSection(rootEl, heatmapData, options = {}) {
       const pctSpan = doc.createElement("span");
       pctSpan.style.color = selectedMuscle.color;
       pctSpan.style.fontWeight = "800";
-      pctSpan.textContent = `${selectedMuscle.recovery_pct}% · ${selectedMuscle.status}`;
+      pctSpan.textContent = selInjured
+        ? `🛡️ ${selectedMuscle.status}`
+        : `${selectedMuscle.recovery_pct}% · ${selectedMuscle.status}`;
 
       const cdSpan = doc.createElement("span");
       cdSpan.className = "mh-countdown-chip";
-      cdSpan.textContent = `⏱️ ${selectedMuscle.countdown_text}`;
+      cdSpan.textContent = selInjured
+        ? `🔒 ${selectedMuscle.countdown_text}`
+        : `⏱️ ${selectedMuscle.countdown_text}`;
 
       inspMeta.appendChild(pctSpan);
       inspMeta.appendChild(cdSpan);
 
       const inspFoot = doc.createElement("div");
       inspFoot.className = "mh-inspector-foot";
-      const exText = selectedMuscle.last_exercise
-        ? `Bài tập gần nhất: ${selectedMuscle.last_exercise} (${formatTrainedTime(selectedMuscle.last_trained_at)})`
-        : "Chưa kích hoạt trong chu kỳ hồi phục gần đây.";
-      inspFoot.textContent = selectedMuscle.soreness_reported
-        ? `${exText} · Có ghi nhận mỏi cơ (DOMS).`
-        : exText;
+      if (selInjured) {
+        const reasons = Array.isArray(selectedMuscle.injury_reasons) && selectedMuscle.injury_reasons.length > 0
+          ? selectedMuscle.injury_reasons.join(", ")
+          : "Hạn chế vận động trong Hồ sơ";
+        inspFoot.textContent = `Nguồn bảo vệ từ Hồ sơ: ${reasons}. Nhóm cơ này đang bị khóa tải trực tiếp và không đưa vào khuyến nghị tập hôm nay.`;
+      } else {
+        const exText = selectedMuscle.last_exercise
+          ? `Bài tập gần nhất: ${selectedMuscle.last_exercise} (${formatTrainedTime(selectedMuscle.last_trained_at)})`
+          : "Chưa kích hoạt trong chu kỳ hồi phục gần đây.";
+        inspFoot.textContent = selectedMuscle.soreness_reported
+          ? `${exText} · Có ghi nhận mỏi cơ (DOMS).`
+          : exText;
+      }
 
       inspector.appendChild(inspTop);
       inspector.appendChild(inspMeta);
       inspector.appendChild(inspFoot);
 
-      const stretchTip = STRETCH_TIPS[selectedMuscle.muscle_key];
-      if (stretchTip) {
-        const stretchEl = doc.createElement("div");
-        stretchEl.className = "mh-inspector-stretch";
-        stretchEl.style.cssText = "margin-top: 0.45rem; font-size: 0.8rem; color: var(--accent-cyan); line-height: 1.45;";
-        stretchEl.textContent = `🧘 Gợi ý giãn cơ: ${stretchTip}`;
-        inspector.appendChild(stretchEl);
+      if (selInjured) {
+        const injuryNoteEl = doc.createElement("div");
+        injuryNoteEl.className = "mh-inspector-injury-note";
+        injuryNoteEl.textContent = "🛡️ Lưu ý an toàn: Tránh tạo áp lực trực tiếp lên vùng đang đau. Khi đã hồi phục hoàn toàn, hãy bỏ chọn hạn chế trong Hồ sơ hoặc báo với Capybara để mở lại trạng thái sẵn sàng.";
+        inspector.appendChild(injuryNoteEl);
+      } else {
+        const stretchTip = STRETCH_TIPS[selectedMuscle.muscle_key];
+        if (stretchTip) {
+          const stretchEl = doc.createElement("div");
+          stretchEl.className = "mh-inspector-stretch";
+          stretchEl.style.cssText = "margin-top: 0.45rem; font-size: 0.8rem; color: var(--accent-cyan); line-height: 1.45;";
+          stretchEl.textContent = `🧘 Gợi ý giãn cơ: ${stretchTip}`;
+          inspector.appendChild(stretchEl);
+        }
       }
       anatomyCard.appendChild(inspector);
     }
@@ -569,9 +630,10 @@ export function mountMuscleHeatmapSection(rootEl, heatmapData, options = {}) {
     grid.className = "mh-cards-grid";
 
     for (const m of visibleMuscles) {
+      const mInjured = isInjuredMuscle(m);
       const card = doc.createElement("button");
       card.type = "button";
-      card.className = `heatmap-card mh-muscle-card${m.muscle_key === selectedKey ? " is-selected" : ""}`;
+      card.className = `heatmap-card mh-muscle-card${m.muscle_key === selectedKey ? " is-selected" : ""}${mInjured ? " is-injured" : ""}`;
       card.setAttribute("data-muscle-card", m.muscle_key);
 
       const top = doc.createElement("div");
@@ -584,14 +646,16 @@ export function mountMuscleHeatmapSection(rootEl, heatmapData, options = {}) {
       nameEl.textContent = m.name;
       const cycleEl = doc.createElement("span");
       cycleEl.className = "mh-card-cycle";
-      cycleEl.textContent = m.size_group === "large" ? "Cơ lớn · 48h" : "Cơ nhỏ · 24h";
+      cycleEl.textContent = mInjured
+        ? "Bảo vệ khớp"
+        : (m.size_group === "large" ? "Cơ lớn · 48h" : "Cơ nhỏ · 24h");
       titleGroup.appendChild(nameEl);
       titleGroup.appendChild(cycleEl);
 
       const pctEl = doc.createElement("span");
       pctEl.className = "heatmap-pct";
       pctEl.style.color = m.color;
-      pctEl.textContent = `${m.recovery_pct}%`;
+      pctEl.textContent = mInjured ? "🛡️ Khóa" : `${m.recovery_pct}%`;
 
       top.appendChild(titleGroup);
       top.appendChild(pctEl);
@@ -599,8 +663,8 @@ export function mountMuscleHeatmapSection(rootEl, heatmapData, options = {}) {
       const barBg = doc.createElement("div");
       barBg.className = "progress-bar-bg";
       const barFill = doc.createElement("div");
-      barFill.className = "progress-bar-fill";
-      barFill.style.width = `${m.recovery_pct}%`;
+      barFill.className = `progress-bar-fill${mInjured ? " is-injured-bar" : ""}`;
+      barFill.style.width = mInjured ? "100%" : `${m.recovery_pct}%`;
       barFill.style.background = m.color;
       barBg.appendChild(barFill);
 
@@ -670,14 +734,21 @@ export function mountMuscleHeatmapSection(rootEl, heatmapData, options = {}) {
     restCard.className = "fitsense-card mh-rec-card is-rest";
     const restTitle = doc.createElement("h5");
     restTitle.className = "mh-rec-title is-rest";
-    restTitle.textContent = "⚠️ Nhóm cơ đang hồi phục / mỏi (<85%) — CẦN NGHỈ:";
+    restTitle.textContent = injuredMuscles.length > 0
+      ? "⚠️ Nhóm cơ đang bảo vệ chấn thương / cần nghỉ:"
+      : "⚠️ Nhóm cơ đang hồi phục / mỏi (<85%) — CẦN NGHỈ:";
     const restPills = doc.createElement("div");
     restPills.className = "mh-pill-row";
     if (needRestMuscles.length > 0) {
       for (const m of needRestMuscles) {
         const pill = doc.createElement("span");
-        pill.className = `muscle-pill ${m.recovery_pct < 50 ? "mh-pill-fatigued" : "mh-pill-recovering"}`;
-        pill.textContent = `${m.short_name || m.name} · ${m.countdown_text}`;
+        if (isInjuredMuscle(m)) {
+          pill.className = "muscle-pill mh-pill-injured";
+          pill.textContent = `🛡️ ${m.short_name || m.name} · ${m.status} (${m.countdown_text})`;
+        } else {
+          pill.className = `muscle-pill ${m.recovery_pct < 50 ? "mh-pill-fatigued" : "mh-pill-recovering"}`;
+          pill.textContent = `${m.short_name || m.name} · ${m.countdown_text}`;
+        }
         restPills.appendChild(pill);
       }
     } else {

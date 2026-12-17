@@ -418,6 +418,26 @@ export const PlannerView = {
     const activeDay = schedule[this.activeDayIndex] || schedule[0];
     const dayWarnings = warnings[activeDay.day] || [];
     const isTodayActive = activeDay.day.toLowerCase() === todayName.toLowerCase();
+    const activeTotalEx = Number.isFinite(activeDay.total_exercise_count)
+      ? activeDay.total_exercise_count
+      : (activeDay.exercises?.filter((ex) => !ex.paused).length || 0);
+    const activeDoneEx = Number.isFinite(activeDay.completed_exercise_count)
+      ? activeDay.completed_exercise_count
+      : 0;
+    const isActiveDayDone = !activeDay.is_rest && Boolean(activeDay.is_completed || (activeTotalEx > 0 && activeDoneEx >= activeTotalEx));
+    const isActiveDayPartial = !activeDay.is_rest && !isActiveDayDone && activeDoneEx > 0;
+    const formatCompletedSummary = (ex) => {
+      if (!ex?.is_completed) return "";
+      const sec = Number(ex.completed_duration_sec) || 0;
+      const reps = Number(ex.completed_reps) || 0;
+      if (ex.completed_is_timed && sec > 0) {
+        if (sec >= 60 && sec % 60 !== 0) return `${Math.floor(sec / 60)}p ${String(sec % 60).padStart(2, "0")}s`;
+        return `${sec}s`;
+      }
+      if (reps > 0) return `${reps} reps`;
+      if (sec > 0) return `${sec}s`;
+      return "";
+    };
 
     container.innerHTML = `
       <div class="view-header">
@@ -497,10 +517,23 @@ export const PlannerView = {
         ${schedule.map((d, idx) => {
           const isToday = d.day.toLowerCase() === todayName.toLowerCase();
           const isActive = idx === this.activeDayIndex;
+          const totalEx = Number.isFinite(d.total_exercise_count)
+            ? d.total_exercise_count
+            : (d.exercises?.filter((ex) => !ex.paused).length || 0);
+          const doneEx = Number.isFinite(d.completed_exercise_count) ? d.completed_exercise_count : 0;
+          const isDayDone = !d.is_rest && Boolean(d.is_completed || (totalEx > 0 && doneEx >= totalEx));
+          const isDayPartial = !d.is_rest && !isDayDone && doneEx > 0;
+          const dayStatusText = d.is_rest
+            ? "Nghỉ ngơi"
+            : isDayDone
+              ? "✅ Đã xong"
+              : isDayPartial
+                ? `${doneEx}/${totalEx} bài xong`
+                : `${d.exercises?.length || 0} bài tập`;
           return `
-            <div class="day-tab ${isActive ? 'active' : ''} ${isToday ? 'today' : ''} ${d.is_rest ? 'is-rest' : ''}" data-idx="${idx}">
+            <div class="day-tab ${isActive ? 'active' : ''} ${isToday ? 'today' : ''} ${d.is_rest ? 'is-rest' : ''} ${isDayDone ? 'is-completed' : ''} ${isDayPartial ? 'is-partial' : ''}" data-idx="${idx}">
               <span class="day-name">${escapeHtml(d.day)}</span>
-              <span class="day-status">${d.is_rest ? 'Nghỉ ngơi' : `${d.exercises?.length || 0} bài tập`}</span>
+              <span class="day-status">${dayStatusText}</span>
             </div>
           `;
         }).join("")}
@@ -513,15 +546,20 @@ export const PlannerView = {
             <span style="font-size: 0.8rem; font-weight: 700; color: var(--accent-cyan); text-transform: uppercase;">
               Buổi tập ${escapeHtml(activeDay.day)} ${isTodayActive ? '(Hôm nay)' : ''}
             </span>
-            <div class="day-focus-badge">
-              ${escapeHtml(activeDay.focus)}
+            <div class="day-focus-badge" style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+              <span>${escapeHtml(activeDay.focus)}</span>
+              ${isActiveDayDone
+                ? `<span class="badge badge-completed-day">✅ Đã hoàn thành buổi tập${activeTotalEx > 0 ? ` (${activeDoneEx}/${activeTotalEx})` : ""}</span>`
+                : (isActiveDayPartial
+                  ? `<span class="badge badge-partial-day">📊 Đã xong ${activeDoneEx}/${activeTotalEx} bài</span>`
+                  : "")}
             </div>
           </div>
           ${activeDay.exercises?.some(ex => ex.paused) ? `<span class="badge">⚠️ Có bài tạm ngừng; hãy đổi bài trước khi tập.</span>` : activeDay.is_rest
             ? `<span class="badge badge-beginner" style="font-size: 0.9rem; padding: 0.4rem 0.9rem;">🛌 Nghỉ ngơi hồi phục (Rest Day)</span>`
-            : (isTodayActive 
-                ? `<button class="btn btn-emerald btn-sm" id="btn-start-day-workout">🚀 Bắt đầu tập buổi hôm nay (${escapeHtml(activeDay.day)})</button>`
-                : `<button class="btn btn-primary btn-sm" id="btn-start-day-workout" style="background: linear-gradient(135deg, #0284c7, #0ea5e9); border: none;" title="Tập giáo án ${escapeHtml(activeDay.day)} thay cho hôm nay, AI sẽ tự động phân bổ lại các ngày còn lại">🔀 Tập buổi ${escapeHtml(activeDay.day)} thay cho hôm nay</button>`
+            : (isTodayActive
+                ? `<button class="btn btn-emerald btn-sm" id="btn-start-day-workout">${isActiveDayDone ? `🔁 Tập lại buổi hôm nay (${escapeHtml(activeDay.day)})` : `🚀 Bắt đầu tập buổi hôm nay (${escapeHtml(activeDay.day)})`}</button>`
+                : `<button class="btn btn-primary btn-sm" id="btn-start-day-workout" style="background: linear-gradient(135deg, #0284c7, #0ea5e9); border: none;" title="Tập giáo án ${escapeHtml(activeDay.day)} thay cho hôm nay, AI sẽ tự động phân bổ lại các ngày còn lại">${isActiveDayDone ? `🔁 Tập lại buổi ${escapeHtml(activeDay.day)}` : `🔀 Tập buổi ${escapeHtml(activeDay.day)} thay cho hôm nay`}</button>`
               )
           }
         </div>
@@ -542,13 +580,16 @@ export const PlannerView = {
 
         ${activeDay.exercises && activeDay.exercises.length > 0 ? `
           <div class="planner-exercise-grid">
-            ${activeDay.exercises.map((ex, exIdx) => `
-              <div class="planner-ex-card">
+            ${activeDay.exercises.map((ex, exIdx) => {
+              const completedSummary = formatCompletedSummary(ex);
+              return `
+              <div class="planner-ex-card${ex.is_completed ? " is-completed" : ""}">
                 <div class="ex-card-top">
                   <div>
-                    <div class="ex-card-title">${ex.name}${ex.paused ? " – Tạm ngừng" : ""}</div>
+                    <div class="ex-card-title">${escapeHtml(ex.name)}${ex.paused ? " – Tạm ngừng" : ""}</div>
+                    ${ex.is_completed ? `<div class="ex-done-badge">✅ Đã hoàn thành${completedSummary ? ` · ${escapeHtml(completedSummary)}` : ""}</div>` : ""}
                     <div style="font-size: 0.78rem; color: var(--text-muted); margin-top: 0.2rem;">
-                      Thiết bị: ${ex.equipment || "Bodyweight"}
+                      Thiết bị: ${escapeHtml(ex.equipment || "Bodyweight")}
                     </div>
                   </div>
                   <span class="badge ${ex.difficulty === 'Advanced' ? 'badge-advanced' : ex.difficulty === 'Intermediate' ? 'badge-intermediate' : 'badge-beginner'}">
@@ -564,20 +605,21 @@ export const PlannerView = {
                 </div>
 
                 <div class="ex-card-muscles">
-                  <span class="muscle-pill">${ex.primary_muscle || "Toàn thân"}</span>
-                  ${ex.secondary_muscle ? `<span class="muscle-pill">${ex.secondary_muscle}</span>` : ""}
+                  <span class="muscle-pill">${escapeHtml(ex.primary_muscle || "Toàn thân")}</span>
+                  ${ex.secondary_muscle ? `<span class="muscle-pill">${escapeHtml(ex.secondary_muscle)}</span>` : ""}
                 </div>
 
                 <div class="ex-card-actions">
                   <button class="btn btn-outline btn-sm btn-swap-exercise" data-ex-index="${exIdx}" ${ex.id ? "" : "disabled"}>
                     🔄 Đổi bài tập
                   </button>
-                  <button class="btn btn-primary btn-sm btn-start-planner-ex" data-ex-index="${exIdx}" ${ex.id && !activeDay.exercises.some(item => item.paused) ? "" : 'disabled title="Buổi tập có bài tạm ngừng hoặc bài không có trong thư viện"'}>
-                    ▶️ Tập bài này
+                  <button class="btn ${ex.is_completed ? "btn-outline" : "btn-primary"} btn-sm btn-start-planner-ex" data-ex-index="${exIdx}" ${ex.id && !activeDay.exercises.some(item => item.paused) ? "" : 'disabled title="Buổi tập có bài tạm ngừng hoặc bài không có trong thư viện"'}>
+                    ${ex.is_completed ? "🔁 Tập lại" : "▶️ Tập bài này"}
                   </button>
                 </div>
               </div>
-            `).join("")}
+            `;
+            }).join("")}
           </div>
         ` : `
           <div style="text-align: center; padding: 3rem 1rem; color: var(--text-muted);">

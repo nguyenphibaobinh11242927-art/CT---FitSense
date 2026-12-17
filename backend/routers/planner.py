@@ -41,7 +41,7 @@ from src.adaptive_weekly_plan import (
     restructure_schedule_for_new_week,
     start_actual_workout,
 )
-from src.exercise_library import EQUIPMENT, INJURIES, MUSCLES, TIMED_EXERCISE_IDS, compatible_replacements, resolve_exercise
+from src.exercise_library import EQUIPMENT, INJURIES, MUSCLES, TIMED_EXERCISE_IDS, compatible_replacements, normalize, resolve_exercise
 from src.planner_view import parse_uploaded_plan
 from src.workout_planner import WEEKLY_PLAN_SCHEMA, WorkoutPlanError
 
@@ -448,6 +448,207 @@ def _add_catalog_ids(day: dict, catalog: list[dict]) -> None:
         exercise["id"] = entry["id"] if entry else None
 
 
+_DAY_INDEX_BY_NORM: dict[str, int] = {
+    normalize(name): idx for idx, name in enumerate(DEFAULT_DAYS)
+}
+
+
+def _safe_non_neg_int(value: Any) -> int:
+    if isinstance(value, bool) or value is None:
+        return 0
+    if isinstance(value, int):
+        return max(0, value)
+    if isinstance(value, float):
+        return max(0, int(round(value))) if value == value else 0
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if cleaned.isdigit():
+            return int(cleaned)
+    return 0
+
+
+def _parse_workout_record_date(record: dict[str, Any]) -> date | None:
+    for field in ("actual_date", "completed_at", "date"):
+        raw = record.get(field)
+        if not isinstance(raw, str):
+            continue
+        text = raw.strip()
+        if not text:
+            continue
+        if field == "completed_at" and len(text) >= 10:
+            text = text[:10]
+        try:
+            return date.fromisoformat(text)
+        except ValueError:
+            pass
+        for fmt in ("%d/%m/%Y", "%Y/%m/%d"):
+            try:
+                return datetime.strptime(text, fmt).date()
+            except ValueError:
+                continue
+    return None
+
+
+def _extract_completed_items_from_record(
+    record: dict[str, Any],
+    catalog: list[dict],
+) -> list[dict[str, Any]]:
+    """Extract exercises with positive completed reps or hold seconds from one workout record."""
+    items: list[dict[str, Any]] = []
+    sub_exercises = record.get("exercises")
+    if isinstance(sub_exercises, list) and sub_exercises:
+        for ex in sub_exercises:
+            if not isinstance(ex, dict):
+                continue
+            ex_id = str(ex.get("id") or ex.get("exercise_id") or "").strip()
+            ex_name = str(ex.get("name") or ex.get("exercise_name") or ex_id).strip()
+            reps = _safe_non_neg_int(ex.get("reps"))
+            dur = _safe_non_neg_int(ex.get("duration_sec") or ex.get("duration_seconds"))
+            if reps <= 0 and dur <= 0:
+                continue
+            resolved = _catalog_exercise({"id": ex_id, "name": ex_name}, catalog)
+            canon_id = str(resolved["id"]) if resolved and resolved.get("id") else normalize(ex_id).replace(" ", "_").replace("-", "_")
+            is_timed = bool(ex.get("is_timed")) or (canon_id in TIMED_EXERCISE_IDS and reps <= 0) or (reps <= 0 and dur > 0)
+            items.append({
+                "id": canon_id,
+                "name": str(resolved["name"]) if resolved and resolved.get("name") else ex_name,
+                "reps": reps,
+                "duration_sec": dur,
+                "is_timed": is_timed,
+            })
+        if items:
+            return items
+
+    raw_sets = record.get("sets")
+    if isinstance(raw_sets, list) and raw_sets:
+        reps_by_id: dict[str, int] = {}
+        for entry in raw_sets:
+            if not isinstance(entry, dict):
+                continue
+            ex_id = str(entry.get("exercise_id") or "").strip()
+            set_reps = _safe_non_neg_int(entry.get("reps"))
+            if not ex_id or set_reps <= 0:
+                continue
+            reps_by_id[ex_id] = reps_by_id.get(ex_id, 0) + set_reps
+        for ex_id, total_reps in reps_by_id.items():
+            resolved = _catalog_exercise({"id": ex_id, "name": ""}, catalog)
+            canon_id = str(resolved["id"]) if resolved and resolved.get("id") else normalize(ex_id).replace(" ", "_").replace("-", "_")
+            items.append({
+                "id": canon_id,
+                "name": str(resolved["name"]) if resolved and resolved.get("name") else ex_id,
+                "reps": total_reps,
+                "duration_sec": 0,
+                "is_timed": False,
+            })
+        if items:
+            return items
+
+    ex_id = str(record.get("exercise_id") or "").strip()
+    ex_name = str(record.get("exercise_name") or record.get("session_name") or ex_id).strip()
+    reps = _safe_non_neg_int(record.get("reps"))
+    dur = _safe_non_neg_int(record.get("active_seconds") or record.get("duration_sec") or record.get("duration_seconds"))
+    if (ex_id or ex_name) and (reps > 0 or dur > 0):
+        resolved = _catalog_exercise({"id": ex_id, "name": ex_name}, catalog)
+        canon_id = str(resolved["id"]) if resolved and resolved.get("id") else normalize(ex_id).replace(" ", "_").replace("-", "_")
+        is_timed = bool(record.get("is_timed")) or (canon_id in TIMED_EXERCISE_IDS and reps <= 0) or (reps <= 0 and dur > 0)
+        items.append({
+            "id": canon_id,
+            "name": str(resolved["name"]) if resolved and resolved.get("name") else ex_name,
+            "reps": reps,
+            "duration_sec": dur,
+            "is_timed": is_timed,
+        })
+    return items
+
+
+def _annotate_schedule_completion(
+    schedule: list[dict[str, Any]],
+    history: list[dict[str, Any]],
+    today_date: date,
+    catalog: list[dict],
+) -> None:
+    """Annotate current-week exercises and days with completion metadata from workout history."""
+    week_start = today_date - timedelta(days=today_date.weekday())
+    week_end = week_start + timedelta(days=6)
+
+    per_day_entries: dict[int, dict[str, dict[str, Any]]] = {idx: {} for idx in range(7)}
+    per_day_id_key: dict[int, dict[str, str]] = {idx: {} for idx in range(7)}
+    per_day_name_key: dict[int, dict[str, str]] = {idx: {} for idx in range(7)}
+
+    for record in history or []:
+        if not isinstance(record, dict):
+            continue
+        status = str(record.get("status") or "completed").strip().lower()
+        if status != "completed":
+            continue
+        rec_date = _parse_workout_record_date(record)
+        if rec_date is None or not (week_start <= rec_date <= week_end):
+            continue
+
+        raw_day = record.get("day")
+        norm_day = normalize(raw_day) if isinstance(raw_day, str) else ""
+        day_idx = _DAY_INDEX_BY_NORM.get(norm_day, rec_date.weekday())
+
+        for item in _extract_completed_items_from_record(record, catalog):
+            canon_id = item["id"]
+            norm_name = normalize(item["name"])
+            key = f"id:{canon_id}" if canon_id else f"name:{norm_name}"
+            if not key or key in {"id:", "name:"}:
+                continue
+            bucket = per_day_entries[day_idx].setdefault(
+                key,
+                {"reps": 0, "duration_sec": 0, "is_timed": False},
+            )
+            bucket["reps"] += item["reps"]
+            bucket["duration_sec"] += item["duration_sec"]
+            bucket["is_timed"] = bool(bucket["is_timed"] or item["is_timed"])
+            if canon_id:
+                per_day_id_key[day_idx][canon_id] = key
+            if norm_name:
+                per_day_name_key[day_idx][norm_name] = key
+
+    for idx, day in enumerate(schedule):
+        day_norm = normalize(str(day.get("day") or ""))
+        day_idx = _DAY_INDEX_BY_NORM.get(day_norm, idx if idx < 7 else 0)
+        exercises = day.get("exercises") or []
+        if day.get("is_rest") or not exercises:
+            day["completed_exercise_count"] = 0
+            day["total_exercise_count"] = 0
+            continue
+
+        id_map = per_day_id_key.get(day_idx, {})
+        name_map = per_day_name_key.get(day_idx, {})
+        entries = per_day_entries.get(day_idx, {})
+
+        completed_trainable = 0
+        total_trainable = 0
+        for ex in exercises:
+            ex_id = str(ex.get("id") or "").strip()
+            ex_name_norm = normalize(str(ex.get("name") or ""))
+            match_key = (id_map.get(ex_id) if ex_id else None) or (name_map.get(ex_name_norm) if ex_name_norm else None)
+            matched = entries.get(match_key) if match_key else None
+            if matched:
+                ex["is_completed"] = True
+                ex["completed_reps"] = matched["reps"]
+                ex["completed_duration_sec"] = matched["duration_sec"]
+                ex["completed_is_timed"] = bool(matched["is_timed"])
+            else:
+                ex.pop("is_completed", None)
+                ex.pop("completed_reps", None)
+                ex.pop("completed_duration_sec", None)
+                ex.pop("completed_is_timed", None)
+            if not ex.get("paused"):
+                total_trainable += 1
+                if matched:
+                    completed_trainable += 1
+
+        day["completed_exercise_count"] = completed_trainable
+        day["total_exercise_count"] = total_trainable
+        if total_trainable > 0 and completed_trainable >= total_trainable:
+            day["is_completed"] = True
+            day["workout_status"] = "completed"
+
+
 @router.get("/week")
 def get_week(request: Request):
     email = resolve_request_user_email(request) or "guest"
@@ -466,7 +667,11 @@ def get_week(request: Request):
 
     with progress._PROGRESS_LOCK:
         progress.ensure_user_progress_loaded(email)
-        history_snap = list(progress.WORKOUT_HISTORY)
+        if email == "guest" and progress._is_using_real_lists() and progress._CURRENT_PROGRESS_EMAIL is not None:
+            history_snap = []
+        else:
+            history_snap = list(progress.WORKOUT_HISTORY)
+    _annotate_schedule_completion(schedule, history_snap, today_date, catalog)
     for day_data in schedule:
         day_name = day_data["day"]
         day_warns = recovery_warnings(day_data, today_date, history_snap, schedule)

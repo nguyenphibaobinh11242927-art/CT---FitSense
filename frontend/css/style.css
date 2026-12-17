@@ -1052,6 +1052,25 @@ body.hud-media-active .capy-avatar-wrap {
   color: var(--accent-amber);
 }
 
+.day-tab.is-completed {
+  border-color: rgba(34, 197, 94, 0.55);
+  background: linear-gradient(135deg, rgba(34, 197, 94, 0.12), var(--bg-surface));
+}
+
+.day-tab.is-completed .day-status {
+  color: var(--accent-emerald);
+  font-weight: 700;
+}
+
+.day-tab.is-partial {
+  border-color: rgba(56, 189, 248, 0.45);
+}
+
+.day-tab.is-partial .day-status {
+  color: var(--accent-cyan);
+  font-weight: 700;
+}
+
 /* Active Day Card */
 .day-content-card {
   padding: 1.75rem;
@@ -1120,6 +1139,42 @@ body.hud-media-active .capy-avatar-wrap {
 .planner-ex-card:hover {
   border-color: var(--border-glow);
   transform: translateY(-2px);
+}
+
+.planner-ex-card.is-completed {
+  border-color: rgba(34, 197, 94, 0.52);
+  background: linear-gradient(145deg, rgba(34, 197, 94, 0.08), var(--bg-secondary));
+  box-shadow: inset 3px 0 0 #22c55e;
+}
+
+.ex-done-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-top: 0.3rem;
+  padding: 0.16rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #4ade80;
+  background: rgba(34, 197, 94, 0.14);
+  border: 1px solid rgba(34, 197, 94, 0.42);
+}
+
+.badge-completed-day {
+  background: rgba(34, 197, 94, 0.16);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.45);
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.badge-partial-day {
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent-cyan);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  font-size: 0.78rem;
+  font-weight: 700;
 }
 
 .ex-card-top {
@@ -3576,6 +3631,12 @@ body.view-workout-active .capy-speech-bubble {
   background: rgba(239, 68, 68, 0.12);
 }
 
+.mh-summary-pill.is-injured {
+  border-color: rgba(100, 116, 139, 0.65);
+  background: rgba(100, 116, 139, 0.18);
+  color: #cbd5e1;
+}
+
 .mh-layout {
   display: grid;
   grid-template-columns: minmax(300px, 410px) 1fr;
@@ -3839,6 +3900,39 @@ body.view-workout-active .capy-speech-bubble {
   background: rgba(239, 68, 68, 0.12);
 }
 
+.mh-pill-injured {
+  border-color: rgba(100, 116, 139, 0.65);
+  background: rgba(100, 116, 139, 0.18);
+  color: #cbd5e1;
+}
+
+.mh-muscle-card.is-injured {
+  border-style: dashed;
+  border-color: rgba(100, 116, 139, 0.65);
+  background: linear-gradient(145deg, rgba(100, 116, 139, 0.14), var(--bg-secondary));
+}
+
+.mh-muscle-card.is-injured .progress-bar-fill.is-injured-bar {
+  background: repeating-linear-gradient(
+    -45deg,
+    #64748b,
+    #64748b 6px,
+    rgba(100, 116, 139, 0.45) 6px,
+    rgba(100, 116, 139, 0.45) 12px
+  ) !important;
+}
+
+.mh-inspector-injury-note {
+  margin-top: 0.48rem;
+  padding: 0.5rem 0.65rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(100, 116, 139, 0.45);
+  background: rgba(100, 116, 139, 0.14);
+  font-size: 0.8rem;
+  color: #cbd5e1;
+  line-height: 1.45;
+}
+
 .mh-empty-note {
   font-size: 0.84rem;
   color: var(--text-muted);
@@ -3859,6 +3953,27 @@ body.view-workout-active .capy-speech-bubble {
   background: rgba(2, 132, 199, 0.1);
   color: #0369a1;
   border-color: rgba(2, 132, 199, 0.3);
+}
+
+[data-theme="light"] .mh-summary-pill.is-injured,
+[data-theme="light"] .mh-pill-injured,
+[data-theme="light"] .mh-inspector-injury-note {
+  color: #334155;
+  background: rgba(100, 116, 139, 0.14);
+  border-color: rgba(100, 116, 139, 0.48);
+}
+
+[data-theme="light"] .ex-done-badge,
+[data-theme="light"] .badge-completed-day {
+  color: #15803d;
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(22, 163, 74, 0.4);
+}
+
+[data-theme="light"] .badge-partial-day {
+  color: #0369a1;
+  background: rgba(2, 132, 199, 0.12);
+  border-color: rgba(2, 132, 199, 0.35);
 }
 
 /* Responsive Breakpoints (SCRUM-26: 768px before 480px) */

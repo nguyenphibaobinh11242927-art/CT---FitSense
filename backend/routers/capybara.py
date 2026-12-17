@@ -799,16 +799,26 @@ def _build_chat_user_context(
             evaluations or [],
             catalog=planner.get_catalog(),
             now=datetime.combine(today, datetime.now().time()),
+            restrictions=profile.get("restrictions") if isinstance(profile, dict) else None,
         )
+        injured_muscles = [
+            f"{row.get('short_name') or row.get('muscle_key')} (chấn thương - đang bảo vệ)"
+            for row in (recovery_rows or [])
+            if isinstance(row, dict) and (row.get("is_injured") or row.get("tier") == "injured")
+        ]
         fatigued = [
             f"{row.get('short_name') or row.get('muscle_key')} ({str(row.get('countdown_text') or '').lower()})"
             for row in (recovery_rows or [])
-            if isinstance(row, dict) and (row.get("remaining_seconds") or 0) > 0
+            if isinstance(row, dict)
+            and not (row.get("is_injured") or row.get("tier") == "injured")
+            and (row.get("remaining_seconds") or 0) > 0
         ]
+        injured_clause = f" Cơ đang bảo vệ do chấn thương: {', '.join(injured_muscles)};" if injured_muscles else ""
         parts.append(
             f"Tiến độ & Phục hồi: Chuỗi {streak_info.get('current_streak_days', 0)} ngày; "
-            f"Lịch sử gần nhất: {('; '.join(recent_w) if recent_w else 'Chưa có buổi tập nào được ghi nhận')}; "
-            f"Cơ đang hồi phục: {(', '.join(fatigued) if fatigued else 'Các nhóm cơ đều sẵn sàng')}."
+            f"Lịch sử gần nhất: {('; '.join(recent_w) if recent_w else 'Chưa có buổi tập nào được ghi nhận')};"
+            f"{injured_clause} "
+            f"Cơ đang hồi phục: {(', '.join(fatigued) if fatigued else 'Các nhóm cơ còn lại đều sẵn sàng')}."
         )
     except Exception:
         logger.debug("Could not append progress/recovery context", exc_info=True)
@@ -920,7 +930,15 @@ def chat_with_capybara(
                     _MOVE_CONTEXT.pop(token, None)
                     workouts, evaluations = progress.read_progress_snapshot(email)
                     schedule = deepcopy(planner.get_user_schedule(email))
-                    text = workout_brief(schedule, workouts, evaluations, planner.get_catalog(), today)
+                    raw_profile = load_profile(email) or {}
+                    text = workout_brief(
+                        schedule,
+                        workouts,
+                        evaluations,
+                        planner.get_catalog(),
+                        today,
+                        restrictions=raw_profile.get("restrictions") if isinstance(raw_profile, dict) else None,
+                    )
                     result["reply"] = f"{text} 🦫✨"
                 elif reply.skill == "weekly_review":
                     _MOVE_CONTEXT.pop(token, None)

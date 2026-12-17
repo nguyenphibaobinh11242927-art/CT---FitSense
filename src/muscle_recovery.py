@@ -13,9 +13,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from html import escape as html_escape
 import math
-from typing import Any
+from typing import Any, Iterable
 
-from src.exercise_library import load_catalog, normalize, resolve_exercise
+from src.exercise_library import INJURIES, load_catalog, normalize, resolve_exercise
+from src.planner_generation import restriction_label_to_injury
 
 LARGE_RECOVERY_HOURS = 48
 SMALL_RECOVERY_HOURS = 24
@@ -239,6 +240,17 @@ SORENESS_SEVERITY_LOAD: dict[str, float] = {
 TIER_FATIGUED_COLOR = "#EF4444"
 TIER_RECOVERING_COLOR = "#F59E0B"
 TIER_READY_COLOR = "#22C55E"
+TIER_INJURED_COLOR = "#64748B"
+
+# Mapping from the 6 official Profile injury restrictions -> affected Heatmap muscle groups
+INJURY_TO_MUSCLES: dict[str, tuple[str, ...]] = {
+    "shoulder": ("shoulders",),
+    "lower_back": ("back",),
+    "knee": ("quads", "hamstrings"),
+    "ankle": ("calves",),
+    "wrist": ("biceps", "triceps"),
+    "neck": ("shoulders", "back"),
+}
 
 _CACHED_CATALOG: list[dict[str, Any]] | None = None
 
@@ -683,12 +695,31 @@ def _extract_soreness_loads(evaluation: dict[str, Any]) -> dict[str, float]:
     return loads
 
 
+def _extract_injured_muscles(restrictions: Iterable[Any] | str | None) -> dict[str, list[str]]:
+    """Map active Profile injury restrictions to affected Heatmap muscle keys and Vietnamese labels."""
+    if not restrictions:
+        return {}
+    items = [restrictions] if isinstance(restrictions, str) else list(restrictions)
+    injured_map: dict[str, list[str]] = {}
+    for raw in items:
+        injury_key = restriction_label_to_injury(raw)
+        if not injury_key or injury_key not in INJURY_TO_MUSCLES:
+            continue
+        label = INJURIES.get(injury_key, injury_key)
+        for mkey in INJURY_TO_MUSCLES[injury_key]:
+            reasons = injured_map.setdefault(mkey, [])
+            if label not in reasons:
+                reasons.append(label)
+    return injured_map
+
+
 def compute_muscle_recovery(
     history: list[dict[str, Any]] | None,
     evaluations: list[dict[str, Any]] | None = None,
     *,
     catalog: list[dict[str, Any]] | None = None,
     now: datetime | None = None,
+    restrictions: Iterable[Any] | str | None = None,
 ) -> list[dict[str, Any]]:
     """Compute physiological recovery matrix for all 10 anatomical muscle groups.
 
@@ -697,11 +728,13 @@ def compute_muscle_recovery(
         evaluations: Optional post-workout evaluation history (for DOMS soreness).
         catalog: Exercise catalog (defaults to data/exercises.json).
         now: Reference timestamp for deterministic unit testing.
+        restrictions: Optional active injury restrictions from User Profile.
     """
     ref_now = now or datetime.now()
     if ref_now.tzinfo is not None:
         ref_now = ref_now.astimezone().replace(tzinfo=None)
     ex_catalog = catalog if catalog is not None else _default_catalog()
+    injured_map = _extract_injured_muscles(restrictions)
 
     workout_fatigue: dict[str, float] = {spec["muscle_key"]: 0.0 for spec in MUSCLE_SPECS}
     cur_fatigue_time: dict[str, datetime | None] = {spec["muscle_key"]: None for spec in MUSCLE_SPECS}
@@ -811,37 +844,90 @@ def compute_muscle_recovery(
         hours_left = _round_hours_left(remaining_seconds)
         tier_info = classify_recovery_status(recovery_pct)
         trained_dt = last_trained[mkey]
+        injury_reasons = list(injured_map.get(mkey, []))
+        is_injured = bool(injury_reasons)
 
-        results.append({
-            "muscle_key": mkey,
-            "name": spec["name"],
-            "short_name": spec["short_name"],
-            "size_group": spec["size_group"],
-            "recovery_hours_needed": t_rec,
-            "recovery_pct": recovery_pct,
-            "fatigue_pct": 100 - recovery_pct,
-            "hours_left": hours_left,
-            "remaining_seconds": remaining_seconds,
-            "countdown_text": format_countdown(remaining_seconds),
-            "recovery_ends_at": recovery_ends_at,
-            "active_loads": active_loads[mkey],
-            "status": tier_info["status"],
-            "tier": tier_info["tier"],
-            "color": tier_info["color"],
-            "last_trained_at": trained_dt.isoformat(timespec="seconds") if trained_dt else None,
-            "last_exercise": last_exercise[mkey],
-            "soreness_reported": soreness_flagged[mkey],
-            "views": list(spec["views"]),
-        })
+        if is_injured:
+            results.append({
+                "muscle_key": mkey,
+                "name": spec["name"],
+                "short_name": spec["short_name"],
+                "size_group": spec["size_group"],
+                "recovery_hours_needed": t_rec,
+                "recovery_pct": 0,
+                "fatigue_pct": 100,
+                "hours_left": 0,
+                "remaining_seconds": 0,
+                "countdown_text": "Đang bảo vệ",
+                "recovery_ends_at": None,
+                "active_loads": [],
+                "status": "Chấn thương",
+                "tier": "injured",
+                "color": TIER_INJURED_COLOR,
+                "is_injured": True,
+                "injury_reasons": injury_reasons,
+                "last_trained_at": trained_dt.isoformat(timespec="seconds") if trained_dt else None,
+                "last_exercise": last_exercise[mkey],
+                "soreness_reported": soreness_flagged[mkey],
+                "views": list(spec["views"]),
+            })
+        else:
+            results.append({
+                "muscle_key": mkey,
+                "name": spec["name"],
+                "short_name": spec["short_name"],
+                "size_group": spec["size_group"],
+                "recovery_hours_needed": t_rec,
+                "recovery_pct": recovery_pct,
+                "fatigue_pct": 100 - recovery_pct,
+                "hours_left": hours_left,
+                "remaining_seconds": remaining_seconds,
+                "countdown_text": format_countdown(remaining_seconds),
+                "recovery_ends_at": recovery_ends_at,
+                "active_loads": active_loads[mkey],
+                "status": tier_info["status"],
+                "tier": tier_info["tier"],
+                "color": tier_info["color"],
+                "is_injured": False,
+                "injury_reasons": [],
+                "last_trained_at": trained_dt.isoformat(timespec="seconds") if trained_dt else None,
+                "last_exercise": last_exercise[mkey],
+                "soreness_reported": soreness_flagged[mkey],
+                "views": list(spec["views"]),
+            })
 
     return results
 
 
 def build_heatmap_recommendation(muscles: list[dict[str, Any]]) -> str:
     """Generate a concise, actionable Vietnamese training recommendation."""
-    fatigued = [m["short_name"] for m in muscles if m["recovery_pct"] < 50]
-    recovering = [m["short_name"] for m in muscles if 50 <= m["recovery_pct"] < 85]
-    ready = [m["short_name"] for m in muscles if m["recovery_pct"] >= 85]
+    injured = [m["short_name"] for m in muscles if m.get("is_injured") or m.get("tier") == "injured"]
+    non_injured = [m for m in muscles if not (m.get("is_injured") or m.get("tier") == "injured")]
+    fatigued = [m["short_name"] for m in non_injured if m["recovery_pct"] < 50]
+    recovering = [m["short_name"] for m in non_injured if 50 <= m["recovery_pct"] < 85]
+    ready = [m["short_name"] for m in non_injured if m["recovery_pct"] >= 85]
+
+    if injured:
+        if fatigued and ready:
+            return (
+                f"Nhóm cơ {', '.join(injured[:3])} đang ở trạng thái Chấn thương (Đang bảo vệ) và "
+                f"{', '.join(fatigued[:3])} cần nghỉ phục hồi; hôm nay ưu tiên tập các nhóm cơ an toàn như {', '.join(ready[:4])}."
+            )
+        if recovering and ready:
+            return (
+                f"Nhóm cơ {', '.join(injured[:3])} đang được bảo vệ do chấn thương và "
+                f"{', '.join(recovering[:3])} đang hồi phục; hôm nay nên tập {', '.join(ready[:4])}."
+            )
+        if ready:
+            return (
+                f"Nhóm cơ {', '.join(injured[:3])} đang ở trạng thái Chấn thương (Đang bảo vệ) — tránh tác động trực tiếp; "
+                f"hôm nay bạn có thể tập các nhóm cơ sẵn sàng như {', '.join(ready[:4])}."
+            )
+        return (
+            f"Nhóm cơ {', '.join(injured[:3])} đang được bảo vệ do chấn thương và các nhóm cơ khác đang hồi phục — "
+            "hãy ưu tiên nghỉ ngơi và giãn cơ nhẹ không ảnh hưởng vùng đau!"
+        )
+
     all_fully_recovered = all(
         (m.get("remaining_seconds") or 0) <= 0 and m.get("recovery_pct", 100) >= 100
         for m in muscles
@@ -880,18 +966,25 @@ def build_recovery_heatmap_svg(
     label_color = "#1E293B" if is_light else "#E2E8F0"
     sub_color = "#64748B" if is_light else "#94A3B8"
 
-    def _m_style(key: str) -> tuple[str, str, str]:
+    def _m_style(key: str) -> tuple[str, str, str, str]:
         item = by_key.get(key)
         if not item:
-            return TIER_READY_COLOR, "0.62", f"{key}: 100%"
+            return TIER_READY_COLOR, "0.62", f"{key}: 100%", "ready"
+        if item.get("is_injured") or item.get("tier") == "injured":
+            color = str(item.get("color", TIER_INJURED_COLOR))
+            reasons = ", ".join(str(r) for r in (item.get("injury_reasons") or []) if r)
+            suffix = f": {reasons}" if reasons else ""
+            tip = f"{item.get('name', key)} — Chấn thương (Đang bảo vệ{suffix})"
+            return color, "0.78", html_escape(tip), "injured"
         pct = int(item.get("recovery_pct", 100))
         color = str(item.get("color", TIER_READY_COLOR))
+        tier = str(item.get("tier") or classify_recovery_status(pct)["tier"])
         opacity = "0.88" if pct < 50 else ("0.78" if pct < 85 else "0.58")
         tip = (
             f"{item.get('name', key)} — {pct}% "
             f"({item.get('countdown_text', '')}, chu kỳ {item.get('recovery_hours_needed', 24)}h)"
         )
-        return color, opacity, html_escape(tip)
+        return color, opacity, html_escape(tip), tier
 
     def _body_silhouette(cx: int) -> str:
         return (
@@ -913,9 +1006,9 @@ def build_recovery_heatmap_svg(
         )
 
     def _region(key: str, shapes: str) -> str:
-        color, opacity, tip = _m_style(key)
+        color, opacity, tip, tier = _m_style(key)
         return (
-            f'<g data-muscle="{key}" fill="{color}" fill-opacity="{opacity}" '
+            f'<g data-muscle="{key}" data-tier="{html_escape(tier)}" fill="{color}" fill-opacity="{opacity}" '
             f'stroke="{color}" stroke-width="1.5">'
             f"<title>{tip}</title>{shapes}</g>"
         )
@@ -960,6 +1053,7 @@ def build_recovery_heatmap(
     catalog: list[dict[str, Any]] | None = None,
     now: datetime | None = None,
     theme: str = "dark",
+    restrictions: Iterable[Any] | str | None = None,
 ) -> dict[str, Any]:
     """Build the complete API/UI payload for Muscle Heatmap & Recovery Matrix."""
     ref_now = now or datetime.now()
@@ -971,10 +1065,13 @@ def build_recovery_heatmap(
         evaluations,
         catalog=catalog,
         now=ref_now,
+        restrictions=restrictions,
     )
-    ready = [m for m in muscles if m["recovery_pct"] >= 85]
-    recovering = [m for m in muscles if 50 <= m["recovery_pct"] < 85]
-    fatigued = [m for m in muscles if m["recovery_pct"] < 50]
+    injured = [m for m in muscles if m.get("is_injured") or m.get("tier") == "injured"]
+    non_injured = [m for m in muscles if not (m.get("is_injured") or m.get("tier") == "injured")]
+    ready = [m for m in non_injured if m["recovery_pct"] >= 85]
+    recovering = [m for m in non_injured if 50 <= m["recovery_pct"] < 85]
+    fatigued = [m for m in non_injured if m["recovery_pct"] < 50]
     avg_pct = round(sum(m["recovery_pct"] for m in muscles) / len(muscles), 1) if muscles else 100.0
 
     return {
@@ -982,11 +1079,13 @@ def build_recovery_heatmap(
         "ready_muscles": ready,
         "recovering_muscles": recovering,
         "fatigued_muscles": fatigued,
+        "injured_muscles": injured,
         "summary": {
             "total_muscles": len(muscles),
             "ready_count": len(ready),
             "recovering_count": len(recovering),
             "fatigued_count": len(fatigued),
+            "injured_count": len(injured),
             "avg_recovery_pct": avg_pct,
             "large_recovery_hours": LARGE_RECOVERY_HOURS,
             "small_recovery_hours": SMALL_RECOVERY_HOURS,
